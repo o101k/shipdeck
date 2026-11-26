@@ -1,0 +1,158 @@
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+
+use crate::model::{FocusChip, Mission, OrchestrationTemplate, RepoProfile};
+use crate::presets::focus_chips_catalog;
+use crate::storage::mission_writer::mission_filename;
+
+pub mod agents_md;
+pub mod full_prompt;
+pub mod mission_md;
+pub mod one_liner;
+
+pub use agents_md::render_agents_md;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledMission {
+    pub one_liner: String,
+    pub mission_md: String,
+    pub full_prompt: String,
+    pub mission_file_path: PathBuf,
+    pub approx_tokens_full: usize,
+    pub approx_words_one_liner: usize,
+}
+
+/// Compiles a `Mission` against its optional `RepoProfile`, `OrchestrationTemplate`,
+/// Focus Chip catalog, and target `missions_dir`.
+pub fn compile_mission(
+    mission: &Mission,
+    repo: Option<&RepoProfile>,
+    template: Option<&OrchestrationTemplate>,
+    chips_catalog: &[FocusChip],
+    missions_dir: &Path,
+    now: DateTime<Utc>,
+) -> CompiledMission {
+    let fallback_catalog;
+    let catalog = if chips_catalog.is_empty() {
+        fallback_catalog = focus_chips_catalog();
+        fallback_catalog.as_slice()
+    } else {
+        chips_catalog
+    };
+
+    let active_chips: Vec<&FocusChip> = mission
+        .active_chip_ids
+        .iter()
+        .filter_map(|id| catalog.iter().find(|chip| &chip.id == id))
+        .collect();
+
+    let filename = mission_filename(mission, repo, now);
+    let mission_file_path = missions_dir.join(filename);
+
+    let mission_md = mission_md::render_mission_markdown(mission, repo, template, &active_chips);
+    let one_liner =
+        one_liner::render_one_liner(mission, repo, template, &active_chips, &mission_file_path);
+    let full_prompt = full_prompt::render_full_prompt(
+        mission,
+        repo,
+        template,
+        &active_chips,
+        &mission_md,
+        &mission_file_path,
+    );
+
+    let approx_words_one_liner = one_liner.split_whitespace().count();
+    let approx_tokens_full = estimate_tokens(&full_prompt);
+
+    CompiledMission {
+        one_liner,
+        mission_md,
+        full_prompt,
+        mission_file_path,
+        approx_tokens_full,
+        approx_words_one_liner,
+    }
+}
+
+/// Estimates token count cleanly without external tokenizers (~4 chars per token heuristic,
+/// bounded below by word count).
+pub fn estimate_tokens(text: &str) -> usize {
+    if text.trim().is_empty() {
+        return 0;
+    }
+    let chars_est = text.len().div_ceil(4);
+    let words_est = text.split_whitespace().count();
+    chars_est.max(words_est)
+}
+
+/// Substitutes built-in placeholders (`{{REPO_NAME}}`, `{{REPO_SLUG}}`, `{{BRANCH}}`,
+/// `{{BASE_BRANCH}}`, `{{PR_REF}}`, `{{TEST_CMD}}`, `{{LINT_CMD}}`, `{{BUILD_CMD}}`,
+/// `{{TYPECHECK_CMD}}`) plus all `RepoProfile.custom_vars`.
+pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile>) -> String {
+    let repo_name = repo
+        .map(|r| r.name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("target-repo");
+    let repo_slug = repo
+        .map(|r| r.slug.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("target-repo");
+    let branch = if mission.branch.trim().is_empty() {
+        "<branch>"
+    } else {
+        mission.branch.trim()
+    };
+    let base_branch = if !mission.base_branch.trim().is_empty() {
+        mission.base_branch.trim()
+    } else {
+        repo.map(|r| r.default_base_branch.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("main")
+    };
+    let pr_ref = if mission.pr_ref.trim().is_empty() {
+        "<PR>"
+    } else {
+        mission.pr_ref.trim()
+    };
+
+    let test_cmd = repo
+        .map(|r| r.commands.test.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<run test command>");
+    let lint_cmd = repo
+        .map(|r| r.commands.lint.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<run lint command>");
+    let build_cmd = repo
+        .map(|r| r.commands.build.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<run build command>");
+    let typecheck_cmd = repo
+        .map(|r| r.commands.typecheck.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<run typecheck command>");
+
+    let mut result = input
+        .replace("{{REPO_NAME}}", repo_name)
+        .replace("{{REPO_SLUG}}", repo_slug)
+        .replace("{{BRANCH}}", branch)
+        .replace("{{BASE_BRANCH}}", base_branch)
+        .replace("{{PR_REF}}", pr_ref)
+        .replace("{{TEST_CMD}}", test_cmd)
+        .replace("{{LINT_CMD}}", lint_cmd)
+        .replace("{{BUILD_CMD}}", build_cmd)
+        .replace("{{TYPECHECK_CMD}}", typecheck_cmd);
+
+    if let Some(r) = repo {
+        for var in &r.custom_vars {
+            let key = var.key.trim();
+            if !key.is_empty() {
+                let placeholder = format!("{{{{{key}}}}}");
+                result = result.replace(&placeholder, &var.value);
+            }
+        }
+    }
+
+    result
+}

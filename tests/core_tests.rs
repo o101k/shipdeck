@@ -1,0 +1,431 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use chrono::{NaiveDate, TimeZone, Utc};
+use uuid::Uuid;
+
+use squaddeck::compiler::{compile_mission, render_agents_md};
+use squaddeck::fuzzy::fuzzy_match;
+use squaddeck::git_probe::{parse_head_content, probe_repo, read_head_branch};
+use squaddeck::model::{DailyStats, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar};
+use squaddeck::presets::{
+    focus_chips_catalog, merge_sample_presets, seed_initial_data,
+    repos::REPO_ACME_API_RUST,
+    templates::TPL_DEEP_PR_REVIEW,
+};
+use squaddeck::quick_add::parse_quick_add;
+use squaddeck::storage::mission_writer::{mission_filename, write_mission_file};
+use squaddeck::storage::toml_store::{load_toml_safe, write_toml_atomic};
+use squaddeck::storage::{AppData, StorageManager};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("squaddeck_{prefix}_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self { path: dir }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn toml_round_trip_and_corrupt_backup_recovery() {
+    let tmp = TempDir::new("storage");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let (seeded, warnings) = manager.load_or_seed().expect("initial seed");
+    assert!(warnings.is_empty());
+    assert_eq!(seeded.repos.len(), 3);
+    assert_eq!(seeded.templates.len(), 5);
+    assert_eq!(seeded.blueprints.len(), 8);
+    assert_eq!(seeded.missions.len(), 3);
+
+    // Reload from disk and verify exact equality.
+    let (reloaded, warnings2) = manager.load_or_seed().expect("reload");
+    assert!(warnings2.is_empty());
+    assert_eq!(seeded, reloaded);
+
+    // Corrupt repos.toml and confirm safe recovery + .bak.<timestamp> creation.
+    fs::write(manager.repos_path(), "<<< NOT VALID TOML >>> [[[").expect("corrupt write");
+    let (recovered, warnings3) = manager.load_or_seed().expect("recover corrupt file");
+    assert_eq!(warnings3.len(), 1);
+    assert!(warnings3[0].contains("Corrupt TOML"));
+    assert_eq!(recovered.repos.len(), 3); // fell back to sample repos safely
+
+    let has_backup = fs::read_dir(&tmp.path)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("repos.toml.bak.")
+        });
+    assert!(has_backup, "expected repos.toml.bak.<timestamp> backup file");
+
+    // Verify direct atomic write + safe load for missing / schema-future files.
+    let missing_path = tmp.path.join("does_not_exist.toml");
+    let (none_val, none_warn) = load_toml_safe::<RepoProfile>(&missing_path).expect("missing");
+    assert!(none_val.is_none());
+    assert!(none_warn.is_none());
+
+    let custom_path = tmp.path.join("custom_repo.toml");
+    let repo = seeded.repos[0].clone();
+    write_toml_atomic(&custom_path, &repo).expect("atomic write");
+    let (loaded_repo, warn_repo) = load_toml_safe::<RepoProfile>(&custom_path).expect("load repo");
+    assert!(warn_repo.is_none());
+    assert_eq!(loaded_repo.as_ref(), Some(&repo));
+}
+
+#[test]
+fn deterministic_slug_and_mission_markdown_writer() {
+    let tmp = TempDir::new("slug");
+    let data = seed_initial_data();
+    let repo = &data.repos[0];
+    let fixed_dt = Utc.with_ymd_and_hms(2026, 11, 25, 14, 30, 0).unwrap();
+
+    let mission = Mission {
+        title: "Stripe Webhook Idempotency & Replay Guard (Fix!!)".to_string(),
+        pr_ref: "#418".to_string(),
+        ..Default::default()
+    };
+
+    let name_a = mission_filename(&mission, Some(repo), fixed_dt);
+    let name_b = mission_filename(&mission, Some(repo), fixed_dt);
+    assert_eq!(name_a, name_b);
+    assert!(name_a.starts_with("2026-11-25-acme-api-rust-"));
+    assert!(name_a.ends_with(".md"));
+    assert!(name_a.len() <= 80);
+    assert!(
+        name_a
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+    );
+
+    // Very long title must stay bounded <= 80 chars.
+    let long_mission = Mission {
+        title: "Extremely long PR title with lots of words and special chars @@@ ### $$$ to ensure bounded filename length".to_string(),
+        pr_ref: "#9999".to_string(),
+        ..Default::default()
+    };
+    let long_name = mission_filename(&long_mission, Some(repo), fixed_dt);
+    assert!(long_name.len() <= 80);
+    assert!(long_name.ends_with(".md"));
+
+    let written_path =
+        write_mission_file(&tmp.path, &name_a, "# Mission Body\n").expect("write md");
+    assert_eq!(fs::read_to_string(written_path).unwrap(), "# Mission Body\n");
+}
+
+#[test]
+fn daily_stats_streak_logic() {
+    let mut stats = DailyStats::default();
+    let day1 = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let day2 = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
+    let day4 = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+
+    // First completion ever
+    stats.record_completion(day1);
+    assert_eq!(stats.cleared_today, 1);
+    assert_eq!(stats.streak_days, 1);
+    assert_eq!(stats.total_cleared_all_time, 1);
+
+    // Same day completion increments cleared_today, keeps streak_days = 1
+    stats.record_completion(day1);
+    assert_eq!(stats.cleared_today, 2);
+    assert_eq!(stats.streak_days, 1);
+    assert_eq!(stats.total_cleared_all_time, 2);
+
+    // Consecutive day increments streak_days and resets cleared_today to 1
+    stats.record_completion(day2);
+    assert_eq!(stats.cleared_today, 1);
+    assert_eq!(stats.streak_days, 2);
+    assert_eq!(stats.total_cleared_all_time, 3);
+
+    // Skipping a day resets streak_days to 1
+    stats.record_completion(day4);
+    assert_eq!(stats.cleared_today, 1);
+    assert_eq!(stats.streak_days, 1);
+    assert_eq!(stats.total_cleared_all_time, 4);
+    assert_eq!(stats.last_active_date, Some(day4));
+}
+
+#[test]
+fn fuzzy_match_ranking_and_indices() {
+    let exact_boundary = fuzzy_match("dpr", "deep-pull-review").expect("matches boundary");
+    let scattered = fuzzy_match("dpr", "dxxexxpxxpxxr").expect("matches scattered");
+    assert!(
+        exact_boundary.score > scattered.score,
+        "boundary match ({}) should outrank scattered match ({})",
+        exact_boundary.score,
+        scattered.score
+    );
+    assert_eq!(exact_boundary.indices, vec![0, 5, 10]);
+
+    let word_consecutive = fuzzy_match("dpr", "deep-pr-review").expect("matches d-pr");
+    assert_eq!(word_consecutive.indices, vec![0, 5, 6]);
+
+    let consecutive = fuzzy_match("stripe", "PR #418: Stripe webhook").expect("matches stripe");
+    assert_eq!(consecutive.indices, vec![9, 10, 11, 12, 13, 14]);
+
+    let camel = fuzzy_match("fgv", "FinalGateVerifier").expect("camelCase boundary");
+    assert_eq!(camel.indices, vec![0, 5, 9]);
+
+    assert!(fuzzy_match("zzz", "acme-api-rust").is_none());
+}
+
+#[test]
+fn git_probe_standard_detached_and_worktree() {
+    // 1. Standard .git directory with branch ref
+    let std_repo = TempDir::new("git_std");
+    fs::create_dir_all(std_repo.path.join(".git")).unwrap();
+    fs::write(
+        std_repo.path.join(".git/HEAD"),
+        "ref: refs/heads/feat/stripe-webhook\n",
+    )
+    .unwrap();
+    let (branch, detached) = read_head_branch(&std_repo.path).expect("read std head");
+    assert_eq!(branch, "feat/stripe-webhook");
+    assert!(!detached);
+
+    // 2. Detached HEAD commit hash
+    fs::write(
+        std_repo.path.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let (hash, detached) = read_head_branch(&std_repo.path).expect("read detached head");
+    assert_eq!(hash, "01234567");
+    assert!(detached);
+
+    // 3. Worktree / submodule .git file pointing via relative gitdir
+    let wt_repo = TempDir::new("git_wt");
+    let actual_gitdir = wt_repo.path.join(".actual_worktree_git");
+    fs::create_dir_all(&actual_gitdir).unwrap();
+    fs::write(
+        actual_gitdir.join("HEAD"),
+        "ref: refs/heads/fix/worktree-branch\n",
+    )
+    .unwrap();
+    fs::write(wt_repo.path.join(".git"), "gitdir: .actual_worktree_git\n").unwrap();
+    let (wt_branch, wt_detached) = read_head_branch(&wt_repo.path).expect("read worktree head");
+    assert_eq!(wt_branch, "fix/worktree-branch");
+    assert!(!wt_detached);
+
+    // Direct parser edge check
+    assert_eq!(
+        parse_head_content("ref: refs/heads/main\n").unwrap(),
+        ("main".to_string(), false)
+    );
+
+    // 4. Full probe_repo on a real initialized git repo (if git is installed)
+    if Command::new("git").arg("--version").output().is_ok() {
+        let real_repo = TempDir::new("git_real");
+        let init_ok = Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&real_repo.path)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if init_ok {
+            fs::write(real_repo.path.join("dirty.txt"), "untracked").unwrap();
+            let status = probe_repo(&real_repo.path);
+            assert_eq!(status.branch.as_deref(), Some("main"));
+            assert!(!status.is_detached);
+            assert_eq!(status.dirty_files, Some(1));
+        }
+    }
+}
+
+#[test]
+fn quick_add_parses_urls_pr_refs_branches_and_plain_text() {
+    let data = seed_initial_data();
+
+    let url_parsed =
+        parse_quick_add("https://github.com/org/acme-api-rust/pull/418", &data.repos);
+    assert_eq!(url_parsed.pr_ref, "#418");
+    assert_eq!(url_parsed.title, "PR #418");
+    assert_eq!(url_parsed.matched_repo_id, Some(REPO_ACME_API_RUST));
+
+    let pr_parsed = parse_quick_add("#418 Stripe webhook idempotency", &data.repos);
+    assert_eq!(pr_parsed.pr_ref, "#418");
+    assert_eq!(pr_parsed.title, "PR #418: Stripe webhook idempotency");
+
+    let branch_parsed = parse_quick_add("feat/auth-modal fix focus trap", &data.repos);
+    assert_eq!(branch_parsed.branch, "feat/auth-modal");
+    assert_eq!(branch_parsed.title, "feat/auth-modal fix focus trap");
+
+    let plain_parsed = parse_quick_add("Audit rate limiter burst config", &data.repos);
+    assert_eq!(plain_parsed.title, "Audit rate limiter burst config");
+    assert!(plain_parsed.pr_ref.is_empty());
+    assert!(plain_parsed.branch.is_empty());
+}
+
+#[test]
+fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
+    let tmp = TempDir::new("compiler");
+    let data = seed_initial_data();
+    let mut repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap()
+        .clone();
+    repo.custom_vars.push(RepoVar {
+        key: "CUSTOM_GATE".to_string(),
+        value: "cargo sqlx prepare --check".to_string(),
+    });
+
+    let mut template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap()
+        .clone();
+    // Include custom variable in template objective to verify {{CUSTOM_VAR}} substitution
+    template.steps[4].objective.push_str(" Also run {{CUSTOM_GATE}}.");
+
+    let muted_step_id = template.steps[1].id; // Security & Auth Auditor
+    let mission = Mission {
+        id: Uuid::new_v4(),
+        title: "PR #418: Stripe webhook idempotency".to_string(),
+        pr_ref: "#418".to_string(),
+        branch: "feat/stripe-idempotency".to_string(),
+        base_branch: "main".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        status: MissionStatus::Queued,
+        active_chip_ids: vec!["write-tests".into(), "edge-cases".into()],
+        disabled_step_ids: vec![muted_step_id],
+        extra_checks: vec![
+            "Verify Stripe signature check precedes JSON decode.".to_string(),
+            "Run {{CUSTOM_GATE}} cleanly.".to_string(),
+        ],
+        dispatch_style: DispatchStyle::StrictVerifier,
+        notes: "Check {{DB_ENGINE}} unique constraint.".to_string(),
+        ..Default::default()
+    };
+
+    let now = Utc.with_ymd_and_hms(2026, 11, 25, 18, 0, 0).unwrap();
+    let catalog = focus_chips_catalog();
+    let compiled = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(&template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+
+    // One-liner embeds mission file path and Strict Verifier style
+    let expected_path_str = compiled.mission_file_path.display().to_string();
+    assert!(compiled.one_liner.contains(&expected_path_str));
+    assert!(compiled.one_liner.contains("Strict Verifier"));
+    assert!(compiled.approx_words_one_liner > 5);
+    assert!(compiled.approx_tokens_full > 50);
+
+    // Built-in & custom vars substituted everywhere
+    assert!(compiled.mission_md.contains("acme-api-rust"));
+    assert!(compiled.mission_md.contains("feat/stripe-idempotency"));
+    assert!(compiled.mission_md.contains("cargo test --workspace"));
+    assert!(compiled.mission_md.contains("cargo sqlx prepare --check"));
+    assert!(compiled.mission_md.contains("PostgreSQL 16"));
+    assert!(!compiled.mission_md.contains("{{CUSTOM_GATE}}"));
+    assert!(!compiled.mission_md.contains("{{TEST_CMD}}"));
+
+    // Disabled step excluded cleanly and wave notes muted count
+    assert!(!compiled.mission_md.contains("#### Security & Auth Auditor"));
+    assert!(compiled.mission_md.contains("(1 muted)"));
+
+    // Extra checks injected into PR Mission Brief AND Final Gate Verifier wave
+    assert!(compiled.mission_md.contains("PR-Specific Extra Checks"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("Verify Stripe signature check precedes JSON decode.")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("Mandatory PR Extra Checks to Verify")
+    );
+
+    // Full prompt respects dispatch style
+    assert!(compiled.full_prompt.contains("OPERATING MODE: STRICT VERIFIER"));
+
+    // Test Concise & AutoFixAndVerify styles in one-liner
+    let mut concise_mission = mission.clone();
+    concise_mission.dispatch_style = DispatchStyle::Concise;
+    let concise = compile_mission(
+        &concise_mission,
+        Some(&repo),
+        Some(&template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(concise.one_liner.contains("TL;DR"));
+
+    let mut autofix_mission = mission.clone();
+    autofix_mission.dispatch_style = DispatchStyle::AutoFixAndVerify;
+    let autofix = compile_mission(
+        &autofix_mission,
+        Some(&repo),
+        Some(&template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(autofix.one_liner.contains("Auto-Fix & Verify"));
+
+    // Test muting all steps in a wave produces clean skipped-wave notice
+    let mut all_wave2_muted = mission.clone();
+    all_wave2_muted.disabled_step_ids = vec![template.steps[3].id];
+    let wave_muted = compile_mission(
+        &all_wave2_muted,
+        Some(&repo),
+        Some(&template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(wave_muted.mission_md.contains("Wave 2 — _(Skipped:"));
+
+    // Test AGENTS.md export
+    let agents_md = render_agents_md(&repo, Some(&template));
+    assert!(agents_md.contains("# AGENTS.md — acme-api-rust"));
+    assert!(agents_md.contains("cargo test --workspace"));
+    assert!(agents_md.contains("Deep PR Review Squad"));
+    assert!(agents_md.contains("`{{CUSTOM_GATE}}` = `cargo sqlx prepare --check`"));
+}
+
+#[test]
+fn presets_merge_is_idempotent() {
+    let mut data: AppData = seed_initial_data();
+    let repo_count = data.repos.len();
+    let tpl_count = data.templates.len();
+    let bp_count = data.blueprints.len();
+
+    // Merging again should not duplicate anything
+    merge_sample_presets(&mut data);
+    assert_eq!(data.repos.len(), repo_count);
+    assert_eq!(data.templates.len(), tpl_count);
+    assert_eq!(data.blueprints.len(), bp_count);
+
+    // Deleting one sample repo and one template, then merging, restores only the missing ones
+    data.repos.remove(0);
+    data.templates.remove(1);
+    merge_sample_presets(&mut data);
+    assert_eq!(data.repos.len(), repo_count);
+    assert_eq!(data.templates.len(), tpl_count);
+    assert_eq!(data.blueprints.len(), bp_count);
+}

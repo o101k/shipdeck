@@ -1,0 +1,26 @@
+[package]
+name = "squaddeck"
+version = "0.1.0"
+edition = "2024"
+description = "ADHD-friendly pure-Rust multi-repo PR mission queue & AI agent squad orchestrator"
+license = "MIT"
+
+[dependencies]
+eframe = "0.37"
+egui = "0.37"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+directories = "6"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+rfd = "0.18"
+arboard = "3"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

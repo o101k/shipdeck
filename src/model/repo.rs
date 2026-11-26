@@ -1,0 +1,60 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RepoCommands {
+    pub test: String,
+    pub lint: String,
+    pub build: String,
+    pub typecheck: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RepoVar {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoProfile {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub local_path: Option<PathBuf>,
+    pub remote_url: String,
+    pub default_base_branch: String,
+    pub tech_stack: Vec<String>,
+    pub conventions: String,
+    pub architecture_notes: String,
+    pub sensitive_paths: Vec<String>,
+    pub commands: RepoCommands,
+    pub custom_vars: Vec<RepoVar>,
+    pub default_template_id: Option<Uuid>,
+    pub is_sample: bool,
+}
+
+impl Default for RepoProfile {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: String::new(),
+            slug: String::new(),
+            local_path: None,
+            remote_url: String::new(),
+            default_base_branch: "main".to_string(),
+            tech_stack: Vec::new(),
+            conventions: String::new(),
+            architecture_notes: String::new(),
+            sensitive_paths: Vec::new(),
+            commands: RepoCommands::default(),
+            custom_vars: Vec::new(),
+            default_template_id: None,
+            is_sample: false,
+        }
+    }
+}
