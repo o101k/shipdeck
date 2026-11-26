@@ -87,7 +87,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
                     stage_kind: StageKind::Sequential,
                     model_hint: ModelHint::DeepReason,
                     objective: "Merge Wave 1 findings, validate top risks directly against code, and separate true blockers from nits.".to_string(),
-                    output_contract: "ADHD-friendly TL;DR verdict (APPROVE / REQUEST_CHANGES) + ordered blocker list.".to_string(),
+                    output_contract: "Scannable TL;DR verdict (APPROVE / REQUEST_CHANGES) + ordered blocker list.".to_string(),
                     guardrails: "Do not echo unverified claims from Wave 1.".to_string(),
                     can_edit_files: false,
                     max_iterations: 1,

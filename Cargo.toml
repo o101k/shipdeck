@@ -2,7 +2,7 @@
 name = "squaddeck"
 version = "0.1.0"
 edition = "2024"
-description = "ADHD-friendly pure-Rust multi-repo PR mission queue & AI agent squad orchestrator"
+description = "Pure-Rust multi-repo PR review assistant & AI agent squad orchestrator"
 license = "MIT"
 
 [dependencies]

@@ -20,7 +20,7 @@ pub const MISSION_SAMPLE_MODAL: Uuid = Uuid::from_u128(0x0000_0005_0000_4000_800
 pub const MISSION_SAMPLE_INGRESS: Uuid =
     Uuid::from_u128(0x0000_0005_0000_4000_8000_0000_0000_0003);
 
-/// Returns the 8 built-in ADHD Focus Chips that inject targeted instructions
+/// Returns the 8 built-in Focus Chips that inject targeted instructions
 /// without cluttering templates.
 pub fn focus_chips_catalog() -> Vec<FocusChip> {
     vec![

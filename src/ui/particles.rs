@@ -22,7 +22,7 @@ struct Toast {
     age_secs: f32,
 }
 
-pub struct DopamineEngine {
+pub struct FeedbackEngine {
     particles: Vec<Particle>,
     toasts: Vec<Toast>,
     pub displayed_daily_progress: f32,
@@ -30,7 +30,7 @@ pub struct DopamineEngine {
     seed: u64,
 }
 
-impl Default for DopamineEngine {
+impl Default for FeedbackEngine {
     fn default() -> Self {
         Self {
             particles: Vec::new(),
@@ -42,7 +42,7 @@ impl Default for DopamineEngine {
     }
 }
 
-impl DopamineEngine {
+impl FeedbackEngine {
     pub fn push_toast(&mut self, message: impl Into<String>, accent: Color32) {
         self.toasts.push(Toast {
             message: message.into(),

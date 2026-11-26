@@ -18,7 +18,7 @@ use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
 use crate::ui::left_rail::{SidebarFilter, render_left_rail};
-use crate::ui::particles::DopamineEngine;
+use crate::ui::particles::FeedbackEngine;
 use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
 use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
 use crate::ui::theme::{ThemeTokens, apply_theme};
@@ -56,7 +56,7 @@ pub struct SquadDeckApp {
     pub repos_state: SimpleReposState,
     pub templates_state: SimpleTemplatesState,
     pub command_palette: CommandPaletteState,
-    pub dopamine: DopamineEngine,
+    pub feedback: FeedbackEngine,
     pub git_status_cache: BTreeMap<Uuid, GitStatus>,
     git_probe_rx: Option<Receiver<GitProbeResult>>,
     dirty: bool,
@@ -92,9 +92,9 @@ impl SquadDeckApp {
             .unwrap_or(WizardStep::Step1Repo);
 
         let sprint_mins = data.settings.default_sprint_minutes.max(1);
-        let mut dopamine = DopamineEngine::default();
+        let mut feedback = FeedbackEngine::default();
         for warn in warnings {
-            dopamine.push_toast(warn, Color32::from_rgb(0xF5, 0x9E, 0x0B));
+            feedback.push_toast(warn, Color32::from_rgb(0xF5, 0x9E, 0x0B));
         }
 
         let repos_state = SimpleReposState {
@@ -118,7 +118,7 @@ impl SquadDeckApp {
             repos_state,
             templates_state,
             command_palette: CommandPaletteState::default(),
-            dopamine,
+            feedback,
             git_status_cache: BTreeMap::new(),
             git_probe_rx: None,
             dirty: false,
@@ -178,7 +178,7 @@ impl SquadDeckApp {
             self.data.stats.cleared_today,
             self.data.stats.daily_goal,
             self.data.stats.streak_days,
-            self.dopamine.displayed_daily_progress,
+            self.feedback.displayed_daily_progress,
             self.sprint_remaining.as_secs(),
             self.sprint_running,
             self.data.settings.default_sprint_minutes,
@@ -245,7 +245,7 @@ impl SquadDeckApp {
                                         self.dirty = true;
                                     }
                                     if let Some((msg, col)) = w_actions.toast {
-                                        self.dopamine.push_toast(msg, col);
+                                        self.feedback.push_toast(msg, col);
                                     }
                                     if let Some(next_step) = w_actions.next_step {
                                         self.main_view = MainView::Wizard(next_step);
@@ -268,7 +268,7 @@ impl SquadDeckApp {
                                     {
                                         let p = c.mission_file_path.display().to_string();
                                         self.copy_text_safe(&ctx, &p);
-                                        self.dopamine
+                                        self.feedback
                                             .push_toast("Copied .md file path", tokens.accent_sky);
                                     }
                                     if let Some(origin) = w_actions.toggle_done {
@@ -289,10 +289,10 @@ impl SquadDeckApp {
                                         self.dirty = true;
                                     }
                                     if let Some((msg, col)) = r_actions.toast {
-                                        self.dopamine.push_toast(msg, col);
+                                        self.feedback.push_toast(msg, col);
                                     }
                                     if let Some((origin, palette)) = r_actions.burst {
-                                        self.dopamine.spawn_burst(origin, &palette, 22);
+                                        self.feedback.spawn_burst(origin, &palette, 22);
                                     }
                                     if let Some(txt) = r_actions.copy_text {
                                         self.copy_text_safe(&ctx, &txt);
@@ -312,7 +312,7 @@ impl SquadDeckApp {
                                         self.dirty = true;
                                     }
                                     if let Some((msg, col)) = t_actions.toast {
-                                        self.dopamine.push_toast(msg, col);
+                                        self.feedback.push_toast(msg, col);
                                     }
                                     if t_actions.back_to_pr {
                                         self.return_to_active_pr_wizard();
@@ -331,7 +331,7 @@ impl SquadDeckApp {
 
         let target_progress = (self.data.stats.cleared_today as f32)
             / (self.data.stats.daily_goal.max(1) as f32);
-        self.dopamine.tick_and_render(
+        self.feedback.tick_and_render(
             &ctx,
             &tokens,
             target_progress.clamp(0.0, 1.0),
@@ -369,7 +369,7 @@ impl SquadDeckApp {
                 _ => 3,
             };
             self.dirty = true;
-            self.dopamine.push_toast(
+            self.feedback.push_toast(
                 format!("Daily goal set to {} PRs", self.data.stats.daily_goal),
                 tokens.accent_mint,
             );
@@ -422,7 +422,7 @@ impl SquadDeckApp {
                 self.selected_mission_id = self.data.missions.first().map(|m| m.id);
             }
             self.dirty = true;
-            self.dopamine
+            self.feedback
                 .push_toast("Removed PR review", tokens.accent_coral);
         }
         if actions.open_repos {
@@ -457,7 +457,7 @@ impl SquadDeckApp {
         self.wizard_state.customize_subagents_open = false;
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
-        self.dopamine
+        self.feedback
             .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
     }
 
@@ -498,18 +498,18 @@ impl SquadDeckApp {
                     self.dirty = true;
                 }
                 let origin = burst_origin.unwrap_or_else(|| ctx.content_rect().center());
-                self.dopamine.spawn_burst(
+                self.feedback.spawn_burst(
                     origin,
                     &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
                     28,
                 );
-                self.dopamine.push_toast(
+                self.feedback.push_toast(
                     "Copied! Paste it into your agent now.",
                     tokens.accent_primary,
                 );
             }
             Err(err) => {
-                self.dopamine
+                self.feedback
                     .push_toast(format!("Write failed: {err}"), tokens.accent_coral);
             }
         }
@@ -526,12 +526,12 @@ impl SquadDeckApp {
         };
         self.copy_text_safe(ctx, &compiled.full_prompt);
         let origin = burst_origin.unwrap_or_else(|| ctx.content_rect().center());
-        self.dopamine.spawn_burst(
+        self.feedback.spawn_burst(
             origin,
             &[tokens.accent_sky, tokens.accent_primary, tokens.accent_mint],
             22,
         );
-        self.dopamine.push_toast(
+        self.feedback.push_toast(
             format!("Copied Full Prompt (~{} tokens)", compiled.approx_tokens_full),
             tokens.accent_sky,
         );
@@ -572,13 +572,13 @@ impl SquadDeckApp {
                 if !was_done {
                     self.data.stats.record_completion(Local::now().date_naive());
                     if let Some(origin) = burst_origin {
-                        self.dopamine.spawn_burst(
+                        self.feedback.spawn_burst(
                             origin,
                             &[tokens.accent_mint, tokens.accent_amber, tokens.accent_sky],
                             34,
                         );
                     }
-                    self.dopamine.push_toast(
+                    self.feedback.push_toast(
                         format!(
                             "PR Done! {}/{} today",
                             self.data.stats.cleared_today,
@@ -628,10 +628,10 @@ impl SquadDeckApp {
                         AutonomyLevel::Guided => tokens.accent_sky,
                         AutonomyLevel::Strict => tokens.accent_amber,
                     };
-                    self.dopamine
+                    self.feedback
                         .push_toast(format!("Agent freedom: {}", next.label()), accent);
                 } else {
-                    self.dopamine
+                    self.feedback
                         .push_toast("Select a PR first", tokens.accent_amber);
                 }
             }
@@ -643,7 +643,7 @@ impl SquadDeckApp {
                 } else {
                     "Focus Sprint paused"
                 };
-                self.dopamine.push_toast(msg, tokens.accent_sky);
+                self.feedback.push_toast(msg, tokens.accent_sky);
             }
             PaletteAction::ExportAgentsMd => {
                 let target_repo = self
@@ -658,24 +658,24 @@ impl SquadDeckApp {
                         .and_then(|tid| self.data.templates.iter().find(|t| t.id == tid));
                     let md = crate::compiler::render_agents_md(repo, tpl);
                     self.copy_text_safe(ctx, &md);
-                    self.dopamine.spawn_burst(
+                    self.feedback.spawn_burst(
                         ctx.content_rect().center(),
                         &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
                         22,
                     );
-                    self.dopamine.push_toast(
+                    self.feedback.push_toast(
                         format!("Copied AGENTS.md for {}", repo.name),
                         tokens.accent_mint,
                     );
                 } else {
-                    self.dopamine
+                    self.feedback
                         .push_toast("No repo selected to export", tokens.accent_amber);
                 }
             }
             PaletteAction::RestoreSamplePresets => {
                 crate::presets::merge_sample_presets(&mut self.data);
                 self.dirty = true;
-                self.dopamine
+                self.feedback
                     .push_toast("Restored sample presets", tokens.accent_sky);
             }
             PaletteAction::GoToRepos => {
@@ -786,10 +786,10 @@ impl SquadDeckApp {
                 self.dirty = true;
             }
             if let Some(err) = &res.status.error {
-                self.dopamine
+                self.feedback
                     .push_toast(format!("Git probe: {err}"), tokens.accent_amber);
             } else {
-                self.dopamine
+                self.feedback
                     .push_toast("Detected git branch & status", tokens.accent_sky);
             }
             self.git_status_cache.insert(res.repo_id, res.status);
@@ -809,12 +809,12 @@ impl SquadDeckApp {
         } else {
             self.sprint_remaining = Duration::ZERO;
             self.sprint_running = false;
-            self.dopamine.spawn_burst(
+            self.feedback.spawn_burst(
                 ctx.content_rect().center_top() + egui::vec2(0.0, 48.0),
                 &[tokens.accent_amber, tokens.accent_mint, tokens.accent_primary],
                 36,
             );
-            self.dopamine.push_toast(
+            self.feedback.push_toast(
                 "Focus Sprint complete! Ship or take a breather.",
                 tokens.accent_mint,
             );
@@ -828,7 +828,7 @@ impl SquadDeckApp {
 
     fn persist_now(&mut self, tokens: &ThemeTokens) {
         if let Err(err) = self.storage.save_all(&self.data) {
-            self.dopamine
+            self.feedback
                 .push_toast(format!("Save error: {err}"), tokens.accent_coral);
         }
         self.dirty = false;
