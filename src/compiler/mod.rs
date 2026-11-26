@@ -121,6 +121,12 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
     } else {
         mission.pr_ref.trim()
     };
+    let worktree_path = mission
+        .worktree_path
+        .as_ref()
+        .or_else(|| repo.and_then(|r| r.local_path.as_ref()))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<worktree-path>".to_string());
 
     let verification_guidance = repo
         .map(|r| r.verification_notes.trim())
@@ -150,6 +156,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         .replace("{{BRANCH}}", branch)
         .replace("{{BASE_BRANCH}}", base_branch)
         .replace("{{PR_REF}}", pr_ref)
+        .replace("{{WORKTREE_PATH}}", &worktree_path)
         .replace("{{VERIFICATION_GUIDANCE}}", verification_guidance)
         .replace("{{TEST_CMD}}", test_cmd)
         .replace("{{LINT_CMD}}", lint_cmd)

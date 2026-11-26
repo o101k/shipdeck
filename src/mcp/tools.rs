@@ -322,6 +322,9 @@ fn list_missions(ctx: &ToolContext, args: &Value) -> ToolResult {
             if !m.branch.trim().is_empty() {
                 parts.push(format!("branch: {}", m.branch.trim()));
             }
+            if let Some(wt) = &m.worktree_path {
+                parts.push(format!("worktree: {}", wt.display()));
+            }
             if !m.reports.is_empty() {
                 parts.push(format!("reports: {}", m.reports.len()));
             }

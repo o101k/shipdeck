@@ -239,7 +239,7 @@ pub fn render_simple_repos(
 
                 // Row 2: Local Folder (Browse...)
                 ui.label(
-                    RichText::new("Local Folder (optional — enables automatic git branch detection)")
+                    RichText::new("Local Folder (optional — enables automatic worktree & git branch detection)")
                         .size(12.0)
                         .strong()
                         .color(tokens.text_secondary),

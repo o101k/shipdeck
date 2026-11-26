@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
-use crate::git_probe::{GitStatus, probe_repo};
+use crate::git_probe::{GitStatus, WorktreeInfo, list_worktrees, probe_repo};
 use crate::mcp::daemon::ServerStatus;
 use crate::mcp::monitor::{McpCommand, McpMonitor, McpSnapshot};
 use crate::model::{
@@ -44,8 +44,13 @@ impl Default for MainView {
 
 struct GitProbeResult {
     mission_id: Uuid,
-    repo_id: Uuid,
+    path: PathBuf,
     status: GitStatus,
+}
+
+struct WorktreeProbeResult {
+    repo_path: PathBuf,
+    worktrees: Result<Vec<WorktreeInfo>, String>,
 }
 
 pub struct SquadDeckApp {
@@ -62,8 +67,10 @@ pub struct SquadDeckApp {
     pub mcp_view_state: McpServerViewState,
     pub command_palette: CommandPaletteState,
     pub feedback: FeedbackEngine,
-    pub git_status_cache: BTreeMap<Uuid, GitStatus>,
+    pub git_status_cache: BTreeMap<PathBuf, GitStatus>,
     git_probe_rx: Option<Receiver<GitProbeResult>>,
+    pub worktrees_cache: BTreeMap<PathBuf, Result<Vec<WorktreeInfo>, String>>,
+    worktree_probe_rx: Option<Receiver<WorktreeProbeResult>>,
     mcp_monitor: Option<McpMonitor>,
     last_mcp_message: Option<String>,
     last_mcp_error: Option<String>,
@@ -136,6 +143,8 @@ impl SquadDeckApp {
             feedback,
             git_status_cache: BTreeMap::new(),
             git_probe_rx: None,
+            worktrees_cache: BTreeMap::new(),
+            worktree_probe_rx: None,
             mcp_monitor: None,
             last_mcp_message: None,
             last_mcp_error: None,
@@ -205,6 +214,7 @@ impl SquadDeckApp {
         };
 
         self.poll_git_probe(&tokens);
+        self.poll_worktree_probe();
         self.poll_mcp_notifications(&tokens);
         self.poll_external_mission_changes(&tokens);
         self.tick_sprint_timer(&ctx, &tokens);
@@ -265,6 +275,13 @@ impl SquadDeckApp {
                         ui.set_width(target_w);
                         match self.main_view {
                                 MainView::Wizard(step) => {
+                                    if step == WizardStep::Step2PrBranch
+                                        && self.worktree_probe_rx.is_none()
+                                        && let Some(repo_path) = self.selected_repo_local_path()
+                                        && !self.worktrees_cache.contains_key(&repo_path)
+                                    {
+                                        self.start_worktree_probe(repo_path, ctx.clone());
+                                    }
                                     let compiled = if step == WizardStep::Step4Copy {
                                         self.compiled_selected()
                                     } else {
@@ -279,6 +296,8 @@ impl SquadDeckApp {
                                         &self.chips_catalog,
                                         &self.git_status_cache,
                                         self.git_probe_rx.is_some(),
+                                        &self.worktrees_cache,
+                                        self.worktree_probe_rx.is_some(),
                                         &mut self.output_tab,
                                         compiled.as_ref(),
                                         &mut self.wizard_state,
@@ -293,7 +312,10 @@ impl SquadDeckApp {
                                         self.main_view = MainView::Wizard(next_step);
                                     }
                                     if let Some((mission_id, path)) = w_actions.request_git_probe {
-                                        self.start_git_probe(mission_id, path);
+                                        self.start_git_probe(mission_id, path, ctx.clone());
+                                    }
+                                    if let Some(repo_path) = w_actions.request_worktree_scan {
+                                        self.start_worktree_probe(repo_path, ctx.clone());
                                     }
                                     if let Some(origin) = w_actions.copy_prompt_and_write {
                                         self.action_copy_prompt_and_write(
@@ -886,23 +908,32 @@ impl SquadDeckApp {
         }
     }
 
-    fn start_git_probe(&mut self, mission_id: Uuid, path: PathBuf) {
+    fn selected_repo_local_path(&self) -> Option<PathBuf> {
+        let m_id = self.selected_mission_id?;
         let repo_id = self
             .data
             .missions
             .iter()
-            .find(|m| m.id == mission_id)
-            .and_then(|m| m.repo_id)
-            .unwrap_or_else(Uuid::new_v4);
+            .find(|m| m.id == m_id)
+            .and_then(|m| m.repo_id)?;
+        self.data
+            .repos
+            .iter()
+            .find(|r| r.id == repo_id)
+            .and_then(|r| r.local_path.clone())
+    }
+
+    fn start_git_probe(&mut self, mission_id: Uuid, path: PathBuf, ctx: egui::Context) {
         let (tx, rx) = mpsc::channel();
         self.git_probe_rx = Some(rx);
         std::thread::spawn(move || {
             let status = probe_repo(&path);
             let _ = tx.send(GitProbeResult {
                 mission_id,
-                repo_id,
+                path,
                 status,
             });
+            ctx.request_repaint();
         });
     }
 
@@ -925,7 +956,30 @@ impl SquadDeckApp {
                 self.feedback
                     .push_toast("Detected git branch & status", tokens.accent_sky);
             }
-            self.git_status_cache.insert(res.repo_id, res.status);
+            self.git_status_cache.insert(res.path, res.status);
+        }
+    }
+
+    fn start_worktree_probe(&mut self, repo_path: PathBuf, ctx: egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.worktree_probe_rx = Some(rx);
+        std::thread::spawn(move || {
+            let worktrees = list_worktrees(&repo_path);
+            let _ = tx.send(WorktreeProbeResult {
+                repo_path,
+                worktrees,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_worktree_probe(&mut self) {
+        let Some(rx) = &self.worktree_probe_rx else {
+            return;
+        };
+        if let Ok(res) = rx.try_recv() {
+            self.worktree_probe_rx = None;
+            self.worktrees_cache.insert(res.repo_path, res.worktrees);
         }
     }
 

@@ -7,7 +7,7 @@
 Open SquadDeck and follow the calm 2-pane guided workflow:
 
 1. **Step 1 — Pick Repo**: Choose one of your repositories (or click `+ Add a New Repo` to add one in 10 seconds with optional local folder & plain-English verification notes).
-2. **Step 2 — PR & Branch**: Paste a GitHub/GitLab PR URL or `#number` (with 1-click `Auto-fill from URL`), enter or auto-detect your local git branch, and add a short title.
+2. **Step 2 — PR & Branch**: Paste a GitHub/GitLab PR URL or `#number` (with 1-click `Auto-fill from URL`), pick an auto-discovered git worktree (or enter/detect your branch & worktree folder), and add a short title.
 3. **Step 3 — What to Check**: Pick a review template, optionally mute individual subagents for this PR, tap extra focus areas (`+ Security Scan`, `+ Write Tests`, `+ Edge Cases`, etc.), and jot down PR-specific checks.
 4. **Step 4 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short Copy-Paste`, `Via MCP`, `Full Prompt`, or `Full .md File`), and click **Copy Prompt for My Agent** to save the `.md` playbook and copy the prompt to your clipboard.
 

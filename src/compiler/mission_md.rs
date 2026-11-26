@@ -67,6 +67,12 @@ pub fn render_mission_markdown(
         };
         out.push_str(&format!("- **Branch:** `{}` -> `{}`\n", mission.branch, base));
     }
+    if let Some(wt) = &mission.worktree_path {
+        out.push_str(&format!(
+            "- **Worktree Path:** `{}` _(git worktree — inspect files and run commands here; do not `git checkout` this branch in the main repo)_\n",
+            wt.display()
+        ));
+    }
     if !mission.notes.trim().is_empty() {
         out.push_str(&format!(
             "- **Context Notes:** {}\n",
@@ -118,7 +124,17 @@ pub fn render_mission_markdown(
     // Repository Context
     if let Some(r) = repo {
         out.push_str(&format!("## Repository Context: `{}`\n\n", r.name));
-        if let Some(local) = &r.local_path {
+        if let Some(wt) = &mission.worktree_path {
+            out.push_str(&format!(
+                "- **Working Directory (Worktree):** `{}`\n",
+                wt.display()
+            ));
+            if let Some(local) = &r.local_path
+                && local != wt
+            {
+                out.push_str(&format!("- **Main Repo Path:** `{}`\n", local.display()));
+            }
+        } else if let Some(local) = &r.local_path {
             out.push_str(&format!("- **Local Path:** `{}`\n", local.display()));
         }
         if !r.remote_url.is_empty() {

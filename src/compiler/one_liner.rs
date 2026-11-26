@@ -41,6 +41,9 @@ pub fn render_one_liner(
         .unwrap_or("Default Review Squad");
 
     let mut extras = Vec::new();
+    if let Some(wt) = &mission.worktree_path {
+        extras.push(format!("Worktree: {}", wt.display()));
+    }
     if !active_chips.is_empty() {
         let chip_names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
         extras.push(format!("Focus: {}", chip_names.join(", ")));
@@ -144,6 +147,11 @@ pub fn render_mcp_prompt(
     let squad_name = template
         .map(|t| t.name.as_str())
         .unwrap_or("Default Review Squad");
+    let worktree_clause = mission
+        .worktree_path
+        .as_ref()
+        .map(|wt| format!(" Worktree: {}.", wt.display()))
+        .unwrap_or_default();
     let focus = if active_chips.is_empty() {
         String::new()
     } else {
@@ -161,7 +169,7 @@ pub fn render_mcp_prompt(
     };
 
     let raw = format!(
-        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{focus} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
+        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{worktree_clause}{focus} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
         mission.id, squad_name, target_desc, repo_label
     );
     substitute_vars(&raw, mission, repo)

@@ -23,6 +23,8 @@ pub struct Mission {
     pub pr_ref: String,
     pub branch: String,
     pub base_branch: String,
+    #[serde(default)]
+    pub worktree_path: Option<PathBuf>,
     pub repo_id: Option<Uuid>,
     pub template_id: Option<Uuid>,
     pub status: MissionStatus,
@@ -50,6 +52,7 @@ impl Default for Mission {
             pr_ref: String::new(),
             branch: String::new(),
             base_branch: "main".to_string(),
+            worktree_path: None,
             repo_id: None,
             template_id: None,
             status: MissionStatus::Queued,

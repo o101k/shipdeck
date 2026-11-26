@@ -380,3 +380,85 @@ fn mcp_server_view_via_mcp_tab_and_agent_reports() {
     );
 }
 
+#[test]
+fn step2_worktree_picker_selects_worktree_and_branch() {
+    let tmp = TempDir::new("worktree_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    let main_path = PathBuf::from("/tmp/fake-acme-main");
+    let wt_path = PathBuf::from("/tmp/fake-acme-payments-wt");
+
+    let mission_id = harness.state().selected_mission_id.expect("selected mission");
+    {
+        let app = harness.state_mut();
+        app.data.repos[0].local_path = Some(main_path.clone());
+        let m = app
+            .data
+            .missions
+            .iter_mut()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        m.repo_id = Some(app.data.repos[0].id);
+        m.branch.clear();
+        m.worktree_path = None;
+        app.worktrees_cache.insert(
+            main_path.clone(),
+            Ok(vec![
+                squaddeck::git_probe::WorktreeInfo {
+                    path: wt_path.clone(),
+                    head: Some("1234567890abcdef".to_string()),
+                    branch: Some("feat/payments-wt".to_string()),
+                    is_detached: false,
+                    is_bare: false,
+                    is_main: false,
+                    is_prunable: false,
+                },
+                squaddeck::git_probe::WorktreeInfo {
+                    path: main_path.clone(),
+                    head: Some("abcdef1234567890".to_string()),
+                    branch: Some("main".to_string()),
+                    is_detached: false,
+                    is_bare: false,
+                    is_main: true,
+                    is_prunable: false,
+                },
+            ]),
+        );
+        app.main_view = MainView::Wizard(WizardStep::Step2PrBranch);
+    }
+    harness.run();
+
+    // Linked worktree pill is shown and clicking it sets both worktree_path and branch
+    harness
+        .get_by_label("feat/payments-wt · fake-acme-payments-wt")
+        .click();
+    harness.run();
+
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(m.worktree_path.as_ref(), Some(&wt_path));
+        assert_eq!(m.branch, "feat/payments-wt");
+    }
+    assert!(harness.query_by_label("WORKTREE").is_some());
+
+    // Clicking Clear removes the worktree override
+    harness.get_by_label("Clear").click();
+    harness.run();
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert!(m.worktree_path.is_none());
+    }
+}
+

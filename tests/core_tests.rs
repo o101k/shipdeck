@@ -7,7 +7,10 @@ use uuid::Uuid;
 
 use squaddeck::compiler::{compile_mission, render_agents_md};
 use squaddeck::fuzzy::fuzzy_match;
-use squaddeck::git_probe::{parse_head_content, probe_repo, read_head_branch};
+use squaddeck::git_probe::{
+    list_worktrees, parse_head_content, parse_worktree_list_porcelain, probe_repo,
+    read_head_branch,
+};
 use squaddeck::model::{
     AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoCommands, RepoProfile,
     RepoVar,
@@ -687,3 +690,198 @@ hide_done_in_queue = false
         toml::from_str(legacy_settings_toml).expect("parse legacy settings");
     assert_eq!(parsed_settings.default_autonomy, AutonomyLevel::Guided);
 }
+
+#[test]
+fn worktree_porcelain_parsing_discovery_and_compiler_integration() {
+    // 1. Pure parser covers main, linked worktree, detached, bare, and prunable
+    let porcelain = "\
+worktree /code/my-app
+HEAD 1111111111111111111111111111111111111111
+branch refs/heads/main
+
+worktree /code/my-app-pr-418
+HEAD 2222222222222222222222222222222222222222
+branch refs/heads/feat/stripe-webhook
+
+worktree /code/my-app-detached
+HEAD 3333333333333333333333333333333333333333
+detached
+
+worktree /code/my-app-gone
+HEAD 4444444444444444444444444444444444444444
+branch refs/heads/old-branch
+prunable gitdir file points to non-existent location
+";
+    let parsed = parse_worktree_list_porcelain(porcelain);
+    assert_eq!(parsed.len(), 4);
+    assert!(parsed[0].is_main);
+    assert_eq!(parsed[0].branch.as_deref(), Some("main"));
+    assert!(!parsed[1].is_main);
+    assert_eq!(parsed[1].branch.as_deref(), Some("feat/stripe-webhook"));
+    assert_eq!(parsed[1].folder_name(), "my-app-pr-418");
+    assert!(parsed[2].is_detached);
+    assert_eq!(parsed[2].branch_or_head(), "detached@33333333");
+    assert!(parsed[3].is_prunable);
+
+    // 2. Real git repo + linked worktree discovery (linked worktrees ordered first)
+    if Command::new("git").arg("--version").output().is_ok() {
+        let base_tmp = TempDir::new("git_wt_real");
+        let main_dir = base_tmp.path.join("main-repo");
+        let wt_dir = base_tmp.path.join("wt-feature");
+        fs::create_dir_all(&main_dir).unwrap();
+
+        let init_ok = Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&main_dir)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        if init_ok {
+            fs::write(main_dir.join("README.md"), "hello\n").unwrap();
+            let _ = Command::new("git")
+                .args(["config", "user.email", "test@example.com"])
+                .current_dir(&main_dir)
+                .output();
+            let _ = Command::new("git")
+                .args(["config", "user.name", "Test User"])
+                .current_dir(&main_dir)
+                .output();
+            let _ = Command::new("git")
+                .args(["add", "."])
+                .current_dir(&main_dir)
+                .output();
+            let commit_ok = Command::new("git")
+                .args(["commit", "-m", "initial"])
+                .current_dir(&main_dir)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+
+            if commit_ok {
+                let wt_ok = Command::new("git")
+                    .args([
+                        "worktree",
+                        "add",
+                        "-b",
+                        "feat/wt-branch",
+                        wt_dir.to_str().unwrap(),
+                    ])
+                    .current_dir(&main_dir)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+
+                if wt_ok {
+                    let listed = list_worktrees(&main_dir).expect("list worktrees");
+                    assert_eq!(listed.len(), 2);
+                    // Linked worktree comes first, main checkout last
+                    assert!(!listed[0].is_main);
+                    assert_eq!(listed[0].branch.as_deref(), Some("feat/wt-branch"));
+                    assert!(listed[1].is_main);
+                    assert_eq!(listed[1].branch.as_deref(), Some("main"));
+
+                    let wt_status = probe_repo(&wt_dir);
+                    assert!(wt_status.is_worktree);
+                    assert_eq!(wt_status.branch.as_deref(), Some("feat/wt-branch"));
+                    assert_eq!(wt_status.dirty_files, Some(0));
+
+                    let main_status = probe_repo(&main_dir);
+                    assert!(!main_status.is_worktree);
+                    assert_eq!(main_status.branch.as_deref(), Some("main"));
+                }
+            }
+        }
+    }
+
+    // 3. Compiler emits worktree path + guidance and substitutes {{WORKTREE_PATH}}
+    let data = seed_initial_data();
+    let mut repo = data.repos[0].clone();
+    repo.local_path = Some(PathBuf::from("/code/acme-api"));
+    let template = &data.templates[0];
+    let catalog = focus_chips_catalog();
+    let tmp = TempDir::new("wt_compile");
+    let now = Utc.with_ymd_and_hms(2026, 4, 20, 12, 0, 0).unwrap();
+
+    let mut mission = Mission {
+        title: "Worktree PR".to_string(),
+        pr_ref: "#512".to_string(),
+        branch: "feat/worktree-flow".to_string(),
+        base_branch: "main".to_string(),
+        worktree_path: Some(PathBuf::from("/code/acme-api-wt-512")),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        notes: "Inspect changes at {{WORKTREE_PATH}}.".to_string(),
+        ..Default::default()
+    };
+
+    let compiled = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("- **Worktree Path:** `/code/acme-api-wt-512`")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("do not `git checkout` this branch in the main repo")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("- **Working Directory (Worktree):** `/code/acme-api-wt-512`")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("- **Main Repo Path:** `/code/acme-api`")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("Inspect changes at /code/acme-api-wt-512.")
+    );
+    assert!(
+        compiled
+            .one_liner
+            .contains("Worktree: /code/acme-api-wt-512")
+    );
+    assert!(
+        compiled
+            .mcp_prompt
+            .contains("Worktree: /code/acme-api-wt-512.")
+    );
+
+    // 4. TOML roundtrip preserves worktree_path
+    let encoded = toml::to_string(&mission).expect("encode mission");
+    let decoded: Mission = toml::from_str(&encoded).expect("decode mission");
+    assert_eq!(
+        decoded.worktree_path,
+        Some(PathBuf::from("/code/acme-api-wt-512"))
+    );
+
+    // Clearing worktree_path falls back to standard Local Path
+    mission.worktree_path = None;
+    let compiled_no_wt = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(
+        compiled_no_wt
+            .mission_md
+            .contains("- **Local Path:** `/code/acme-api`")
+    );
+    assert!(!compiled_no_wt.mission_md.contains("Worktree Path:"));
+}
+
