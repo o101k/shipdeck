@@ -17,6 +17,7 @@ pub enum PaletteAction {
     CopyFullPrompt,
     MarkMissionDone,
     ToggleTheme,
+    CycleAgentAutonomy,
     ToggleSprint,
     ExportAgentsMd,
     RestoreSamplePresets,
@@ -358,6 +359,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             title: "Restore Sample Presets".to_string(),
             subtitle: "Idempotent".to_string(),
             action: PaletteAction::RestoreSamplePresets,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Cycle Agent Autonomy (Autonomous / Guided / Strict)".to_string(),
+            subtitle: "Autonomy".to_string(),
+            action: PaletteAction::CycleAgentAutonomy,
         },
         PaletteEntry {
             category: "ACTION",

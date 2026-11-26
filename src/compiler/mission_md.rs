@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile, StageKind, SubagentStep,
+    AutonomyLevel, DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile,
+    StageKind, SubagentStep,
 };
 
 use super::substitute_vars;
@@ -23,8 +24,20 @@ pub fn render_mission_markdown(
 
     out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
 
-    // Top orchestration & dispatch style directive
+    // Top orchestration, autonomy, and dispatch style directive
     out.push_str("## Orchestrator Directive\n\n");
+    let autonomy_guidance = match mission.autonomy {
+        AutonomyLevel::Autonomous => {
+            "High Autonomy — Treat this brief as goals and helpful repo context, not rigid rules. Choose your own subagent strategy (or work directly if simpler), explore beyond listed paths if something looks off, and structure your response however is clearest."
+        }
+        AutonomyLevel::Guided => {
+            "Guided Playbook (Default) — Use this squad and repo context as a strong starting point, not a straitjacket. Feel free to adapt subagent waves, skip redundant steps, or spawn extra investigation when the diff warrants it."
+        }
+        AutonomyLevel::Strict => {
+            "Strict Enforcement — Execute waves in order, respect edit permissions and guardrails, and satisfy the Final Output Contract."
+        }
+    };
+    out.push_str(&format!("- **Autonomy Guidance:** {autonomy_guidance}\n"));
     out.push_str(&format!(
         "- **Dispatch Style:** `{}` — {}\n",
         mission.dispatch_style.label(),
@@ -62,9 +75,15 @@ pub fn render_mission_markdown(
     }
     out.push('\n');
 
-    // Extra Checks (prominently placed in the PR Mission Brief)
+    // Extra Checks (heading & framing tailored to autonomy)
     if !mission.extra_checks.is_empty() {
-        out.push_str("### PR-Specific Extra Checks (Mandatory)\n\n");
+        let checks_heading = match mission.autonomy {
+            AutonomyLevel::Autonomous => "### PR-Specific Things to Check",
+            AutonomyLevel::Guided => "### PR-Specific Checks",
+            AutonomyLevel::Strict => "### PR-Specific Extra Checks (Mandatory)",
+        };
+        out.push_str(checks_heading);
+        out.push_str("\n\n");
         for (idx, check) in mission.extra_checks.iter().enumerate() {
             let resolved = substitute_vars(check.trim(), mission, repo);
             out.push_str(&format!("{}. [ ] {resolved}\n", idx + 1));
@@ -74,7 +93,12 @@ pub fn render_mission_markdown(
 
     // Active Focus Chips
     if !active_chips.is_empty() {
-        out.push_str("### Active Focus Chips\n\n");
+        let chips_heading = match mission.autonomy {
+            AutonomyLevel::Autonomous => "### Suggested Focus Angles",
+            AutonomyLevel::Guided | AutonomyLevel::Strict => "### Active Focus Chips",
+        };
+        out.push_str(chips_heading);
+        out.push_str("\n\n");
         for chip in active_chips {
             let role_note = chip
                 .target_role_hint
@@ -138,105 +162,128 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
-    // Execution Waves (filtering out disabled_step_ids cleanly)
+    // Squad / Execution Waves (tailored by AutonomyLevel, always filtering disabled_step_ids)
     if let Some(tpl) = template {
-        out.push_str("## Execution Waves\n\n");
-
         let mut waves: BTreeMap<u8, Vec<&SubagentStep>> = BTreeMap::new();
         for step in &tpl.steps {
             waves.entry(step.wave).or_default().push(step);
         }
 
-        let last_wave_num = waves.keys().copied().max();
-        let has_verifier_step = tpl
-            .steps
-            .iter()
-            .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-            .any(|s| s.stage_kind == StageKind::VerifierLoop);
-
-        for (wave_num, all_steps) in &waves {
-            let active_steps: Vec<&&SubagentStep> = all_steps
-                .iter()
-                .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-                .collect();
-            let muted_count = all_steps.len().saturating_sub(active_steps.len());
-
-            if active_steps.is_empty() {
-                out.push_str(&format!(
-                    "### Wave {wave_num} — _(Skipped: all {muted_count} step(s) muted for this mission)_\n\n"
-                ));
-                continue;
-            }
-
-            let wave_kind = active_steps[0].stage_kind;
-            let muted_note = if muted_count > 0 {
-                format!(" ({muted_count} muted)")
-            } else {
-                String::new()
-            };
-            out.push_str(&format!(
-                "### Wave {wave_num} — [{}]{muted_note}\n\n",
-                wave_kind.short_badge()
-            ));
-
-            for step in active_steps {
-                let edit_perm = match (step.can_edit_files, mission.dispatch_style) {
-                    (true, _) => "Edit Allowed",
-                    (false, DispatchStyle::AutoFixAndVerify) => {
-                        "Read-Only Scout (or Auto-Fix if safe & scoped)"
-                    }
-                    (false, _) => "Read-Only",
-                };
-                out.push_str(&format!(
-                    "#### {} (`{}` | {} | max {} pass(es))\n\n",
-                    step.name,
-                    step.role,
-                    edit_perm,
-                    step.max_iterations.max(1)
-                ));
-                out.push_str(&format!(
-                    "- **Model Hint:** `{}`\n",
-                    step.model_hint.directive_hint()
-                ));
-                out.push_str(&format!(
-                    "- **Objective:** {}\n",
-                    substitute_vars(&step.objective, mission, repo)
-                ));
-                out.push_str(&format!(
-                    "- **Output Contract:** {}\n",
-                    substitute_vars(&step.output_contract, mission, repo)
-                ));
-                if !step.guardrails.trim().is_empty() {
+        if mission.autonomy == AutonomyLevel::Autonomous {
+            out.push_str("## Suggested Specialist Angles (Adapt Freely)\n\n");
+            for all_steps in waves.values() {
+                for step in all_steps
+                    .iter()
+                    .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                {
                     out.push_str(&format!(
-                        "- **Guardrails:** {}\n",
-                        substitute_vars(&step.guardrails, mission, repo)
+                        "- **{}** (`{}`): {}\n",
+                        step.name,
+                        step.role,
+                        substitute_vars(&step.objective, mission, repo)
                     ));
                 }
+            }
+            out.push('\n');
+        } else {
+            out.push_str("## Execution Waves\n\n");
 
-                // Inject extra_checks into VerifierLoop steps (or the final wave if no explicit VerifierLoop exists)
-                let is_final_verifier_target = step.stage_kind == StageKind::VerifierLoop
-                    || (!has_verifier_step && Some(*wave_num) == last_wave_num);
-                if is_final_verifier_target && !mission.extra_checks.is_empty() {
-                    out.push_str("- **Mandatory PR Extra Checks to Verify:**\n");
-                    for check in &mission.extra_checks {
+            let last_wave_num = waves.keys().copied().max();
+            let has_verifier_step = tpl
+                .steps
+                .iter()
+                .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                .any(|s| s.stage_kind == StageKind::VerifierLoop);
+
+            for (wave_num, all_steps) in &waves {
+                let active_steps: Vec<&&SubagentStep> = all_steps
+                    .iter()
+                    .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                    .collect();
+                let muted_count = all_steps.len().saturating_sub(active_steps.len());
+
+                if active_steps.is_empty() {
+                    out.push_str(&format!(
+                        "### Wave {wave_num} — _(Skipped: all {muted_count} step(s) muted for this mission)_\n\n"
+                    ));
+                    continue;
+                }
+
+                let wave_kind = active_steps[0].stage_kind;
+                let muted_note = if muted_count > 0 {
+                    format!(" ({muted_count} muted)")
+                } else {
+                    String::new()
+                };
+                out.push_str(&format!(
+                    "### Wave {wave_num} — [{}]{muted_note}\n\n",
+                    wave_kind.short_badge()
+                ));
+
+                for step in active_steps {
+                    let edit_perm = match (step.can_edit_files, mission.dispatch_style) {
+                        (true, _) => "Edit Allowed",
+                        (false, DispatchStyle::AutoFixAndVerify) => {
+                            "Read-Only Scout (or Auto-Fix if safe & scoped)"
+                        }
+                        (false, _) => "Read-Only",
+                    };
+                    out.push_str(&format!(
+                        "#### {} (`{}` | {} | max {} pass(es))\n\n",
+                        step.name,
+                        step.role,
+                        edit_perm,
+                        step.max_iterations.max(1)
+                    ));
+                    out.push_str(&format!(
+                        "- **Model Hint:** `{}`\n",
+                        step.model_hint.directive_hint()
+                    ));
+                    out.push_str(&format!(
+                        "- **Objective:** {}\n",
+                        substitute_vars(&step.objective, mission, repo)
+                    ));
+                    out.push_str(&format!(
+                        "- **Output Contract:** {}\n",
+                        substitute_vars(&step.output_contract, mission, repo)
+                    ));
+                    if !step.guardrails.trim().is_empty() {
                         out.push_str(&format!(
-                            "  - [ ] {}\n",
-                            substitute_vars(check.trim(), mission, repo)
+                            "- **Guardrails:** {}\n",
+                            substitute_vars(&step.guardrails, mission, repo)
                         ));
                     }
+
+                    // Inject extra_checks into VerifierLoop steps (or the final wave if no explicit VerifierLoop exists)
+                    let is_final_verifier_target = step.stage_kind == StageKind::VerifierLoop
+                        || (!has_verifier_step && Some(*wave_num) == last_wave_num);
+                    if is_final_verifier_target && !mission.extra_checks.is_empty() {
+                        let verifier_checks_label = match mission.autonomy {
+                            AutonomyLevel::Guided => "PR Checks to Verify",
+                            AutonomyLevel::Strict => "Mandatory PR Extra Checks to Verify",
+                            AutonomyLevel::Autonomous => "PR Checks to Verify",
+                        };
+                        out.push_str(&format!("- **{verifier_checks_label}:**\n"));
+                        for check in &mission.extra_checks {
+                            out.push_str(&format!(
+                                "  - [ ] {}\n",
+                                substitute_vars(check.trim(), mission, repo)
+                            ));
+                        }
+                    }
+                    out.push('\n');
                 }
+            }
+
+            if !tpl.final_output_contract.trim().is_empty() {
+                out.push_str("## Final Output Contract\n\n");
+                out.push_str(&substitute_vars(
+                    tpl.final_output_contract.trim(),
+                    mission,
+                    repo,
+                ));
                 out.push('\n');
             }
-        }
-
-        if !tpl.final_output_contract.trim().is_empty() {
-            out.push_str("## Final Output Contract\n\n");
-            out.push_str(&substitute_vars(
-                tpl.final_output_contract.trim(),
-                mission,
-                repo,
-            ));
-            out.push('\n');
         }
     }
 

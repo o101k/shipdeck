@@ -205,6 +205,64 @@ impl fmt::Display for DispatchStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AutonomyLevel {
+    Autonomous,
+    #[default]
+    Guided,
+    Strict,
+}
+
+impl AutonomyLevel {
+    pub fn all() -> &'static [Self] {
+        &[Self::Autonomous, Self::Guided, Self::Strict]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Autonomous => "Autonomous",
+            Self::Guided => "Guided",
+            Self::Strict => "Strict",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Autonomous => "Autonomous",
+            Self::Guided => "Guided",
+            Self::Strict => "Strict",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Autonomous => {
+                "Minimal constraints, goal-oriented brief; agent decides its own subagent strategy, depth, and format."
+            }
+            Self::Guided => {
+                "Best-practice default: structured playbook & repo hints, with freedom to adapt subagents, skip redundant work, or dig deeper."
+            }
+            Self::Strict => {
+                "Exact wave ordering, edit permissions, guardrails, and output contract enforcement for high-stakes PRs."
+            }
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Autonomous => Self::Guided,
+            Self::Guided => Self::Strict,
+            Self::Strict => Self::Autonomous,
+        }
+    }
+}
+
+impl fmt::Display for AutonomyLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ActiveTab {
     #[default]
     Missions,

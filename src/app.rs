@@ -11,7 +11,7 @@ use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::git_probe::{GitStatus, probe_repo};
 use crate::model::{
-    ActiveTab, FocusChip, Mission, MissionStatus, OutputTab, ThemeMode,
+    ActiveTab, AutonomyLevel, FocusChip, Mission, MissionStatus, OutputTab, ThemeMode,
 };
 use crate::presets::focus_chips_catalog;
 use crate::quick_add::parse_quick_add;
@@ -180,17 +180,23 @@ impl SquadDeckApp {
 
         if self.active_tab == ActiveTab::Missions {
             let compiled = self.compiled_selected();
-            let (mut style, status, last_file) = self
+            let (mut autonomy, mut style, status, last_file) = self
                 .selected_mission_id
                 .and_then(|id| self.data.missions.iter().find(|m| m.id == id))
                 .map(|m| {
                     (
+                        m.autonomy,
                         m.dispatch_style,
                         Some(m.status),
                         m.last_mission_file.as_deref().map(PathBuf::from),
                     )
                 })
-                .unwrap_or((self.data.settings.default_dispatch_style, None, None));
+                .unwrap_or((
+                    self.data.settings.default_autonomy,
+                    self.data.settings.default_dispatch_style,
+                    None,
+                    None,
+                ));
 
             let next_queued_id = self
                 .data
@@ -199,10 +205,12 @@ impl SquadDeckApp {
                 .find(|m| m.status == MissionStatus::Queued && Some(m.id) != self.selected_mission_id)
                 .map(|m| m.id);
 
+            let prev_autonomy = autonomy;
             let prev_style = style;
             let dock_actions = render_dispatch_dock(
                 ui,
                 &tokens,
+                &mut autonomy,
                 &mut style,
                 &mut self.output_tab,
                 status,
@@ -211,10 +219,11 @@ impl SquadDeckApp {
                 next_queued_id,
             );
 
-            if style != prev_style
+            if (autonomy != prev_autonomy || style != prev_style)
                 && let Some(id) = self.selected_mission_id
                 && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == id)
             {
+                m.autonomy = autonomy;
                 m.dispatch_style = style;
                 self.dirty = true;
             }
@@ -404,6 +413,7 @@ impl SquadDeckApp {
             template_id,
             status: MissionStatus::Queued,
             dispatch_style: self.data.settings.default_dispatch_style,
+            autonomy: self.data.settings.default_autonomy,
             created_at: Utc::now(),
             ..Default::default()
         };
@@ -562,6 +572,27 @@ impl SquadDeckApp {
             PaletteAction::ToggleTheme => {
                 self.data.settings.theme = self.data.settings.theme.toggle();
                 self.dirty = true;
+            }
+            PaletteAction::CycleAgentAutonomy => {
+                if let Some(m_id) = self.selected_mission_id
+                    && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
+                {
+                    let next = m.autonomy.next();
+                    m.autonomy = next;
+                    self.dirty = true;
+                    let accent = match next {
+                        AutonomyLevel::Autonomous => tokens.accent_mint,
+                        AutonomyLevel::Guided => tokens.accent_sky,
+                        AutonomyLevel::Strict => tokens.accent_amber,
+                    };
+                    self.dopamine
+                        .push_toast(format!("Autonomy: {}", next.label()), accent);
+                } else {
+                    self.dopamine.push_toast(
+                        "Select a mission to change autonomy",
+                        tokens.accent_amber,
+                    );
+                }
             }
             PaletteAction::ToggleSprint => {
                 self.sprint_running = !self.sprint_running;

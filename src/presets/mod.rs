@@ -4,7 +4,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::model::{
-    AppSettings, DailyStats, DispatchStyle, FocusChip, Mission, MissionStatus,
+    AppSettings, AutonomyLevel, DailyStats, DispatchStyle, FocusChip, Mission, MissionStatus,
 };
 use crate::storage::AppData;
 
@@ -100,6 +100,7 @@ pub fn sample_missions() -> Vec<Mission> {
                     .to_string(),
             ],
             dispatch_style: DispatchStyle::StrictVerifier,
+            autonomy: AutonomyLevel::Strict,
             notes: "High-priority billing PR. Double-check Postgres unique constraint + retry backoff."
                 .to_string(),
             last_mission_file: None,
@@ -123,6 +124,7 @@ pub fn sample_missions() -> Vec<Mission> {
                 "Verify Playwright auth-modal spec passes in headless Chromium.".to_string(),
             ],
             dispatch_style: DispatchStyle::Concise,
+            autonomy: AutonomyLevel::Guided,
             notes: "Verify mobile viewport scroll lock and screen-reader aria-labelledby.".to_string(),
             last_mission_file: None,
             created_at: now,
@@ -145,6 +147,7 @@ pub fn sample_missions() -> Vec<Mission> {
                     .to_string(),
             ],
             dispatch_style: DispatchStyle::AutoFixAndVerify,
+            autonomy: AutonomyLevel::Guided,
             notes: "Confirm kustomize build clusters/prod renders clean diff with zero secret leaks."
                 .to_string(),
             last_mission_file: None,

@@ -8,7 +8,9 @@ use uuid::Uuid;
 use squaddeck::compiler::{compile_mission, render_agents_md};
 use squaddeck::fuzzy::fuzzy_match;
 use squaddeck::git_probe::{parse_head_content, probe_repo, read_head_branch};
-use squaddeck::model::{DailyStats, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar};
+use squaddeck::model::{
+    AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar,
+};
 use squaddeck::presets::{
     focus_chips_catalog, merge_sample_presets, seed_initial_data,
     repos::REPO_ACME_API_RUST,
@@ -346,18 +348,15 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     assert!(!compiled.mission_md.contains("#### Security & Auth Auditor"));
     assert!(compiled.mission_md.contains("(1 muted)"));
 
-    // Extra checks injected into PR Mission Brief AND Final Gate Verifier wave
-    assert!(compiled.mission_md.contains("PR-Specific Extra Checks"));
+    // Extra checks injected into PR Mission Brief AND Final Gate Verifier wave (Guided default)
+    assert!(compiled.mission_md.contains("PR-Specific Checks"));
     assert!(
         compiled
             .mission_md
             .contains("Verify Stripe signature check precedes JSON decode.")
     );
-    assert!(
-        compiled
-            .mission_md
-            .contains("Mandatory PR Extra Checks to Verify")
-    );
+    assert!(compiled.mission_md.contains("PR Checks to Verify"));
+    assert!(!compiled.mission_md.contains("(Mandatory)"));
 
     // Full prompt respects dispatch style
     assert!(compiled.full_prompt.contains("OPERATING MODE: STRICT VERIFIER"));
@@ -428,4 +427,140 @@ fn presets_merge_is_idempotent() {
     assert_eq!(data.repos.len(), repo_count);
     assert_eq!(data.templates.len(), tpl_count);
     assert_eq!(data.blueprints.len(), bp_count);
+}
+
+#[test]
+fn autonomy_levels_compile_modes_and_toml_backwards_compat() {
+    let tmp = TempDir::new("autonomy");
+    let data = seed_initial_data();
+    let repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap();
+    let template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 26, 10, 0, 0).unwrap();
+
+    let mut base_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "PR #501: Auth session rotation".to_string(),
+        pr_ref: "#501".to_string(),
+        branch: "feat/session-rotation".to_string(),
+        base_branch: "main".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        status: MissionStatus::Queued,
+        active_chip_ids: vec!["security-scan".into()],
+        disabled_step_ids: vec![template.steps[1].id],
+        extra_checks: vec!["Verify token rotation invalidates prior refresh token.".to_string()],
+        dispatch_style: DispatchStyle::Concise,
+        notes: "Touch auth/session.rs carefully.".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(base_mission.autonomy, AutonomyLevel::Guided);
+
+    // 1. Autonomous mode: high autonomy, no rigid boilerplate
+    base_mission.autonomy = AutonomyLevel::Autonomous;
+    let auto = compile_mission(
+        &base_mission,
+        Some(repo),
+        Some(template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(auto.one_liner.contains("context & goals"));
+    assert!(auto.one_liner.contains("Decide your own subagent split"));
+    assert!(auto.mission_md.contains("High Autonomy"));
+    assert!(auto.mission_md.contains("### PR-Specific Things to Check"));
+    assert!(auto.mission_md.contains("### Suggested Focus Angles"));
+    assert!(
+        auto.mission_md
+            .contains("## Suggested Specialist Angles (Adapt Freely)")
+    );
+    assert!(!auto.mission_md.contains("Mandatory"));
+    assert!(!auto.mission_md.contains("Guardrails:"));
+    assert!(!auto.mission_md.contains("Output Contract:"));
+    assert!(!auto.mission_md.contains("## Final Output Contract"));
+    assert!(!auto.mission_md.contains("max 1 pass(es)"));
+    assert!(!auto.mission_md.contains("[PARALLEL]"));
+    assert!(!auto.mission_md.contains("Read-Only"));
+    assert!(auto.full_prompt.contains("full autonomy"));
+    assert!(
+        !auto
+            .full_prompt
+            .contains("Coordinate all active subagent waves in order")
+    );
+
+    // 2. Guided mode (default): structured playbook inviting adaptation
+    base_mission.autonomy = AutonomyLevel::Guided;
+    let guided = compile_mission(
+        &base_mission,
+        Some(repo),
+        Some(template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(guided.one_liner.contains("as a playbook"));
+    assert!(guided.one_liner.contains("adapt the subagent plan"));
+    assert!(guided.mission_md.contains("Guided Playbook (Default)"));
+    assert!(guided.mission_md.contains("### PR-Specific Checks"));
+    assert!(!guided.mission_md.contains("(Mandatory)"));
+    assert!(guided.mission_md.contains("PR Checks to Verify"));
+    assert!(guided.mission_md.contains("## Execution Waves"));
+    assert!(guided.full_prompt.contains("flexible playbook"));
+
+    // 3. Strict mode: full wave ordering, guardrails, and mandatory enforcement
+    base_mission.autonomy = AutonomyLevel::Strict;
+    let strict = compile_mission(
+        &base_mission,
+        Some(repo),
+        Some(template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(strict.one_liner.contains("and execute the"));
+    assert!(strict.mission_md.contains("Strict Enforcement"));
+    assert!(strict.mission_md.contains("### PR-Specific Extra Checks (Mandatory)"));
+    assert!(strict.mission_md.contains("Mandatory PR Extra Checks to Verify"));
+    assert!(strict.mission_md.contains("## Execution Waves"));
+    assert!(strict.mission_md.contains("## Final Output Contract"));
+    assert!(strict.mission_md.contains("Guardrails:"));
+    assert!(
+        strict
+            .full_prompt
+            .contains("Coordinate all active subagent waves in order")
+    );
+
+    // 4. Backwards-compatible TOML deserialization when `autonomy` / `default_autonomy` are omitted
+    let legacy_mission_toml = r##"
+id = "00000005-0000-4000-8000-000000000099"
+title = "Legacy PR #12"
+pr_ref = "#12"
+branch = "fix/legacy"
+base_branch = "main"
+status = "Queued"
+dispatch_style = "Concise"
+"##;
+    let parsed_mission: Mission = toml::from_str(legacy_mission_toml).expect("parse legacy mission");
+    assert_eq!(parsed_mission.autonomy, AutonomyLevel::Guided);
+
+    let legacy_settings_toml = r#"
+theme = "Dark"
+default_dispatch_style = "Concise"
+auto_copy_on_dispatch = true
+auto_mark_dispatched_on_copy = true
+default_sprint_minutes = 15
+hide_done_in_queue = false
+"#;
+    let parsed_settings: squaddeck::model::AppSettings =
+        toml::from_str(legacy_settings_toml).expect("parse legacy settings");
+    assert_eq!(parsed_settings.default_autonomy, AutonomyLevel::Guided);
 }

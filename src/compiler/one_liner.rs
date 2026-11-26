@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use crate::model::{DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile};
+use crate::model::{
+    AutonomyLevel, DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile,
+};
 
 use super::substitute_vars;
 
@@ -38,18 +40,6 @@ pub fn render_one_liner(
         .map(|t| t.name.as_str())
         .unwrap_or("Default Review Squad");
 
-    let style_directive = match mission.dispatch_style {
-        DispatchStyle::Concise => {
-            "Keep output crisp and high-signal (TL;DR + ranked blockers + gate table)."
-        }
-        DispatchStyle::StrictVerifier => {
-            "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
-        }
-        DispatchStyle::AutoFixAndVerify => {
-            "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
-        }
-    };
-
     let mut extras = Vec::new();
     if !active_chips.is_empty() {
         let chip_names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
@@ -65,14 +55,68 @@ pub fn render_one_liner(
         format!(" [{}]", extras.join(" | "))
     };
 
-    let raw = format!(
-        "Read {} and execute the {} for {} in {}.{extras_clause} {}",
-        mission_file_path.display(),
-        squad_name,
-        target_desc,
-        repo_label,
-        style_directive
-    );
+    let raw = match mission.autonomy {
+        AutonomyLevel::Autonomous => {
+            let light_style_cue = match mission.dispatch_style {
+                DispatchStyle::Concise => "Keep the write-up crisp and high-signal.",
+                DispatchStyle::StrictVerifier => {
+                    "Cite exact command outputs and file:line anchors for claims."
+                }
+                DispatchStyle::AutoFixAndVerify => {
+                    "Fix safe issues directly and verify your changes."
+                }
+            };
+            format!(
+                "Use {} as context & goals for {} in {}.{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification. {}",
+                mission_file_path.display(),
+                target_desc,
+                repo_label,
+                light_style_cue
+            )
+        }
+        AutonomyLevel::Guided => {
+            let style_directive = match mission.dispatch_style {
+                DispatchStyle::Concise => {
+                    "Keep output crisp and high-signal (TL;DR + ranked blockers + gate table)."
+                }
+                DispatchStyle::StrictVerifier => {
+                    "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
+                }
+                DispatchStyle::AutoFixAndVerify => {
+                    "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
+                }
+            };
+            format!(
+                "Read {} as a playbook for {} in {} ({}). Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause} {}",
+                mission_file_path.display(),
+                target_desc,
+                repo_label,
+                squad_name,
+                style_directive
+            )
+        }
+        AutonomyLevel::Strict => {
+            let style_directive = match mission.dispatch_style {
+                DispatchStyle::Concise => {
+                    "Keep output crisp and high-signal (TL;DR + ranked blockers + gate table)."
+                }
+                DispatchStyle::StrictVerifier => {
+                    "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
+                }
+                DispatchStyle::AutoFixAndVerify => {
+                    "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
+                }
+            };
+            format!(
+                "Read {} and execute the {} for {} in {}.{extras_clause} {}",
+                mission_file_path.display(),
+                squad_name,
+                target_desc,
+                repo_label,
+                style_directive
+            )
+        }
+    };
 
     substitute_vars(&raw, mission, repo)
 }

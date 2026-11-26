@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{DispatchStyle, MissionStatus, ThemeMode};
+use super::{AutonomyLevel, DispatchStyle, MissionStatus, ThemeMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -30,6 +30,8 @@ pub struct Mission {
     pub disabled_step_ids: Vec<Uuid>,
     pub extra_checks: Vec<String>,
     pub dispatch_style: DispatchStyle,
+    #[serde(default)]
+    pub autonomy: AutonomyLevel,
     pub notes: String,
     pub last_mission_file: Option<PathBuf>,
     pub created_at: DateTime<Utc>,
@@ -52,6 +54,7 @@ impl Default for Mission {
             disabled_step_ids: Vec::new(),
             extra_checks: Vec::new(),
             dispatch_style: DispatchStyle::Concise,
+            autonomy: AutonomyLevel::Guided,
             notes: String::new(),
             last_mission_file: None,
             created_at: Utc::now(),
@@ -122,6 +125,8 @@ impl DailyStats {
 pub struct AppSettings {
     pub theme: ThemeMode,
     pub default_dispatch_style: DispatchStyle,
+    #[serde(default)]
+    pub default_autonomy: AutonomyLevel,
     pub auto_copy_on_dispatch: bool,
     pub auto_mark_dispatched_on_copy: bool,
     pub default_sprint_minutes: u16,
@@ -134,6 +139,7 @@ impl Default for AppSettings {
         Self {
             theme: ThemeMode::Dark,
             default_dispatch_style: DispatchStyle::Concise,
+            default_autonomy: AutonomyLevel::Guided,
             auto_copy_on_dispatch: true,
             auto_mark_dispatched_on_copy: true,
             default_sprint_minutes: 15,

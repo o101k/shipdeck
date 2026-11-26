@@ -6,7 +6,7 @@ use egui_kittest::kittest::Queryable;
 use uuid::Uuid;
 
 use squaddeck::SquadDeckApp;
-use squaddeck::model::{ActiveTab, MissionStatus, ThemeMode};
+use squaddeck::model::{ActiveTab, AutonomyLevel, MissionStatus, ThemeMode};
 use squaddeck::storage::StorageManager;
 
 struct TempDir {
@@ -204,4 +204,44 @@ fn theme_focus_chips_quick_add_extra_checks_mute_and_done_workflow() {
     assert_eq!(done_mission.status, MissionStatus::Done);
     assert_eq!(harness.state().data.stats.cleared_today, 1);
     assert_eq!(harness.state().data.stats.streak_days, 1);
+
+    // 8. Switch Agent Autonomy via Dispatch Dock 3-pill selector
+    assert_eq!(done_mission.autonomy, AutonomyLevel::Guided);
+    harness.get_by_label("Autonomous").click();
+    harness.run();
+    let auto_mission = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == selected_id)
+        .unwrap();
+    assert_eq!(auto_mission.autonomy, AutonomyLevel::Autonomous);
+    assert!(
+        harness
+            .state()
+            .compiled_selected()
+            .unwrap()
+            .mission_md
+            .contains("High Autonomy")
+    );
+
+    harness.get_by_label("Strict").click();
+    harness.run();
+    let strict_mission = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == selected_id)
+        .unwrap();
+    assert_eq!(strict_mission.autonomy, AutonomyLevel::Strict);
+    assert!(
+        harness
+            .state()
+            .compiled_selected()
+            .unwrap()
+            .mission_md
+            .contains("Strict Enforcement")
+    );
 }

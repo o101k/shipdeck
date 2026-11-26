@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use crate::model::{DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile};
+use crate::model::{
+    AutonomyLevel, DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile,
+};
 
 use super::substitute_vars;
 
@@ -32,10 +34,21 @@ pub fn render_full_prompt(
     out.push_str("\n\n");
 
     if let Some(tpl) = template {
-        out.push_str(&format!(
-            "You are the Lead Orchestrator running **{}**. Coordinate all active subagent waves in order and enforce the Final Output Contract.\n\n",
-            tpl.name
-        ));
+        let lead_preamble = match mission.autonomy {
+            AutonomyLevel::Autonomous => format!(
+                "You have full autonomy on this mission (inspired by **{}**). Treat the brief below as context and goals — choose your own subagent strategy, investigation depth, and response format.\n\n",
+                tpl.name
+            ),
+            AutonomyLevel::Guided => format!(
+                "You are the Lead Orchestrator using **{}** as a flexible playbook. Use the waves and roles below as a strong starting point, and adapt, skip, or deepen steps wherever your engineering judgment warrants.\n\n",
+                tpl.name
+            ),
+            AutonomyLevel::Strict => format!(
+                "You are the Lead Orchestrator running **{}**. Coordinate all active subagent waves in order and enforce the Final Output Contract.\n\n",
+                tpl.name
+            ),
+        };
+        out.push_str(&lead_preamble);
     }
 
     if !active_chips.is_empty() {

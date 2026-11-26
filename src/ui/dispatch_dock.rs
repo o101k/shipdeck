@@ -2,7 +2,7 @@ use egui::{CornerRadius, Frame, Margin, Panel, Pos2, RichText, ScrollArea, Strok
 use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
-use crate::model::{DispatchStyle, MissionStatus, OutputTab};
+use crate::model::{AutonomyLevel, DispatchStyle, MissionStatus, OutputTab};
 
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{keycap, shortcut_label, status_pill};
@@ -19,6 +19,7 @@ pub struct DispatchDockActions {
 pub fn render_dispatch_dock(
     ui: &mut Ui,
     tokens: &ThemeTokens,
+    autonomy: &mut AutonomyLevel,
     dispatch_style: &mut DispatchStyle,
     output_tab: &mut OutputTab,
     mission_status: Option<MissionStatus>,
@@ -75,6 +76,54 @@ pub fn render_dispatch_dock(
             });
 
             ui.add_space(6.0);
+
+            // Agent Autonomy 3-pill selector
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(
+                    RichText::new("Autonomy")
+                        .size(11.0)
+                        .strong()
+                        .color(tokens.text_muted),
+                );
+                for level in AutonomyLevel::all() {
+                    let active = *autonomy == *level;
+                    let accent = match level {
+                        AutonomyLevel::Autonomous => tokens.accent_mint,
+                        AutonomyLevel::Guided => tokens.accent_sky,
+                        AutonomyLevel::Strict => tokens.accent_amber,
+                    };
+                    let fill = if active {
+                        color_with_alpha(accent, 42)
+                    } else {
+                        tokens.bg_surface_elevated
+                    };
+                    let stroke = if active {
+                        Stroke::new(1.2, accent)
+                    } else {
+                        Stroke::new(1.0, tokens.border_subtle)
+                    };
+                    let text_color = if active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(level.short_label()).size(11.5).color(text_color))
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(14)),
+                        )
+                        .on_hover_text(level.description())
+                        .clicked()
+                    {
+                        *autonomy = *level;
+                    }
+                }
+            });
+
+            ui.add_space(5.0);
 
             // Dispatch Style Pills
             ui.horizontal(|ui| {
