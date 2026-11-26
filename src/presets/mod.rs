@@ -107,6 +107,7 @@ pub fn sample_missions() -> Vec<Mission> {
             created_at: now,
             dispatched_at: Some(now),
             completed_at: None,
+            reports: Vec::new(),
         },
         Mission {
             id: MISSION_SAMPLE_MODAL,
@@ -130,6 +131,7 @@ pub fn sample_missions() -> Vec<Mission> {
             created_at: now,
             dispatched_at: None,
             completed_at: None,
+            reports: Vec::new(),
         },
         Mission {
             id: MISSION_SAMPLE_INGRESS,
@@ -154,6 +156,7 @@ pub fn sample_missions() -> Vec<Mission> {
             created_at: now,
             dispatched_at: Some(now),
             completed_at: None,
+            reports: Vec::new(),
         },
     ]
 }

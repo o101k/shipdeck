@@ -1,6 +1,7 @@
 pub mod command_palette;
 pub mod icon;
 pub mod left_rail;
+pub mod mcp_server;
 pub mod particles;
 pub mod simple_repos;
 pub mod simple_templates;

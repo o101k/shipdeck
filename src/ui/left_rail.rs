@@ -1,6 +1,7 @@
 use egui::{Color32, CornerRadius, Frame, Margin, Panel, RichText, ScrollArea, Sense, Stroke, Ui};
 use uuid::Uuid;
 
+use crate::mcp::daemon::ServerStatus;
 use crate::model::{Mission, MissionStatus, RepoProfile};
 
 use super::theme::{ThemeTokens, color_with_alpha};
@@ -20,6 +21,7 @@ pub struct LeftRailActions {
     pub delete_mission: Option<Uuid>,
     pub open_repos: bool,
     pub open_templates: bool,
+    pub open_mcp: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33,6 +35,8 @@ pub fn render_left_rail(
     filter: &mut SidebarFilter,
     in_repos_view: bool,
     in_templates_view: bool,
+    in_mcp_view: bool,
+    mcp_status: Option<&ServerStatus>,
 ) -> LeftRailActions {
     let mut actions = LeftRailActions {
         new_pr_review: false,
@@ -40,6 +44,7 @@ pub fn render_left_rail(
         delete_mission: None,
         open_repos: false,
         open_templates: false,
+        open_mcp: false,
     };
 
     Panel::left("squaddeck_left_rail")
@@ -134,8 +139,8 @@ pub fn render_left_rail(
             ui.separator();
             ui.add_space(6.0);
 
-            // Reserve space at bottom for the 2 pinned navigation buttons
-            let footer_reserve = 92.0;
+            // Reserve space at bottom for the 3 pinned navigation buttons
+            let footer_reserve = 132.0;
             let list_height = (ui.available_height() - footer_reserve).max(120.0);
 
             ui.allocate_ui_with_layout(
@@ -176,6 +181,7 @@ pub fn render_left_rail(
                             for mission in filtered {
                                 let is_selected = !in_repos_view
                                     && !in_templates_view
+                                    && !in_mcp_view
                                     && selected_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
                                 let fill = if is_selected {
@@ -323,9 +329,18 @@ pub fn render_left_rail(
                 },
             );
 
-            // 3. Pinned bottom navigation buttons: My Repos (N) & My Templates (N)
+            // 3. Pinned bottom navigation buttons: My Repos, My Templates, MCP Server
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
+
+                let dot_color = match mcp_status {
+                    Some(ServerStatus::Running(_)) => tokens.accent_mint,
+                    Some(ServerStatus::PortBusy(_)) => tokens.accent_coral,
+                    Some(ServerStatus::Stopped) | None => tokens.text_muted,
+                };
+                if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color).clicked() {
+                    actions.open_mcp = true;
+                }
 
                 if nav_button(
                     ui,
@@ -372,8 +387,9 @@ fn display_mission_title(mission: &Mission) -> String {
 
 fn calm_status_label(status: MissionStatus) -> &'static str {
     match status {
-        MissionStatus::Queued | MissionStatus::Reviewing => "To Do",
+        MissionStatus::Queued => "To Do",
         MissionStatus::Dispatched => "Sent",
+        MissionStatus::Reviewing => "Reviewing",
         MissionStatus::Done => "Done",
     }
 }
@@ -401,4 +417,19 @@ fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> e
             .corner_radius(CornerRadius::same(8))
             .min_size(egui::vec2(ui.available_width(), 32.0)),
     )
+}
+
+fn nav_button_with_dot(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    label: &str,
+    active: bool,
+    dot_color: Color32,
+) -> egui::Response {
+    let resp = nav_button(ui, tokens, label, active);
+    if ui.is_rect_visible(resp.rect) {
+        let dot_center = egui::Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y);
+        ui.painter().circle_filled(dot_center, 3.8, dot_color);
+    }
+    resp
 }

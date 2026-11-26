@@ -120,3 +120,49 @@ pub fn render_one_liner(
 
     substitute_vars(&raw, mission, repo)
 }
+
+/// Generates a compact prompt that tells the agent to pull the playbook from the SquadDeck
+/// MCP server (`get_mission`) and push its results back (`submit_report`).
+pub fn render_mcp_prompt(
+    mission: &Mission,
+    repo: Option<&RepoProfile>,
+    template: Option<&OrchestrationTemplate>,
+    active_chips: &[&FocusChip],
+) -> String {
+    let repo_label = repo
+        .map(|r| if !r.name.is_empty() { r.name.as_str() } else { r.slug.as_str() })
+        .unwrap_or("target repo");
+    let target_desc = if !mission.pr_ref.is_empty() {
+        mission.pr_ref.clone()
+    } else if !mission.branch.is_empty() {
+        format!("branch {}", mission.branch)
+    } else if !mission.title.is_empty() {
+        mission.title.clone()
+    } else {
+        "current changes".to_string()
+    };
+    let squad_name = template
+        .map(|t| t.name.as_str())
+        .unwrap_or("Default Review Squad");
+    let focus = if active_chips.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
+        format!(" Focus: {}.", names.join(", "))
+    };
+    let how = match mission.autonomy {
+        AutonomyLevel::Autonomous => {
+            "Treat it as context & goals and decide your own subagent split and depth."
+        }
+        AutonomyLevel::Guided => {
+            "Follow it as a playbook, adapting the subagent plan where your judgment sees a better path."
+        }
+        AutonomyLevel::Strict => "Execute every wave exactly as written.",
+    };
+
+    let raw = format!(
+        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{focus} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
+        mission.id, squad_name, target_desc, repo_label
+    );
+    substitute_vars(&raw, mission, repo)
+}

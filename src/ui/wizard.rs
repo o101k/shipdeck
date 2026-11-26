@@ -6,7 +6,10 @@ use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
 use crate::git_probe::GitStatus;
-use crate::model::{AutonomyLevel, FocusChip, MissionStatus, OutputTab, RepoProfile};
+use crate::model::{
+    AutonomyLevel, FindingSeverity, FocusChip, MissionStatus, OutputTab, RepoProfile,
+    ReportVerdict,
+};
 use crate::quick_add::parse_quick_add;
 use crate::storage::AppData;
 
@@ -1526,17 +1529,19 @@ fn render_step4_copy(
         ui.add_space(14.0);
 
         // Prompt Mode toggle (segmented switch)
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
             Frame::new()
                 .fill(tokens.bg_input)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(CornerRadius::same(9))
                 .inner_margin(Margin::same(3))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                         let modes = [
                             (OutputTab::OneLiner, "Short Copy-Paste (Recommended)"),
+                            (OutputTab::Mcp, "Via MCP"),
                             (OutputTab::FullPrompt, "Full Prompt"),
                             (OutputTab::MissionMarkdown, "Full .md File"),
                         ];
@@ -1601,6 +1606,7 @@ fn render_step4_copy(
                         .show(ui, |ui| {
                             let mut preview_str: &str = match output_tab {
                                 OutputTab::OneLiner => &c.one_liner,
+                                OutputTab::Mcp => &c.mcp_prompt,
                                 OutputTab::FullPrompt => &c.full_prompt,
                                 OutputTab::MissionMarkdown => &c.mission_md,
                             };
@@ -1693,6 +1699,12 @@ fn render_step4_copy(
         }
     });
 
+    // Agent Reports card (shown when an agent has submitted reports via MCP)
+    if !data.missions[m_idx].reports.is_empty() {
+        ui.add_space(12.0);
+        render_agent_reports_card(ui, tokens, &data.missions[m_idx].reports);
+    }
+
     ui.add_space(12.0);
 
     // Bottom Completion Card
@@ -1773,6 +1785,144 @@ fn render_step4_copy(
                 }
             });
         });
+    });
+}
+
+fn render_agent_reports_card(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    reports: &[crate::model::AgentReport],
+) {
+    section_card(ui, tokens, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Agent Reports")
+                    .size(15.0)
+                    .strong()
+                    .color(tokens.text_primary),
+            );
+            badge_pill(
+                ui,
+                &format!("{} REPORT(S)", reports.len()),
+                tokens.accent_sky,
+            );
+        });
+        ui.add_space(10.0);
+
+        for (idx, report) in reports.iter().rev().enumerate() {
+            if idx > 0 {
+                ui.add_space(8.0);
+            }
+            let verdict_color = match report.verdict {
+                ReportVerdict::Approve => tokens.accent_mint,
+                ReportVerdict::RequestChanges => tokens.accent_amber,
+                ReportVerdict::Blocked => tokens.accent_coral,
+                ReportVerdict::Comment => tokens.accent_sky,
+            };
+            let agent_name = if report.agent.trim().is_empty() {
+                "Agent"
+            } else {
+                report.agent.trim()
+            };
+            let ts = report
+                .created_at
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string();
+
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        badge_pill(ui, report.verdict.label(), verdict_color);
+                        ui.label(
+                            RichText::new(agent_name)
+                                .size(12.5)
+                                .strong()
+                                .color(tokens.text_primary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(&ts)
+                                    .size(11.0)
+                                    .monospace()
+                                    .color(tokens.text_muted),
+                            );
+                        });
+                    });
+
+                    if !report.summary.trim().is_empty() {
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(report.summary.trim())
+                                    .size(12.5)
+                                    .color(tokens.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    }
+
+                    if !report.findings.is_empty() {
+                        ui.add_space(8.0);
+                        for finding in &report.findings {
+                            let sev_color = match finding.severity {
+                                FindingSeverity::Blocker => tokens.accent_coral,
+                                FindingSeverity::Major => tokens.accent_amber,
+                                FindingSeverity::Minor => tokens.accent_sky,
+                                FindingSeverity::Nit | FindingSeverity::Info => tokens.text_muted,
+                            };
+                            Frame::new()
+                                .fill(tokens.bg_input)
+                                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::symmetric(9, 6))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        badge_pill(ui, finding.severity.label(), sev_color);
+                                        ui.label(
+                                            RichText::new(&finding.title)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(tokens.text_primary),
+                                        );
+                                        if let Some(file) = &finding.file
+                                            && !file.trim().is_empty()
+                                        {
+                                            let loc = match finding.line {
+                                                Some(line) => format!("{}:{line}", file.trim()),
+                                                None => file.trim().to_string(),
+                                            };
+                                            ui.label(
+                                                RichText::new(loc)
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .color(tokens.text_muted),
+                                            );
+                                        }
+                                    });
+                                    if !finding.details.trim().is_empty() {
+                                        ui.add_space(3.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(finding.details.trim())
+                                                    .size(11.5)
+                                                    .color(tokens.text_secondary),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                });
+                            ui.add_space(4.0);
+                        }
+                    }
+                });
+        }
     });
 }
 

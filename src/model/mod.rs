@@ -6,7 +6,10 @@ pub mod mission;
 pub mod repo;
 pub mod squad;
 
-pub use mission::{AppSettings, DailyStats, FocusChip, Mission};
+pub use mission::{
+    AgentReport, AppSettings, DailyStats, FindingSeverity, FocusChip, Mission, ReportFinding,
+    ReportVerdict,
+};
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
 pub use squad::{OrchestrationTemplate, SubagentBlueprint, SubagentStep};
 
@@ -296,18 +299,20 @@ impl fmt::Display for ActiveTab {
 pub enum OutputTab {
     #[default]
     OneLiner,
+    Mcp,
     FullPrompt,
     MissionMarkdown,
 }
 
 impl OutputTab {
     pub fn all() -> &'static [Self] {
-        &[Self::OneLiner, Self::FullPrompt, Self::MissionMarkdown]
+        &[Self::OneLiner, Self::Mcp, Self::FullPrompt, Self::MissionMarkdown]
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::OneLiner => "One-Liner",
+            Self::Mcp => "Via MCP",
             Self::FullPrompt => "Full Prompt",
             Self::MissionMarkdown => "Mission .md",
         }

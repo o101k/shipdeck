@@ -7,7 +7,10 @@ use uuid::Uuid;
 
 use squaddeck::SquadDeckApp;
 use squaddeck::app::MainView;
-use squaddeck::model::{AutonomyLevel, MissionStatus, OutputTab, ThemeMode};
+use squaddeck::model::{
+    AgentReport, AutonomyLevel, FindingSeverity, MissionStatus, OutputTab, ReportFinding,
+    ReportVerdict, ThemeMode,
+};
 use squaddeck::storage::StorageManager;
 use squaddeck::ui::wizard::WizardStep;
 
@@ -315,3 +318,65 @@ fn command_palette_opens_filters_and_navigates() {
     harness.run();
     assert!(!harness.state().command_palette.is_open);
 }
+
+#[test]
+fn mcp_server_view_via_mcp_tab_and_agent_reports() {
+    let tmp = TempDir::new("mcp_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // 1. Navigate to MCP Server view from left rail
+    harness.get_by_label("MCP Server").click();
+    harness.run();
+    assert_eq!(harness.state().main_view, MainView::McpServer);
+    assert!(harness.query_by_label("Background Server Status").is_some());
+    assert!(harness.query_by_label("Connect Your Agent").is_some());
+    assert!(harness.query_by_label("Live Server Logs").is_some());
+
+    // Return to active PR wizard (Step 4)
+    harness.get_by_label("<- Back to PR").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step4Copy)
+    );
+
+    // 2. Switch to "Via MCP" output tab
+    harness.get_by_label("Via MCP").click();
+    harness.run();
+    assert_eq!(harness.state().output_tab, OutputTab::Mcp);
+
+    // 3. Attach an AgentReport to the selected mission and verify it renders on Step 4
+    let sel_id = harness.state().selected_mission_id.expect("selected mission");
+    {
+        let app = harness.state_mut();
+        let m = app.data.missions.iter_mut().find(|m| m.id == sel_id).unwrap();
+        m.reports.push(AgentReport {
+            agent: "Claude Code".to_string(),
+            verdict: ReportVerdict::Approve,
+            summary: "All webhook idempotency guards verified.".to_string(),
+            findings: vec![ReportFinding {
+                severity: FindingSeverity::Minor,
+                title: "Consider adding metric counter".to_string(),
+                file: Some("src/webhooks.rs".to_string()),
+                line: Some(42),
+                details: "Track duplicate deliveries in Prometheus.".to_string(),
+            }],
+            ..Default::default()
+        });
+    }
+    harness.run();
+
+    assert!(harness.query_by_label("Agent Reports").is_some());
+    assert!(harness.query_by_label("Claude Code").is_some());
+    assert!(
+        harness
+            .query_by_label("All webhook idempotency guards verified.")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("Consider adding metric counter")
+            .is_some()
+    );
+}
+

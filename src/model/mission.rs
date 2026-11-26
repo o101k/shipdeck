@@ -37,6 +37,9 @@ pub struct Mission {
     pub created_at: DateTime<Utc>,
     pub dispatched_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
+    /// Review reports pushed back by agents through the MCP server (oldest first).
+    #[serde(default)]
+    pub reports: Vec<AgentReport>,
 }
 
 impl Default for Mission {
@@ -60,6 +63,105 @@ impl Default for Mission {
             created_at: Utc::now(),
             dispatched_at: None,
             completed_at: None,
+            reports: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ReportVerdict {
+    Approve,
+    RequestChanges,
+    #[default]
+    Comment,
+    Blocked,
+}
+
+impl ReportVerdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Approve => "Approve",
+            Self::RequestChanges => "Request Changes",
+            Self::Comment => "Comment",
+            Self::Blocked => "Blocked",
+        }
+    }
+
+    /// Parses the snake_case wire value used by the MCP tools.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "approve" | "approved" | "lgtm" => Some(Self::Approve),
+            "request_changes" | "changes_requested" | "changes" => Some(Self::RequestChanges),
+            "comment" | "commented" | "neutral" => Some(Self::Comment),
+            "blocked" | "block" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum FindingSeverity {
+    Blocker,
+    Major,
+    Minor,
+    Nit,
+    #[default]
+    Info,
+}
+
+impl FindingSeverity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blocker => "BLOCKER",
+            Self::Major => "MAJOR",
+            Self::Minor => "MINOR",
+            Self::Nit => "NIT",
+            Self::Info => "INFO",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "blocker" | "critical" => Some(Self::Blocker),
+            "major" | "high" => Some(Self::Major),
+            "minor" | "medium" => Some(Self::Minor),
+            "nit" | "low" => Some(Self::Nit),
+            "info" | "note" => Some(Self::Info),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ReportFinding {
+    pub severity: FindingSeverity,
+    pub title: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub details: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentReport {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub agent: String,
+    pub verdict: ReportVerdict,
+    pub summary: String,
+    pub findings: Vec<ReportFinding>,
+}
+
+impl Default for AgentReport {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            created_at: Utc::now(),
+            agent: String::new(),
+            verdict: ReportVerdict::Comment,
+            summary: String::new(),
+            findings: Vec::new(),
         }
     }
 }
@@ -132,6 +234,20 @@ pub struct AppSettings {
     pub default_sprint_minutes: u16,
     pub hide_done_in_queue: bool,
     pub missions_dir_override: Option<PathBuf>,
+    /// Launch the background MCP server (if not already running) whenever SquadDeck opens.
+    #[serde(default = "default_true")]
+    pub mcp_autostart: bool,
+    /// Localhost port for the background MCP server's Streamable HTTP endpoint.
+    #[serde(default = "default_mcp_port")]
+    pub mcp_port: u16,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mcp_port() -> u16 {
+    crate::mcp::DEFAULT_PORT
 }
 
 impl Default for AppSettings {
@@ -145,6 +261,8 @@ impl Default for AppSettings {
             default_sprint_minutes: 15,
             hide_done_in_queue: false,
             missions_dir_override: None,
+            mcp_autostart: true,
+            mcp_port: crate::mcp::DEFAULT_PORT,
         }
     }
 }

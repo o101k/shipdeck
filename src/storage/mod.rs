@@ -166,6 +166,33 @@ impl StorageManager {
         )?;
         Ok(())
     }
+
+    /// Directory holding the background MCP server's state file and logs.
+    pub fn mcp_dir(&self) -> PathBuf {
+        self.root_dir.join("mcp")
+    }
+
+    /// Re-reads only `missions.toml` + `stats.toml` (used to pick up changes made by the MCP server).
+    pub fn load_missions_and_stats(&self) -> Result<(Vec<Mission>, DailyStats), String> {
+        let mut warnings = Vec::new();
+        let missions = load_vec_part(&self.missions_index_path(), &mut warnings)?
+            .unwrap_or_default();
+        let stats = load_part(&self.stats_path(), &mut warnings)?.unwrap_or_default();
+        if let Some(w) = warnings.into_iter().next() {
+            return Err(w);
+        }
+        Ok((missions, stats))
+    }
+
+    /// Atomically writes only `missions.toml`.
+    pub fn save_missions(&self, missions: &[Mission]) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.missions_index_path(), &VecWrap { items: missions })
+    }
+
+    /// Atomically writes only `stats.toml`.
+    pub fn save_stats(&self, stats: &DailyStats) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.stats_path(), stats)
+    }
 }
 
 #[derive(Serialize)]
