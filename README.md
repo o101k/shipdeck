@@ -1,18 +1,27 @@
 # SquadDeck
 
-**SquadDeck** is a 100% pure-Rust, ADHD-friendly native desktop app (`eframe`/`egui` 0.37) for orchestrating multi-repo PR review missions and multi-wave AI agent squads.
+**SquadDeck** is a 100% pure-Rust, calm, step-by-step native desktop app (`eframe`/`egui` 0.37) that helps you set up and copy tailored AI agent prompts for Pull Request reviews in under 30 seconds.
+
+## How It Works — 4 Simple Steps
+
+Open SquadDeck and follow the calm 2-pane guided workflow:
+
+1. **Step 1 — Pick Repo**: Choose one of your repositories (or click `+ Add a New Repo` to add one in 10 seconds with optional local folder & plain-English verification notes).
+2. **Step 2 — PR & Branch**: Paste a GitHub/GitLab PR URL or `#number` (with 1-click `Auto-fill from URL`), enter or auto-detect your local git branch, and add a short title.
+3. **Step 3 — What to Check**: Pick a review template, optionally mute individual subagents for this PR, tap extra focus areas (`+ Security Scan`, `+ Write Tests`, `+ Edge Cases`, etc.), and jot down PR-specific checks.
+4. **Step 4 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short Copy-Paste`, `Full Prompt`, or `Full .md File`), and click **Copy Prompt for My Agent** to save the `.md` playbook and copy the prompt to your clipboard.
+
+Use the bottom of the left sidebar anytime to open **My Repos** (repo settings, plain-English verification guidance, `AGENTS.md` export) or **My Templates** (reorder waves, edit agent instructions, add preset or custom agents).
 
 ## Highlights
 
-- **Zero-Friction PR Queue**: Capture PR URLs (`https://github.com/org/repo/pull/418`), `#418 Summary`, or `feat/branch-name` in one keystroke (`Cmd+N` / `Ctrl+N`).
-- **Live 3-Mode Prompt Compiler**:
-  - **One-Liner** (embeds the generated mission `.md` path for Claude Code / Codex / Cursor / Windsurf)
-  - **Full Prompt** (self-contained dispatch for web/desktop chats)
-  - **Mission `.md`** (deterministic `YYYY-MM-DD-<repo>-<slug>.md` saved atomically)
-- **ADHD Focus Chips & PR Extra Checks**: 1-click toggles (`+ Write Tests`, `+ Security Scan`, `+ Edge Cases`, `+ Migration Safety`, etc.) plus rapid-fire PR-specific verification bullets injected straight into the Final Gate Verifier wave.
-- **Interactive Squad & Blueprint Remixing**: Visual multi-wave pipeline (`PARALLEL`, `SEQUENTIAL`, `VERIFIER LOOP`), 1-click per-PR step muting, `Save as New Squad`, and 8 reusable `SubagentBlueprint`s.
-- **Repo Profiles & `AGENTS.md` Export**: Store stack tags, optional plain-English Verification Guidance (agents auto-detect exact commands from the repo), sensitive paths, custom `{{VAR}}` substitutions, and live git branch/dirty probing.
-- **Dopamine Momentum UX**: Daily PR goal progress bar, streak tracker, ADHD Focus Sprint countdown (`5m / 15m / 25m`), celebratory particle bursts, Dark & Light themes, and a Raycast-style Command Palette (`Cmd+K` / `Ctrl+K`).
+- **Calm 2-Pane Layout**: Minimal 48px top bar (Daily Momentum pill, Focus Sprint timer, Dark/Light toggle), clean 250px PR list sidebar (`Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
+- **Smart Prompt Compiler**:
+  - **Short Copy-Paste (Recommended)**: Writes a deterministic `YYYY-MM-DD-<repo>-<slug>.md` playbook and copies a crisp 1-liner pointing your CLI agent (Claude Code, Codex, Cursor, Windsurf) to it.
+  - **Full Prompt**: Self-contained prompt for web/desktop chats with zero local file dependencies.
+  - **Full .md File**: Inspect the complete compiled markdown playbook directly.
+- **Plain-English Repo Setup**: No mandatory shell-command forms — write what to verify in plain English (or leave blank so your agent auto-detects tests, lint, and typechecks).
+- **Keyboard-First Power Tools**: Press `Cmd+K` / `Ctrl+K` anytime to open the fuzzy Command Palette and jump to any PR, repo, template, or action.
 
 ## Quickstart
 
@@ -33,18 +42,17 @@ On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector
 | Action | macOS | Linux / Windows |
 | --- | --- | --- |
 | Command Palette | `Cmd+K` | `Ctrl+K` |
-| Copy One-Liner & Write `.md` | `Cmd+Enter` | `Ctrl+Enter` |
+| New PR Review (Step 1) | `Cmd+N` | `Ctrl+N` |
+| Copy Prompt & Write `.md` | `Cmd+Enter` | `Ctrl+Enter` |
 | Copy Full Prompt | `Shift+Cmd+Enter` | `Shift+Ctrl+Enter` |
 | Mark PR Done / Reopen | `Cmd+D` | `Ctrl+D` |
-| Focus Quick Add PR | `Cmd+N` | `Ctrl+N` |
-| Switch Tabs (`Missions`..`Blueprints`) | `Cmd+1`..`Cmd+4` | `Ctrl+1`..`Ctrl+4` |
 
 ## Persistence & Output Paths
 
 All state is stored atomically in versioned TOML files (`settings.toml`, `stats.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", "SquadDeck")`):
 - **macOS**: `~/Library/Application Support/dev.o101k.SquadDeck/`
 - **Linux**: `~/.local/share/squaddeck/`
-- **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>.md` (overridable in settings)
+- **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>.md`
 
 ## Testing & Verification
 
@@ -54,7 +62,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-To render headless `1360x860` visual screenshots of all views into `/tmp/squaddeck_shots/`:
+To render headless `1360x860` visual screenshots of all wizard steps and manager views into `/tmp/squaddeck_v2_shots/`:
 ```bash
-cargo test --test visual_audit -- --ignored
+cargo test --test visual_audit render_all_views_screenshots -- --ignored
 ```

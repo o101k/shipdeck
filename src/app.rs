@@ -11,19 +11,32 @@ use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::git_probe::{GitStatus, probe_repo};
 use crate::model::{
-    ActiveTab, AutonomyLevel, FocusChip, Mission, MissionStatus, OutputTab, ThemeMode,
+    AutonomyLevel, FocusChip, Mission, MissionStatus, OutputTab, ThemeMode,
 };
 use crate::presets::focus_chips_catalog;
-use crate::quick_add::parse_quick_add;
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
-use crate::ui::dispatch_dock::render_dispatch_dock;
-use crate::ui::left_rail::{QueueFilter, render_left_rail};
+use crate::ui::left_rail::{SidebarFilter, render_left_rail};
 use crate::ui::particles::DopamineEngine;
+use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
+use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
 use crate::ui::theme::{ThemeTokens, apply_theme};
 use crate::ui::top_bar::render_top_bar;
-use crate::ui::workspace::{WorkspaceState, render_workspace};
+use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainView {
+    Wizard(WizardStep),
+    Repos,
+    Templates,
+}
+
+impl Default for MainView {
+    fn default() -> Self {
+        Self::Wizard(WizardStep::Step1Repo)
+    }
+}
 
 struct GitProbeResult {
     mission_id: Uuid,
@@ -35,13 +48,13 @@ pub struct SquadDeckApp {
     pub storage: StorageManager,
     pub data: AppData,
     pub chips_catalog: Vec<FocusChip>,
-    pub active_tab: ActiveTab,
+    pub main_view: MainView,
     pub output_tab: OutputTab,
     pub selected_mission_id: Option<Uuid>,
-    pub quick_add_input: String,
-    pub focus_quick_add: bool,
-    pub queue_filter: QueueFilter,
-    pub workspace_state: WorkspaceState,
+    pub sidebar_filter: SidebarFilter,
+    pub wizard_state: WizardState,
+    pub repos_state: SimpleReposState,
+    pub templates_state: SimpleTemplatesState,
     pub command_palette: CommandPaletteState,
     pub dopamine: DopamineEngine,
     pub git_status_cache: BTreeMap<Uuid, GitStatus>,
@@ -73,16 +86,23 @@ impl SquadDeckApp {
             .or_else(|| data.missions.first())
             .map(|m| m.id);
 
+        let initial_step = selected_mission_id
+            .and_then(|id| data.missions.iter().find(|m| m.id == id))
+            .map(default_step_for_mission)
+            .unwrap_or(WizardStep::Step1Repo);
+
         let sprint_mins = data.settings.default_sprint_minutes.max(1);
         let mut dopamine = DopamineEngine::default();
         for warn in warnings {
             dopamine.push_toast(warn, Color32::from_rgb(0xF5, 0x9E, 0x0B));
         }
 
-        let workspace_state = WorkspaceState {
+        let repos_state = SimpleReposState {
             selected_repo_id: data.repos.first().map(|r| r.id),
+            ..Default::default()
+        };
+        let templates_state = SimpleTemplatesState {
             selected_template_id: data.templates.first().map(|t| t.id),
-            selected_blueprint_id: data.blueprints.first().map(|b| b.id),
             ..Default::default()
         };
 
@@ -90,13 +110,13 @@ impl SquadDeckApp {
             storage,
             data,
             chips_catalog: focus_chips_catalog(),
-            active_tab: ActiveTab::Missions,
+            main_view: MainView::Wizard(initial_step),
             output_tab: OutputTab::OneLiner,
             selected_mission_id,
-            quick_add_input: String::new(),
-            focus_quick_add: false,
-            queue_filter: QueueFilter::All,
-            workspace_state,
+            sidebar_filter: SidebarFilter::Active,
+            wizard_state: WizardState::default(),
+            repos_state,
+            templates_state,
             command_palette: CommandPaletteState::default(),
             dopamine,
             git_status_cache: BTreeMap::new(),
@@ -154,7 +174,6 @@ impl SquadDeckApp {
         let top_actions = render_top_bar(
             ui,
             &tokens,
-            &mut self.active_tab,
             self.data.settings.theme,
             self.data.stats.cleared_today,
             self.data.stats.daily_goal,
@@ -171,124 +190,137 @@ impl SquadDeckApp {
             &tokens,
             &self.data.missions,
             &self.data.repos,
+            self.data.templates.len(),
             self.selected_mission_id,
-            &mut self.quick_add_input,
-            &mut self.focus_quick_add,
-            &mut self.queue_filter,
+            &mut self.sidebar_filter,
+            self.main_view == MainView::Repos,
+            self.main_view == MainView::Templates,
         );
         self.apply_left_rail_actions(left_actions, &tokens);
-
-        if self.active_tab == ActiveTab::Missions {
-            let compiled = self.compiled_selected();
-            let (mut autonomy, mut style, status, last_file) = self
-                .selected_mission_id
-                .and_then(|id| self.data.missions.iter().find(|m| m.id == id))
-                .map(|m| {
-                    (
-                        m.autonomy,
-                        m.dispatch_style,
-                        Some(m.status),
-                        m.last_mission_file.as_deref().map(PathBuf::from),
-                    )
-                })
-                .unwrap_or((
-                    self.data.settings.default_autonomy,
-                    self.data.settings.default_dispatch_style,
-                    None,
-                    None,
-                ));
-
-            let next_queued_id = self
-                .data
-                .missions
-                .iter()
-                .find(|m| m.status == MissionStatus::Queued && Some(m.id) != self.selected_mission_id)
-                .map(|m| m.id);
-
-            let prev_autonomy = autonomy;
-            let prev_style = style;
-            let dock_actions = render_dispatch_dock(
-                ui,
-                &tokens,
-                &mut autonomy,
-                &mut style,
-                &mut self.output_tab,
-                status,
-                last_file.as_deref(),
-                compiled.as_ref(),
-                next_queued_id,
-            );
-
-            if (autonomy != prev_autonomy || style != prev_style)
-                && let Some(id) = self.selected_mission_id
-                && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == id)
-            {
-                m.autonomy = autonomy;
-                m.dispatch_style = style;
-                self.dirty = true;
-            }
-
-            if let Some(origin) = dock_actions.copy_one_liner_and_write {
-                self.action_copy_one_liner_and_write(&ctx, &tokens, Some(origin));
-            }
-            if let Some(origin) = dock_actions.copy_full_prompt {
-                self.action_copy_full_prompt(&ctx, &tokens, Some(origin));
-            }
-            if dock_actions.copy_file_path
-                && let Some(c) = compiled.as_ref()
-            {
-                let p = c.mission_file_path.display().to_string();
-                self.copy_text_safe(&ctx, &p);
-                self.dopamine
-                    .push_toast("Copied mission file path", tokens.accent_sky);
-            }
-            if let Some(origin) = dock_actions.toggle_done {
-                self.action_toggle_done(&tokens, Some(origin));
-            }
-            if let Some(next_id) = dock_actions.jump_next_queued {
-                self.selected_mission_id = Some(next_id);
-            }
-        }
 
         CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(tokens.bg_canvas)
-                    .inner_margin(Margin::same(12)),
+                    .inner_margin(Margin::symmetric(24, 18)),
             )
             .show(ui, |ui| {
-                let ws_actions = render_workspace(
-                    ui,
-                    &tokens,
-                    self.active_tab,
-                    &mut self.data,
-                    &mut self.selected_mission_id,
-                    &self.chips_catalog,
-                    &self.git_status_cache,
-                    self.git_probe_rx.is_some(),
-                    &mut self.workspace_state,
+                // Centered single-focus column (max_width = 760px, full panel height)
+                let avail_rect = ui.available_rect_before_wrap();
+                let target_w = avail_rect.width().min(760.0);
+                let side_pad = ((avail_rect.width() - target_w) * 0.5).max(0.0);
+                let centered_rect = egui::Rect::from_min_size(
+                    egui::Pos2::new(avail_rect.left() + side_pad, avail_rect.top()),
+                    egui::vec2(target_w, avail_rect.height()),
                 );
-                if ws_actions.dirty {
-                    self.dirty = true;
-                }
-                if let Some((msg, col)) = ws_actions.toast {
-                    self.dopamine.push_toast(msg, col);
-                }
-                if let Some((origin, palette)) = ws_actions.burst {
-                    self.dopamine.spawn_burst(origin, &palette, 22);
-                }
-                if let Some(txt) = ws_actions.copy_text {
-                    self.copy_text_safe(&ctx, &txt);
-                }
-                if let Some((mission_id, path)) = ws_actions.request_git_probe {
-                    self.start_git_probe(mission_id, path);
-                }
-                if ws_actions.create_first_mission {
-                    self.create_quick_mission("PR: New mission", &tokens);
-                }
-                if let Some(tab) = ws_actions.switch_tab {
-                    self.active_tab = tab;
-                }
+
+                ui.allocate_rect(avail_rect, egui::Sense::empty());
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(centered_rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        ui.set_width(target_w);
+                        match self.main_view {
+                                MainView::Wizard(step) => {
+                                    let compiled = if step == WizardStep::Step4Copy {
+                                        self.compiled_selected()
+                                    } else {
+                                        None
+                                    };
+                                    let w_actions = render_wizard(
+                                        ui,
+                                        &tokens,
+                                        step,
+                                        &mut self.data,
+                                        self.selected_mission_id,
+                                        &self.chips_catalog,
+                                        &self.git_status_cache,
+                                        self.git_probe_rx.is_some(),
+                                        &mut self.output_tab,
+                                        compiled.as_ref(),
+                                        &mut self.wizard_state,
+                                    );
+                                    if w_actions.dirty {
+                                        self.dirty = true;
+                                    }
+                                    if let Some((msg, col)) = w_actions.toast {
+                                        self.dopamine.push_toast(msg, col);
+                                    }
+                                    if let Some(next_step) = w_actions.next_step {
+                                        self.main_view = MainView::Wizard(next_step);
+                                    }
+                                    if let Some((mission_id, path)) = w_actions.request_git_probe {
+                                        self.start_git_probe(mission_id, path);
+                                    }
+                                    if let Some(origin) = w_actions.copy_prompt_and_write {
+                                        self.action_copy_prompt_and_write(
+                                            &ctx,
+                                            &tokens,
+                                            Some(origin),
+                                        );
+                                    }
+                                    if let Some(origin) = w_actions.copy_full_prompt {
+                                        self.action_copy_full_prompt(&ctx, &tokens, Some(origin));
+                                    }
+                                    if w_actions.copy_file_path
+                                        && let Some(c) = compiled.as_ref()
+                                    {
+                                        let p = c.mission_file_path.display().to_string();
+                                        self.copy_text_safe(&ctx, &p);
+                                        self.dopamine
+                                            .push_toast("Copied .md file path", tokens.accent_sky);
+                                    }
+                                    if let Some(origin) = w_actions.toggle_done {
+                                        self.action_toggle_done(&tokens, Some(origin));
+                                    }
+                                    if w_actions.start_next_pr {
+                                        self.create_new_pr_review(&tokens);
+                                    }
+                                }
+                                MainView::Repos => {
+                                    let r_actions = render_simple_repos(
+                                        ui,
+                                        &tokens,
+                                        &mut self.data,
+                                        &mut self.repos_state,
+                                    );
+                                    if r_actions.dirty {
+                                        self.dirty = true;
+                                    }
+                                    if let Some((msg, col)) = r_actions.toast {
+                                        self.dopamine.push_toast(msg, col);
+                                    }
+                                    if let Some((origin, palette)) = r_actions.burst {
+                                        self.dopamine.spawn_burst(origin, &palette, 22);
+                                    }
+                                    if let Some(txt) = r_actions.copy_text {
+                                        self.copy_text_safe(&ctx, &txt);
+                                    }
+                                    if r_actions.back_to_pr {
+                                        self.return_to_active_pr_wizard();
+                                    }
+                                }
+                                MainView::Templates => {
+                                    let t_actions = render_simple_templates(
+                                        ui,
+                                        &tokens,
+                                        &mut self.data,
+                                        &mut self.templates_state,
+                                    );
+                                    if t_actions.dirty {
+                                        self.dirty = true;
+                                    }
+                                    if let Some((msg, col)) = t_actions.toast {
+                                        self.dopamine.push_toast(msg, col);
+                                    }
+                                    if t_actions.back_to_pr {
+                                        self.return_to_active_pr_wizard();
+                                    }
+                                }
+                            }
+                        },
+                    );
             });
 
         if let Some(palette_action) =
@@ -311,10 +343,20 @@ impl SquadDeckApp {
         }
     }
 
-    fn apply_top_bar_actions(&mut self, actions: crate::ui::top_bar::TopBarActions, tokens: &ThemeTokens) {
-        if actions.open_command_palette {
-            self.command_palette.open();
-        }
+    fn return_to_active_pr_wizard(&mut self) {
+        let step = self
+            .selected_mission_id
+            .and_then(|id| self.data.missions.iter().find(|m| m.id == id))
+            .map(default_step_for_mission)
+            .unwrap_or(WizardStep::Step1Repo);
+        self.main_view = MainView::Wizard(step);
+    }
+
+    fn apply_top_bar_actions(
+        &mut self,
+        actions: crate::ui::top_bar::TopBarActions,
+        tokens: &ThemeTokens,
+    ) {
         if actions.toggle_theme {
             self.data.settings.theme = self.data.settings.theme.toggle();
             self.dirty = true;
@@ -360,19 +402,19 @@ impl SquadDeckApp {
         actions: crate::ui::left_rail::LeftRailActions,
         tokens: &ThemeTokens,
     ) {
-        if let Some(raw) = actions.quick_add_submitted {
-            self.create_quick_mission(&raw, tokens);
-            self.quick_add_input.clear();
+        if actions.new_pr_review {
+            self.create_new_pr_review(tokens);
         }
         if let Some(id) = actions.select_mission {
             self.selected_mission_id = Some(id);
-            self.active_tab = ActiveTab::Missions;
-        }
-        if let Some(id) = actions.cycle_status
-            && let Some(pos) = self.data.missions.iter().position(|m| m.id == id)
-        {
-            let next_status = self.data.missions[pos].status.next();
-            self.set_mission_status(pos, next_status, tokens, None);
+            let step = self
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == id)
+                .map(default_step_for_mission)
+                .unwrap_or(WizardStep::Step1Repo);
+            self.main_view = MainView::Wizard(step);
         }
         if let Some(id) = actions.delete_mission {
             self.data.missions.retain(|m| m.id != id);
@@ -381,36 +423,26 @@ impl SquadDeckApp {
             }
             self.dirty = true;
             self.dopamine
-                .push_toast("Deleted mission", tokens.accent_coral);
+                .push_toast("Removed PR review", tokens.accent_coral);
+        }
+        if actions.open_repos {
+            self.main_view = MainView::Repos;
+        }
+        if actions.open_templates {
+            self.main_view = MainView::Templates;
         }
     }
 
-    fn create_quick_mission(&mut self, raw: &str, tokens: &ThemeTokens) {
-        let parsed = parse_quick_add(raw, &self.data.repos);
-        let fallback_repo = self
-            .selected_mission_id
-            .and_then(|id| self.data.missions.iter().find(|m| m.id == id))
-            .and_then(|m| m.repo_id)
-            .or_else(|| self.data.repos.first().map(|r| r.id));
-        let repo_id = parsed.matched_repo_id.or(fallback_repo);
-        let repo = repo_id.and_then(|id| self.data.repos.iter().find(|r| r.id == id));
-
-        let template_id = repo
-            .and_then(|r| r.default_template_id)
-            .or_else(|| self.data.templates.first().map(|t| t.id));
-        let base_branch = repo
-            .map(|r| r.default_base_branch.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "main".to_string());
-
+    pub fn create_new_pr_review(&mut self, tokens: &ThemeTokens) {
+        let default_template_id = self.data.templates.first().map(|t| t.id);
         let mission = Mission {
             id: Uuid::new_v4(),
-            title: parsed.title,
-            pr_ref: parsed.pr_ref,
-            branch: parsed.branch,
-            base_branch,
-            repo_id,
-            template_id,
+            title: String::new(),
+            pr_ref: String::new(),
+            branch: String::new(),
+            base_branch: "main".to_string(),
+            repo_id: None,
+            template_id: default_template_id,
             status: MissionStatus::Queued,
             dispatch_style: self.data.settings.default_dispatch_style,
             autonomy: self.data.settings.default_autonomy,
@@ -420,13 +452,16 @@ impl SquadDeckApp {
         let new_id = mission.id;
         self.data.missions.insert(0, mission);
         self.selected_mission_id = Some(new_id);
-        self.active_tab = ActiveTab::Missions;
+        self.sidebar_filter = SidebarFilter::Active;
+        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.customize_subagents_open = false;
+        self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         self.dopamine
-            .push_toast("Added PR mission to queue", tokens.accent_sky);
+            .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
     }
 
-    fn action_copy_one_liner_and_write(
+    fn action_copy_prompt_and_write(
         &mut self,
         ctx: &egui::Context,
         tokens: &ThemeTokens,
@@ -444,7 +479,12 @@ impl SquadDeckApp {
 
         match write_mission_file(&missions_dir, file_name, &compiled.mission_md) {
             Ok(written) => {
-                self.copy_text_safe(ctx, &compiled.one_liner);
+                let text_to_copy = match self.output_tab {
+                    OutputTab::OneLiner => &compiled.one_liner,
+                    OutputTab::FullPrompt => &compiled.full_prompt,
+                    OutputTab::MissionMarkdown => &compiled.mission_md,
+                };
+                self.copy_text_safe(ctx, text_to_copy);
                 if let Some(m_id) = self.selected_mission_id
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
@@ -461,10 +501,10 @@ impl SquadDeckApp {
                 self.dopamine.spawn_burst(
                     origin,
                     &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
-                    26,
+                    28,
                 );
                 self.dopamine.push_toast(
-                    format!("Copied One-Liner & wrote {file_name}"),
+                    "Copied! Paste it into your agent now.",
                     tokens.accent_primary,
                 );
             }
@@ -540,7 +580,7 @@ impl SquadDeckApp {
                     }
                     self.dopamine.push_toast(
                         format!(
-                            "Mission Done! {}/{} today",
+                            "PR Done! {}/{} today",
                             self.data.stats.cleared_today,
                             self.data.stats.daily_goal.max(1)
                         ),
@@ -560,8 +600,11 @@ impl SquadDeckApp {
         tokens: &ThemeTokens,
     ) {
         match action {
-            PaletteAction::CopyOneLinerAndWrite => {
-                self.action_copy_one_liner_and_write(ctx, tokens, None);
+            PaletteAction::NewPrReview => {
+                self.create_new_pr_review(tokens);
+            }
+            PaletteAction::CopyPromptAndWrite => {
+                self.action_copy_prompt_and_write(ctx, tokens, None);
             }
             PaletteAction::CopyFullPrompt => {
                 self.action_copy_full_prompt(ctx, tokens, None);
@@ -586,12 +629,10 @@ impl SquadDeckApp {
                         AutonomyLevel::Strict => tokens.accent_amber,
                     };
                     self.dopamine
-                        .push_toast(format!("Autonomy: {}", next.label()), accent);
+                        .push_toast(format!("Agent freedom: {}", next.label()), accent);
                 } else {
-                    self.dopamine.push_toast(
-                        "Select a mission to change autonomy",
-                        tokens.accent_amber,
-                    );
+                    self.dopamine
+                        .push_toast("Select a PR first", tokens.accent_amber);
                 }
             }
             PaletteAction::ToggleSprint => {
@@ -609,7 +650,7 @@ impl SquadDeckApp {
                     .selected_mission_id
                     .and_then(|id| self.data.missions.iter().find(|m| m.id == id))
                     .and_then(|m| m.repo_id)
-                    .or(self.workspace_state.selected_repo_id)
+                    .or(self.repos_state.selected_repo_id)
                     .and_then(|rid| self.data.repos.iter().find(|r| r.id == rid));
                 if let Some(repo) = target_repo {
                     let tpl = repo
@@ -628,25 +669,31 @@ impl SquadDeckApp {
                     );
                 } else {
                     self.dopamine
-                        .push_toast("No repository selected to export", tokens.accent_amber);
+                        .push_toast("No repo selected to export", tokens.accent_amber);
                 }
             }
             PaletteAction::RestoreSamplePresets => {
                 crate::presets::merge_sample_presets(&mut self.data);
                 self.dirty = true;
                 self.dopamine
-                    .push_toast("Restored missing sample presets", tokens.accent_sky);
+                    .push_toast("Restored sample presets", tokens.accent_sky);
             }
-            PaletteAction::FocusQuickAdd => {
-                self.focus_quick_add = true;
-                self.active_tab = ActiveTab::Missions;
+            PaletteAction::GoToRepos => {
+                self.main_view = MainView::Repos;
             }
-            PaletteAction::SwitchTab(tab) => {
-                self.active_tab = tab;
+            PaletteAction::GoToTemplates => {
+                self.main_view = MainView::Templates;
             }
             PaletteAction::SelectMission(id) => {
                 self.selected_mission_id = Some(id);
-                self.active_tab = ActiveTab::Missions;
+                let step = self
+                    .data
+                    .missions
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(default_step_for_mission)
+                    .unwrap_or(WizardStep::Step1Repo);
+                self.main_view = MainView::Wizard(step);
             }
             PaletteAction::SwitchRepo(repo_id) => {
                 if let Some(m_id) = self.selected_mission_id
@@ -655,9 +702,9 @@ impl SquadDeckApp {
                     m.repo_id = Some(repo_id);
                     self.dirty = true;
                 }
-                self.workspace_state.selected_repo_id = Some(repo_id);
+                self.repos_state.selected_repo_id = Some(repo_id);
             }
-            PaletteAction::SwitchSquad(tpl_id) => {
+            PaletteAction::SwitchTemplate(tpl_id) => {
                 if let Some(m_id) = self.selected_mission_id
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
@@ -665,7 +712,7 @@ impl SquadDeckApp {
                     m.disabled_step_ids.clear();
                     self.dirty = true;
                 }
-                self.workspace_state.selected_template_id = Some(tpl_id);
+                self.templates_state.selected_template_id = Some(tpl_id);
             }
         }
     }
@@ -681,43 +728,28 @@ impl SquadDeckApp {
             return;
         }
 
-        // When Command Palette is open, let it own all keyboard events cleanly.
         if self.command_palette.is_open {
             return;
         }
 
-        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3, cmd_4) =
-            ctx.input(|i| {
-                let cmd = i.modifiers.command;
-                (
-                    cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
-                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
-                    cmd && i.key_pressed(egui::Key::D),
-                    cmd && i.key_pressed(egui::Key::N),
-                    cmd && i.key_pressed(egui::Key::Num1),
-                    cmd && i.key_pressed(egui::Key::Num2),
-                    cmd && i.key_pressed(egui::Key::Num3),
-                    cmd && i.key_pressed(egui::Key::Num4),
-                )
-            });
+        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            (
+                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
+                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
+                cmd && i.key_pressed(egui::Key::D),
+                cmd && i.key_pressed(egui::Key::N),
+            )
+        });
 
         if cmd_enter_shift {
             self.action_copy_full_prompt(ctx, tokens, None);
         } else if cmd_enter {
-            self.action_copy_one_liner_and_write(ctx, tokens, None);
+            self.action_copy_prompt_and_write(ctx, tokens, None);
         } else if cmd_d {
             self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
-            self.focus_quick_add = true;
-            self.active_tab = ActiveTab::Missions;
-        } else if cmd_1 {
-            self.active_tab = ActiveTab::Missions;
-        } else if cmd_2 {
-            self.active_tab = ActiveTab::Repos;
-        } else if cmd_3 {
-            self.active_tab = ActiveTab::Squads;
-        } else if cmd_4 {
-            self.active_tab = ActiveTab::Blueprints;
+            self.create_new_pr_review(tokens);
         }
     }
 
@@ -758,7 +790,7 @@ impl SquadDeckApp {
                     .push_toast(format!("Git probe: {err}"), tokens.accent_amber);
             } else {
                 self.dopamine
-                    .push_toast("Refreshed git branch & status", tokens.accent_sky);
+                    .push_toast("Detected git branch & status", tokens.accent_sky);
             }
             self.git_status_cache.insert(res.repo_id, res.status);
         }
@@ -782,8 +814,10 @@ impl SquadDeckApp {
                 &[tokens.accent_amber, tokens.accent_mint, tokens.accent_primary],
                 36,
             );
-            self.dopamine
-                .push_toast("Focus Sprint complete! Ship or take a breather.", tokens.accent_mint);
+            self.dopamine.push_toast(
+                "Focus Sprint complete! Ship or take a breather.",
+                tokens.accent_mint,
+            );
         }
     }
 
@@ -801,8 +835,22 @@ impl SquadDeckApp {
     }
 }
 
+pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
+    match mission.status {
+        MissionStatus::Dispatched | MissionStatus::Done => WizardStep::Step4Copy,
+        MissionStatus::Queued | MissionStatus::Reviewing => {
+            if mission.repo_id.is_some() {
+                WizardStep::Step2PrBranch
+            } else {
+                WizardStep::Step1Repo
+            }
+        }
+    }
+}
+
 impl eframe::App for SquadDeckApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render_in_ui(ui);
     }
 }
+

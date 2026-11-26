@@ -151,10 +151,9 @@ impl DopamineEngine {
             }
         }
 
-        // Paint floating bottom-right ToastStack
+        // Paint floating top-right ToastStack below the top bar
         if !self.toasts.is_empty() {
-            let screen = ctx.content_rect();
-            let mut y_bottom = screen.bottom() - 18.0;
+            let mut y_offset = 0.0_f32;
             for (idx, toast) in self.toasts.iter().rev().enumerate() {
                 let elapsed = toast.age_secs;
                 let fade = if elapsed > 2.6 {
@@ -163,10 +162,9 @@ impl DopamineEngine {
                     1.0
                 };
                 let alpha = (fade * 245.0) as u8;
-                let area_pos = Pos2::new(screen.right() - 18.0, y_bottom);
                 let resp = egui::Area::new(egui::Id::unique(("squaddeck_toast", idx)))
                     .order(Order::Tooltip)
-                    .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -(screen.bottom() - area_pos.y)))
+                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 56.0 + y_offset))
                     .interactable(false)
                     .show(ctx, |ui| {
                         egui::Frame::new()
@@ -193,7 +191,7 @@ impl DopamineEngine {
                                 });
                             });
                     });
-                y_bottom -= resp.response.rect.height() + 8.0;
+                y_offset += resp.response.rect.height() + 8.0;
             }
         }
 

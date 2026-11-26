@@ -1,12 +1,11 @@
 use egui::{CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui};
 
-use crate::model::{ActiveTab, ThemeMode};
+use crate::model::ThemeMode;
 
 use super::theme::{ThemeTokens, color_with_alpha};
-use super::widgets::{animated_progress_bar, keycap, shortcut_label};
+use super::widgets::animated_progress_bar;
 
 pub struct TopBarActions {
-    pub open_command_palette: bool,
     pub toggle_theme: bool,
     pub cycle_daily_goal: bool,
     pub toggle_sprint: bool,
@@ -18,7 +17,6 @@ pub struct TopBarActions {
 pub fn render_top_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
-    active_tab: &mut ActiveTab,
     theme_mode: ThemeMode,
     cleared_today: u32,
     daily_goal: u32,
@@ -29,7 +27,6 @@ pub fn render_top_bar(
     sprint_minutes: u16,
 ) -> TopBarActions {
     let mut actions = TopBarActions {
-        open_command_palette: false,
         toggle_theme: false,
         cycle_daily_goal: false,
         toggle_sprint: false,
@@ -43,53 +40,32 @@ pub fn render_top_bar(
             Frame::new()
                 .fill(tokens.bg_rail)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
-                .inner_margin(Margin::symmetric(14, 6)),
+                .inner_margin(Margin::symmetric(16, 6)),
         )
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                // Brand mark + Title
+                // Brand mark + Title + subtle subtitle
                 let (mark_rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
                 paint_brand_mark(ui.painter(), mark_rect, tokens);
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new("SquadDeck")
                         .size(15.5)
                         .strong()
                         .color(tokens.text_primary),
                 );
-                ui.add_space(10.0);
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("PR Review Assistant")
+                        .size(12.0)
+                        .color(tokens.text_muted),
+                );
 
-                // 4 pill navigation tabs
-                for tab in ActiveTab::all() {
-                    let is_active = *active_tab == *tab;
-                    let fill = if is_active {
-                        color_with_alpha(tokens.accent_primary, 42)
-                    } else {
-                        tokens.bg_rail
-                    };
-                    let stroke = if is_active {
-                        Stroke::new(1.2, tokens.accent_primary)
-                    } else {
-                        Stroke::new(1.0, tokens.border_subtle)
-                    };
-                    let text_col = if is_active {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_secondary
-                    };
-                    let btn = egui::Button::new(RichText::new(tab.label()).size(12.5).color(text_col))
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(16));
-                    if ui.add(btn).clicked() {
-                        *active_tab = *tab;
-                    }
-                }
-
-                // Right cluster
+                // Right cluster: ONLY 3 clean pills
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // Theme toggle button
+                    // 1. Theme Toggle pill
                     let theme_label = match theme_mode {
                         ThemeMode::Dark => "Dark",
                         ThemeMode::Light => "Light",
@@ -105,37 +81,13 @@ pub fn render_top_bar(
                             .stroke(Stroke::new(1.0, tokens.border_subtle))
                             .corner_radius(CornerRadius::same(16)),
                         )
-                        .on_hover_text("Toggle Dark / Light theme")
+                        .on_hover_text("Switch between Dark and Light theme")
                         .clicked()
                     {
                         actions.toggle_theme = true;
                     }
 
-                    // Search / Jump button with Cmd+K / Ctrl+K keycap
-                    // Note: parent layout is right_to_left, so inner `ui.horizontal` places items rightmost-first.
-                    let search_resp = Frame::new()
-                        .fill(tokens.bg_surface_elevated)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(16))
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                keycap(ui, tokens, &shortcut_label("K"));
-                                ui.label(
-                                    RichText::new("Search / Jump")
-                                        .size(12.0)
-                                        .color(tokens.text_secondary),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if search_resp.clicked() {
-                        actions.open_command_palette = true;
-                    }
-
-                    // ADHD Focus Sprint Pill
+                    // 2. Focus Sprint Timer Pill
                     let mins = sprint_remaining_secs / 60;
                     let secs = sprint_remaining_secs % 60;
                     let timer_text = format!("{mins:02}:{secs:02}");
@@ -146,10 +98,13 @@ pub fn render_top_bar(
                     };
 
                     Frame::new()
-                        .fill(color_with_alpha(sprint_accent, if sprint_running { 34 } else { 20 }))
-                        .stroke(Stroke::new(1.0, color_with_alpha(sprint_accent, 110)))
+                        .fill(color_with_alpha(
+                            sprint_accent,
+                            if sprint_running { 34 } else { 18 },
+                        ))
+                        .stroke(Stroke::new(1.0, color_with_alpha(sprint_accent, 100)))
                         .corner_radius(CornerRadius::same(16))
-                        .inner_margin(Margin::symmetric(8, 3))
+                        .inner_margin(Margin::symmetric(9, 3))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -158,7 +113,7 @@ pub fn render_top_bar(
                                     && ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("R")
+                                                RichText::new("Reset")
                                                     .size(10.5)
                                                     .color(tokens.text_muted),
                                             )
@@ -201,7 +156,7 @@ pub fn render_top_bar(
                                         .fill(egui::Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE),
                                     )
-                                    .on_hover_text("Start / pause ADHD Focus Sprint timer")
+                                    .on_hover_text("Start / pause focus sprint timer")
                                     .clicked()
                                 {
                                     actions.toggle_sprint = true;
@@ -209,7 +164,7 @@ pub fn render_top_bar(
                             });
                         });
 
-                    // Daily Momentum Pill
+                    // 3. Daily Momentum Pill
                     let goal_display = daily_goal.max(1);
                     let momentum_resp = Frame::new()
                         .fill(tokens.bg_surface_elevated)
@@ -244,7 +199,7 @@ pub fn render_top_bar(
                         })
                         .response
                         .interact(Sense::click())
-                        .on_hover_text("Click to cycle daily goal (3 -> 5 -> 8 -> 10)");
+                        .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
                     if momentum_resp.clicked() {
                         actions.cycle_daily_goal = true;
                     }

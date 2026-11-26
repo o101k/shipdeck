@@ -5,7 +5,6 @@ use egui::{
 use uuid::Uuid;
 
 use crate::fuzzy::fuzzy_match;
-use crate::model::ActiveTab;
 use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha};
@@ -13,7 +12,8 @@ use super::widgets::{badge_pill, keycap, shortcut_label};
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
-    CopyOneLinerAndWrite,
+    NewPrReview,
+    CopyPromptAndWrite,
     CopyFullPrompt,
     MarkMissionDone,
     ToggleTheme,
@@ -21,11 +21,11 @@ pub enum PaletteAction {
     ToggleSprint,
     ExportAgentsMd,
     RestoreSamplePresets,
-    FocusQuickAdd,
-    SwitchTab(ActiveTab),
+    GoToRepos,
+    GoToTemplates,
     SelectMission(Uuid),
     SwitchRepo(Uuid),
-    SwitchSquad(Uuid),
+    SwitchTemplate(Uuid),
 }
 
 #[derive(Debug, Clone)]
@@ -162,7 +162,7 @@ pub fn render_command_palette(
                     // Search input
                     ui.horizontal(|ui| {
                         let edit = egui::TextEdit::singleline(&mut state.query)
-                            .hint_text("Type a command, PR mission, repo, or squad template...")
+                            .hint_text("Jump to a PR, repo, template, or action...")
                             .desired_width(515.0)
                             .margin(Margin::symmetric(10, 8));
                         let resp = ui.add(edit);
@@ -217,9 +217,9 @@ pub fn render_command_palette(
                                         ui.horizontal(|ui| {
                                             let cat_color = match entry.category {
                                                 "ACTION" => tokens.accent_primary,
-                                                "MISSION" => tokens.accent_sky,
+                                                "PR" => tokens.accent_sky,
                                                 "REPO" => tokens.accent_mint,
-                                                "SQUAD" => tokens.accent_amber,
+                                                "TEMPLATE" => tokens.accent_amber,
                                                 _ => tokens.text_secondary,
                                             };
                                             badge_pill(ui, entry.category, cat_color);
@@ -320,13 +320,19 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     let mut out = vec![
         PaletteEntry {
             category: "ACTION",
-            title: "Copy One-Liner & Write Mission .md".to_string(),
-            subtitle: shortcut_label("Enter"),
-            action: PaletteAction::CopyOneLinerAndWrite,
+            title: "New PR Review (Step 1)".to_string(),
+            subtitle: shortcut_label("N"),
+            action: PaletteAction::NewPrReview,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Copy Full Prompt".to_string(),
+            title: "Copy Prompt for My Agent & Write .md".to_string(),
+            subtitle: shortcut_label("Enter"),
+            action: PaletteAction::CopyPromptAndWrite,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Copy Full Self-Contained Prompt".to_string(),
             subtitle: format!("Shift+{}", shortcut_label("Enter")),
             action: PaletteAction::CopyFullPrompt,
         },
@@ -338,15 +344,21 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Quick Add New PR / Branch".to_string(),
-            subtitle: shortcut_label("N"),
-            action: PaletteAction::FocusQuickAdd,
+            title: "Start / Pause Focus Sprint".to_string(),
+            subtitle: "Timer".to_string(),
+            action: PaletteAction::ToggleSprint,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Start / Pause Focus Sprint".to_string(),
-            subtitle: "ADHD Timer".to_string(),
-            action: PaletteAction::ToggleSprint,
+            title: "Cycle Agent Autonomy (Autonomous / Guided / Strict)".to_string(),
+            subtitle: "Freedom".to_string(),
+            action: PaletteAction::CycleAgentAutonomy,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Toggle Dark / Light Theme".to_string(),
+            subtitle: "Appearance".to_string(),
+            action: PaletteAction::ToggleTheme,
         },
         PaletteEntry {
             category: "ACTION",
@@ -361,36 +373,27 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             action: PaletteAction::RestoreSamplePresets,
         },
         PaletteEntry {
-            category: "ACTION",
-            title: "Cycle Agent Autonomy (Autonomous / Guided / Strict)".to_string(),
-            subtitle: "Autonomy".to_string(),
-            action: PaletteAction::CycleAgentAutonomy,
+            category: "VIEW",
+            title: "Open My Repos".to_string(),
+            subtitle: format!("{} repos", data.repos.len()),
+            action: PaletteAction::GoToRepos,
         },
         PaletteEntry {
-            category: "ACTION",
-            title: "Toggle Dark / Light Theme".to_string(),
-            subtitle: "Appearance".to_string(),
-            action: PaletteAction::ToggleTheme,
+            category: "VIEW",
+            title: "Open My Templates".to_string(),
+            subtitle: format!("{} templates", data.templates.len()),
+            action: PaletteAction::GoToTemplates,
         },
     ];
 
-    for (idx, tab) in ActiveTab::all().iter().enumerate() {
-        out.push(PaletteEntry {
-            category: "TAB",
-            title: format!("Go to {} Tab", tab.label()),
-            subtitle: shortcut_label(&(idx + 1).to_string()),
-            action: PaletteAction::SwitchTab(*tab),
-        });
-    }
-
     for m in &data.missions {
         let title = if m.title.trim().is_empty() {
-            "Untitled Mission".to_string()
+            "New PR Review".to_string()
         } else {
             m.title.clone()
         };
         out.push(PaletteEntry {
-            category: "MISSION",
+            category: "PR",
             title,
             subtitle: m.status.label().to_string(),
             action: PaletteAction::SelectMission(m.id),
@@ -400,7 +403,7 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     for r in &data.repos {
         out.push(PaletteEntry {
             category: "REPO",
-            title: format!("Switch Repo: {}", r.name),
+            title: format!("Use Repo: {}", r.name),
             subtitle: r.slug.clone(),
             action: PaletteAction::SwitchRepo(r.id),
         });
@@ -408,10 +411,10 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
 
     for t in &data.templates {
         out.push(PaletteEntry {
-            category: "SQUAD",
-            title: format!("Switch Squad: {}", t.name),
-            subtitle: t.category.clone(),
-            action: PaletteAction::SwitchSquad(t.id),
+            category: "TEMPLATE",
+            title: format!("Use Template: {}", t.name),
+            subtitle: format!("{} agents", t.steps.len()),
+            action: PaletteAction::SwitchTemplate(t.id),
         });
     }
 
