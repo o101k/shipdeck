@@ -11,7 +11,7 @@
   - **Mission `.md`** (deterministic `YYYY-MM-DD-<repo>-<slug>.md` saved atomically)
 - **ADHD Focus Chips & PR Extra Checks**: 1-click toggles (`+ Write Tests`, `+ Security Scan`, `+ Edge Cases`, `+ Migration Safety`, etc.) plus rapid-fire PR-specific verification bullets injected straight into the Final Gate Verifier wave.
 - **Interactive Squad & Blueprint Remixing**: Visual multi-wave pipeline (`PARALLEL`, `SEQUENTIAL`, `VERIFIER LOOP`), 1-click per-PR step muting, `Save as New Squad`, and 8 reusable `SubagentBlueprint`s.
-- **Repo Profiles & `AGENTS.md` Export**: Store stack tags, `test`/`lint`/`typecheck`/`build` gates, sensitive paths, custom `{{VAR}}` substitutions, and live git branch/dirty probing.
+- **Repo Profiles & `AGENTS.md` Export**: Store stack tags, optional plain-English Verification Guidance (agents auto-detect exact commands from the repo), sensitive paths, custom `{{VAR}}` substitutions, and live git branch/dirty probing.
 - **Dopamine Momentum UX**: Daily PR goal progress bar, streak tracker, ADHD Focus Sprint countdown (`5m / 15m / 25m`), celebratory particle bursts, Dark & Light themes, and a Raycast-style Command Palette (`Cmd+K` / `Ctrl+K`).
 
 ## Quickstart

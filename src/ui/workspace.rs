@@ -1028,40 +1028,64 @@ fn render_repos_view(
 
             ui.add_space(8.0);
 
-            // Verification Commands
+            // Verification Guidance (Optional · Plain English)
             section_card(ui, tokens, |ui| {
                 ui.label(
-                    RichText::new("VERIFICATION COMMANDS")
+                    RichText::new("VERIFICATION GUIDANCE (OPTIONAL · PLAIN ENGLISH)")
                         .size(11.0)
                         .strong()
                         .color(tokens.text_muted),
                 );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("Write what to check in plain English — or leave blank and let the agent figure out the commands from the repo.")
+                        .size(11.5)
+                        .color(tokens.text_muted),
+                );
                 ui.add_space(6.0);
-                for (label, field) in [
-                    ("Test:     ", &mut repo.commands.test),
-                    ("Lint:     ", &mut repo.commands.lint),
-                    ("Typecheck:", &mut repo.commands.typecheck),
-                    ("Build:    ", &mut repo.commands.build),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(label)
-                                .size(12.0)
-                                .monospace()
-                                .color(tokens.text_secondary),
-                        );
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(field)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut repo.verification_notes)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("e.g. Run unit tests, check lint & types, verify migrations... (optional)"),
+                    )
+                    .changed()
+                {
+                    actions.dirty = true;
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    for label in [
+                        "+ Run tests",
+                        "+ Lint & types",
+                        "+ Build check",
+                        "+ Verify migrations",
+                        "+ UI/E2E smoke",
+                    ] {
+                        let phrase = label.strip_prefix("+ ").unwrap_or(label);
+                        let already_has = repo
+                            .verification_notes
+                            .to_lowercase()
+                            .contains(&phrase.to_lowercase());
+                        if pill_chip(ui, tokens, label, already_has, tokens.accent_mint).clicked()
+                            && !already_has
                         {
+                            let trimmed = repo
+                                .verification_notes
+                                .trim()
+                                .trim_end_matches(';')
+                                .trim_end();
+                            if trimmed.is_empty() {
+                                repo.verification_notes = phrase.to_string();
+                            } else {
+                                repo.verification_notes = format!("{trimmed}; {phrase}");
+                            }
                             actions.dirty = true;
                         }
-                    });
-                }
+                    }
+                });
             });
 
             ui.add_space(8.0);

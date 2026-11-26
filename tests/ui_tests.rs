@@ -59,6 +59,21 @@ fn boots_with_seeded_data_and_renders_all_four_tabs() {
     harness.run();
     assert_eq!(harness.state().active_tab, ActiveTab::Repos);
     assert!(harness.query_by_label("REPOSITORY PROFILE").is_some());
+    assert!(
+        harness
+            .query_by_label("VERIFICATION GUIDANCE (OPTIONAL · PLAIN ENGLISH)")
+            .is_some()
+    );
+    assert!(harness.query_by_label("VERIFICATION COMMANDS").is_none());
+
+    // Clicking a 1-click verification pill appends plain-English phrase cleanly
+    harness.get_by_label("+ UI/E2E smoke").click();
+    harness.run();
+    assert!(
+        harness.state().data.repos[0]
+            .verification_notes
+            .contains("UI/E2E smoke")
+    );
 
     harness.get_by_label("Squads").click();
     harness.run();

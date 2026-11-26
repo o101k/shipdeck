@@ -86,7 +86,7 @@ pub fn sample_blueprints() -> Vec<SubagentBlueprint> {
             accent_hex: "#7C5CFF".to_string(),
             default_stage_kind: StageKind::VerifierLoop,
             default_model_hint: ModelHint::Balanced,
-            objective: "Execute {{TEST_CMD}}, {{LINT_CMD}}, {{TYPECHECK_CMD}}, and {{BUILD_CMD}} as applicable, plus every PR-specific Extra Check. Confirm clean exit codes and zero regressions.".to_string(),
+            objective: "Figure out and run the repository's relevant verification checks (tests, lint, typecheck, build) guided by the repo's Verification Guidance ({{VERIFICATION_GUIDANCE}}), plus every PR-specific Extra Check. Confirm clean exit codes and zero regressions.".to_string(),
             output_contract: "PASS/FAIL verification ledger with exact command invocations, exit status, and check-by-check proof.".to_string(),
             guardrails: "Never report PASS without running the command or explicitly marking NOT_RUN with reason.".to_string(),
             can_edit_files: false,

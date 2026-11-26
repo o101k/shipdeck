@@ -33,12 +33,8 @@ pub fn sample_repos() -> Vec<RepoProfile> {
                 "crates/api/src/auth/".into(),
                 "migrations/".into(),
             ],
-            commands: RepoCommands {
-                test: "cargo test --workspace".to_string(),
-                lint: "cargo clippy --workspace --all-targets -- -D warnings".to_string(),
-                build: "cargo build --workspace".to_string(),
-                typecheck: "cargo check --workspace --all-targets".to_string(),
-            },
+            verification_notes: "Run the workspace test suite, linter, and build/type checks; verify webhook & migration changes carefully.".to_string(),
+            commands: RepoCommands::default(),
             custom_vars: vec![
                 RepoVar {
                     key: "SERVICE_PORT".to_string(),
@@ -73,12 +69,8 @@ pub fn sample_repos() -> Vec<RepoProfile> {
                 "src/actions/auth/".into(),
                 "packages/ui/src/Modal".into(),
             ],
-            commands: RepoCommands {
-                test: "pnpm test".to_string(),
-                lint: "pnpm lint".to_string(),
-                build: "pnpm build".to_string(),
-                typecheck: "pnpm tsc --noEmit".to_string(),
-            },
+            verification_notes: "Run unit/component tests, typecheck, lint, and verify the app builds cleanly with no accessibility regressions.".to_string(),
+            commands: RepoCommands::default(),
             custom_vars: vec![
                 RepoVar {
                     key: "E2E_CMD".to_string(),
@@ -113,12 +105,8 @@ pub fn sample_repos() -> Vec<RepoProfile> {
                 "terraform/modules/iam/".into(),
                 "charts/ingress/".into(),
             ],
-            commands: RepoCommands {
-                test: "kubeconform -strict -summary clusters/".to_string(),
-                lint: "helm lint charts/* && tflint --recursive".to_string(),
-                build: "kustomize build clusters/prod".to_string(),
-                typecheck: "terraform validate".to_string(),
-            },
+            verification_notes: "Validate Helm templates, Kubernetes manifests, and cluster policy rules with dry-run checks.".to_string(),
+            commands: RepoCommands::default(),
             custom_vars: vec![
                 RepoVar {
                     key: "PROD_CLUSTER".to_string(),

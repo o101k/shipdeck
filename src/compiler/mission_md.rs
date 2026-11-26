@@ -146,18 +146,31 @@ pub fn render_mission_markdown(
                     .join(", ")
             ));
         }
-        out.push_str("\n### Verification Commands\n\n");
-        if !r.commands.test.is_empty() {
-            out.push_str(&format!("- **Test:** `{}`\n", r.commands.test));
-        }
-        if !r.commands.lint.is_empty() {
-            out.push_str(&format!("- **Lint:** `{}`\n", r.commands.lint));
-        }
-        if !r.commands.typecheck.is_empty() {
-            out.push_str(&format!("- **Typecheck:** `{}`\n", r.commands.typecheck));
-        }
-        if !r.commands.build.is_empty() {
-            out.push_str(&format!("- **Build:** `{}`\n", r.commands.build));
+        out.push_str("\n### Verification Guidance\n\n");
+        if !r.verification_notes.trim().is_empty() {
+            out.push_str(&format!(
+                "- {}\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n",
+                r.verification_notes.trim()
+            ));
+        } else if !r.commands.test.trim().is_empty()
+            || !r.commands.lint.trim().is_empty()
+            || !r.commands.typecheck.trim().is_empty()
+            || !r.commands.build.trim().is_empty()
+        {
+            if !r.commands.test.trim().is_empty() {
+                out.push_str(&format!("- **Test:** `{}`\n", r.commands.test.trim()));
+            }
+            if !r.commands.lint.trim().is_empty() {
+                out.push_str(&format!("- **Lint:** `{}`\n", r.commands.lint.trim()));
+            }
+            if !r.commands.typecheck.trim().is_empty() {
+                out.push_str(&format!("- **Typecheck:** `{}`\n", r.commands.typecheck.trim()));
+            }
+            if !r.commands.build.trim().is_empty() {
+                out.push_str(&format!("- **Build:** `{}`\n", r.commands.build.trim()));
+            }
+        } else {
+            out.push_str("- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable).\n");
         }
         out.push('\n');
     }

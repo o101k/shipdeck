@@ -9,7 +9,8 @@ use squaddeck::compiler::{compile_mission, render_agents_md};
 use squaddeck::fuzzy::fuzzy_match;
 use squaddeck::git_probe::{parse_head_content, probe_repo, read_head_branch};
 use squaddeck::model::{
-    AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar,
+    AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoCommands, RepoProfile,
+    RepoVar,
 };
 use squaddeck::presets::{
     focus_chips_catalog, merge_sample_presets, seed_initial_data,
@@ -335,13 +336,22 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     assert!(compiled.approx_words_one_liner > 5);
     assert!(compiled.approx_tokens_full > 50);
 
-    // Built-in & custom vars substituted everywhere
+    // Built-in & custom vars substituted everywhere, including plain-English Verification Guidance
     assert!(compiled.mission_md.contains("acme-api-rust"));
     assert!(compiled.mission_md.contains("feat/stripe-idempotency"));
-    assert!(compiled.mission_md.contains("cargo test --workspace"));
+    assert!(compiled.mission_md.contains("### Verification Guidance"));
+    assert!(compiled.mission_md.contains(
+        "Run the workspace test suite, linter, and build/type checks; verify webhook & migration changes carefully."
+    ));
+    assert!(
+        compiled
+            .mission_md
+            .contains("Figure out the exact commands from the repository's config, scripts, or CI setup.")
+    );
     assert!(compiled.mission_md.contains("cargo sqlx prepare --check"));
     assert!(compiled.mission_md.contains("PostgreSQL 16"));
     assert!(!compiled.mission_md.contains("{{CUSTOM_GATE}}"));
+    assert!(!compiled.mission_md.contains("{{VERIFICATION_GUIDANCE}}"));
     assert!(!compiled.mission_md.contains("{{TEST_CMD}}"));
 
     // Disabled step excluded cleanly and wave notes muted count
@@ -402,9 +412,122 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     // Test AGENTS.md export
     let agents_md = render_agents_md(&repo, Some(&template));
     assert!(agents_md.contains("# AGENTS.md — acme-api-rust"));
-    assert!(agents_md.contains("cargo test --workspace"));
+    assert!(agents_md.contains("## Verification Guidance"));
+    assert!(agents_md.contains(
+        "Run the workspace test suite, linter, and build/type checks; verify webhook & migration changes carefully."
+    ));
+    assert!(
+        agents_md
+            .contains("Figure out the exact commands from the repository's config, scripts, or CI setup.")
+    );
     assert!(agents_md.contains("Deep PR Review Squad"));
     assert!(agents_md.contains("`{{CUSTOM_GATE}}` = `cargo sqlx prepare --check`"));
+}
+
+#[test]
+fn verification_guidance_auto_detect_and_legacy_commands_compat() {
+    let tmp = TempDir::new("verification_compat");
+    let data = seed_initial_data();
+    let mut template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap()
+        .clone();
+    template.steps[4]
+        .objective
+        .push_str(" Legacy fallback: {{TEST_CMD}} / {{LINT_CMD}}.");
+
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 26, 11, 0, 0).unwrap();
+
+    // 1. Blank verification_notes + blank commands -> auto-detect guidance everywhere
+    let blank_repo = RepoProfile {
+        id: Uuid::new_v4(),
+        name: "zero-config-repo".to_string(),
+        slug: "zero-config-repo".to_string(),
+        default_base_branch: "main".to_string(),
+        ..Default::default()
+    };
+    let mission = Mission {
+        id: Uuid::new_v4(),
+        title: "PR #77: Zero-setup verification".to_string(),
+        pr_ref: "#77".to_string(),
+        branch: "feat/zero-setup".to_string(),
+        repo_id: Some(blank_repo.id),
+        template_id: Some(template.id),
+        ..Default::default()
+    };
+
+    let compiled_blank = compile_mission(
+        &mission,
+        Some(&blank_repo),
+        Some(&template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(compiled_blank.mission_md.contains("### Verification Guidance"));
+    assert!(compiled_blank.mission_md.contains(
+        "- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable)."
+    ));
+    assert!(
+        compiled_blank
+            .mission_md
+            .contains("auto-detect and run the repository's standard verification checks")
+    );
+    assert!(compiled_blank.mission_md.contains("the repo's test suite"));
+    assert!(compiled_blank.mission_md.contains("the repo's linter"));
+
+    let blank_agents = render_agents_md(&blank_repo, Some(&template));
+    assert!(blank_agents.contains("## Verification Guidance"));
+    assert!(blank_agents.contains(
+        "- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable)."
+    ));
+
+    // 2. Legacy TOML with [commands] and no verification_notes deserializes & renders cleanly
+    let legacy_repo_toml = r#"
+id = "00000002-0000-4000-8000-000000000088"
+name = "legacy-service"
+slug = "legacy-service"
+default_base_branch = "main"
+
+[commands]
+test = "pytest -q"
+lint = "ruff check ."
+build = ""
+typecheck = "mypy src"
+"#;
+    let legacy_repo: RepoProfile =
+        toml::from_str(legacy_repo_toml).expect("parse legacy repo TOML");
+    assert!(legacy_repo.verification_notes.is_empty());
+    assert_eq!(
+        legacy_repo.commands,
+        RepoCommands {
+            test: "pytest -q".to_string(),
+            lint: "ruff check .".to_string(),
+            build: String::new(),
+            typecheck: "mypy src".to_string(),
+        }
+    );
+
+    let compiled_legacy = compile_mission(
+        &mission,
+        Some(&legacy_repo),
+        Some(&template),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(compiled_legacy.mission_md.contains("- **Test:** `pytest -q`"));
+    assert!(compiled_legacy.mission_md.contains("- **Lint:** `ruff check .`"));
+    assert!(compiled_legacy.mission_md.contains("- **Typecheck:** `mypy src`"));
+    assert!(compiled_legacy.mission_md.contains("Legacy fallback: pytest -q / ruff check ."));
+
+    let legacy_agents = render_agents_md(&legacy_repo, Some(&template));
+    assert!(legacy_agents.contains("- **Test:** `pytest -q`"));
+    assert!(legacy_agents.contains("- **Lint:** `ruff check .`"));
+    assert!(legacy_agents.contains("- **Typecheck:** `mypy src`"));
 }
 
 #[test]

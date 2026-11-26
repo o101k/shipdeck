@@ -87,8 +87,9 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 
 /// Substitutes built-in placeholders (`{{REPO_NAME}}`, `{{REPO_SLUG}}`, `{{BRANCH}}`,
-/// `{{BASE_BRANCH}}`, `{{PR_REF}}`, `{{TEST_CMD}}`, `{{LINT_CMD}}`, `{{BUILD_CMD}}`,
-/// `{{TYPECHECK_CMD}}`) plus all `RepoProfile.custom_vars`.
+/// `{{BASE_BRANCH}}`, `{{PR_REF}}`, `{{VERIFICATION_GUIDANCE}}`, plus legacy
+/// `{{TEST_CMD}}`, `{{LINT_CMD}}`, `{{BUILD_CMD}}`, `{{TYPECHECK_CMD}}`) and all
+/// `RepoProfile.custom_vars`.
 pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile>) -> String {
     let repo_name = repo
         .map(|r| r.name.as_str())
@@ -116,22 +117,27 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         mission.pr_ref.trim()
     };
 
+    let verification_guidance = repo
+        .map(|r| r.verification_notes.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto-detect and run the repository's standard verification checks");
+
     let test_cmd = repo
-        .map(|r| r.commands.test.as_str())
+        .map(|r| r.commands.test.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("<run test command>");
+        .unwrap_or("the repo's test suite");
     let lint_cmd = repo
-        .map(|r| r.commands.lint.as_str())
+        .map(|r| r.commands.lint.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("<run lint command>");
+        .unwrap_or("the repo's linter");
     let build_cmd = repo
-        .map(|r| r.commands.build.as_str())
+        .map(|r| r.commands.build.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("<run build command>");
+        .unwrap_or("the repo's build check");
     let typecheck_cmd = repo
-        .map(|r| r.commands.typecheck.as_str())
+        .map(|r| r.commands.typecheck.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("<run typecheck command>");
+        .unwrap_or("the repo's typecheck");
 
     let mut result = input
         .replace("{{REPO_NAME}}", repo_name)
@@ -139,6 +145,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         .replace("{{BRANCH}}", branch)
         .replace("{{BASE_BRANCH}}", base_branch)
         .replace("{{PR_REF}}", pr_ref)
+        .replace("{{VERIFICATION_GUIDANCE}}", verification_guidance)
         .replace("{{TEST_CMD}}", test_cmd)
         .replace("{{LINT_CMD}}", lint_cmd)
         .replace("{{BUILD_CMD}}", build_cmd)
