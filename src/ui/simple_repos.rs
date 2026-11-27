@@ -106,7 +106,7 @@ pub fn render_simple_repos(
                     id,
                     name: "new-repo".to_string(),
                     slug: format!("new-repo-{}", &id.to_string()[..5]),
-                    default_base_branch: "main".to_string(),
+                    default_base_branch: String::new(),
                     default_template_id: data.templates.first().map(|t| t.id),
                     ..Default::default()
                 });
@@ -195,7 +195,7 @@ pub fn render_simple_repos(
 
                 ui.add_space(12.0);
 
-                // Row 1: Repo Name + Default Base Branch
+                // Row 1: Repo Name + Default Template
                 ui.columns(2, |cols| {
                     cols[0].label(
                         RichText::new("Repo Name")
@@ -216,105 +216,41 @@ pub fn render_simple_repos(
                     }
 
                     cols[1].label(
-                        RichText::new("Default Base Branch")
+                        RichText::new("Default Template")
                             .size(12.0)
                             .strong()
                             .color(tokens.text_secondary),
                     );
                     cols[1].add_space(3.0);
-                    if cols[1]
-                        .add(
-                            egui::TextEdit::singleline(&mut repo.default_base_branch)
-                                .hint_text("main")
-                                .desired_width(f32::INFINITY)
-                                .margin(Margin::symmetric(10, 7)),
-                        )
-                        .changed()
-                    {
-                        actions.dirty = true;
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                // Row 2: Local Folder (Browse...)
-                ui.label(
-                    RichText::new("Local Folder (optional — enables automatic worktree & git branch detection)")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    let mut path_str = repo
-                        .local_path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut path_str)
-                                .hint_text("/path/to/local/checkout")
-                                .desired_width((ui.available_width() - 96.0).max(180.0))
-                                .margin(Margin::symmetric(10, 7)),
-                        )
-                        .changed()
-                    {
-                        let t = path_str.trim();
-                        repo.local_path = if t.is_empty() {
-                            None
-                        } else {
-                            Some(PathBuf::from(t))
-                        };
-                        actions.dirty = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Browse...").size(12.0))
-                                .min_size(egui::vec2(86.0, 30.0)),
-                        )
-                        .clicked()
-                        && let Some(picked) = rfd::FileDialog::new().pick_folder()
-                    {
-                        repo.local_path = Some(picked);
-                        actions.dirty = true;
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                // Row 3: Default Template dropdown
-                ui.label(
-                    RichText::new("Default Template")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
-                ui.add_space(3.0);
-                let tpl_name = repo
-                    .default_template_id
-                    .and_then(|id| templates_snapshot.iter().find(|t| t.id == id))
-                    .map(|t| t.name.as_str())
-                    .unwrap_or("None");
-                egui::ComboBox::from_id_salt("simple_repo_default_tpl")
-                    .selected_text(tpl_name)
-                    .width(280.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_value(&mut repo.default_template_id, None, "None")
-                            .changed()
-                        {
-                            actions.dirty = true;
-                        }
-                        for t in &templates_snapshot {
+                    let tpl_name = repo
+                        .default_template_id
+                        .and_then(|id| templates_snapshot.iter().find(|t| t.id == id))
+                        .map(|t| t.name.as_str())
+                        .unwrap_or("None");
+                    egui::ComboBox::from_id_salt("simple_repo_default_tpl")
+                        .selected_text(tpl_name)
+                        .width(cols[1].available_width().max(180.0))
+                        .show_ui(&mut cols[1], |ui| {
                             if ui
-                                .selectable_value(&mut repo.default_template_id, Some(t.id), &t.name)
+                                .selectable_value(&mut repo.default_template_id, None, "None")
                                 .changed()
                             {
                                 actions.dirty = true;
                             }
-                        }
-                    });
+                            for t in &templates_snapshot {
+                                if ui
+                                    .selectable_value(
+                                        &mut repo.default_template_id,
+                                        Some(t.id),
+                                        &t.name,
+                                    )
+                                    .changed()
+                                {
+                                    actions.dirty = true;
+                                }
+                            }
+                        });
+                });
 
                 ui.add_space(14.0);
 
@@ -427,34 +363,47 @@ pub fn render_simple_repos(
                 if state.advanced_open {
                     ui.add_space(10.0);
 
-                    ui.columns(2, |cols| {
-                        cols[0].label(
-                            RichText::new("Remote URL")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        );
-                        if cols[0]
+                    // Local Folder (optional — for Save AGENTS.md...)
+                    ui.label(
+                        RichText::new(
+                            "Local Folder (optional — lets \"Save AGENTS.md...\" write straight into the repo)",
+                        )
+                        .size(11.5)
+                        .color(tokens.text_secondary),
+                    );
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        let mut path_str = repo
+                            .local_path
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default();
+                        if ui
                             .add(
-                                egui::TextEdit::singleline(&mut repo.remote_url)
-                                    .desired_width(f32::INFINITY),
+                                egui::TextEdit::singleline(&mut path_str)
+                                    .hint_text("/path/to/local/checkout")
+                                    .desired_width((ui.available_width() - 96.0).max(180.0))
+                                    .margin(Margin::symmetric(10, 6)),
                             )
                             .changed()
                         {
+                            let t = path_str.trim();
+                            repo.local_path = if t.is_empty() {
+                                None
+                            } else {
+                                Some(PathBuf::from(t))
+                            };
                             actions.dirty = true;
                         }
-
-                        cols[1].label(
-                            RichText::new("Slug")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        );
-                        if cols[1]
+                        if ui
                             .add(
-                                egui::TextEdit::singleline(&mut repo.slug)
-                                    .desired_width(f32::INFINITY),
+                                egui::Button::new(RichText::new("Browse...").size(12.0))
+                                    .min_size(egui::vec2(86.0, 28.0)),
                             )
-                            .changed()
+                            .clicked()
+                            && let Some(picked) = rfd::FileDialog::new().pick_folder()
                         {
+                            repo.local_path = Some(picked);
                             actions.dirty = true;
                         }
                     });

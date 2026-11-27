@@ -68,10 +68,22 @@ pub fn mission_filename(
         }
     } else if !mission.pr_ref.trim().is_empty() {
         format!("pr-{}", mission.pr_ref)
+    } else if !mission.title.trim().is_empty() {
+        mission.title.clone()
     } else if !mission.branch.trim().is_empty() {
         mission.branch.clone()
+    } else if let Some(first_check) = mission
+        .extra_checks
+        .iter()
+        .find(|c| !c.trim().is_empty())
+    {
+        first_check.clone()
+    } else if !mission.active_chip_ids.is_empty() {
+        let short_id = &mission.id.to_string()[..8];
+        format!("{}-{short_id}", mission.active_chip_ids.join("-"))
     } else {
-        mission.title.clone()
+        let short_id = &mission.id.to_string()[..8];
+        format!("review-{short_id}")
     };
 
     let target_part = {

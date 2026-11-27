@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Local, Utc};
@@ -9,7 +7,6 @@ use uuid::Uuid;
 
 use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
-use crate::git_probe::{GitStatus, WorktreeInfo, list_worktrees, probe_repo};
 use crate::mcp::daemon::ServerStatus;
 use crate::mcp::monitor::{McpCommand, McpMonitor, McpSnapshot};
 use crate::model::{
@@ -42,17 +39,6 @@ impl Default for MainView {
     }
 }
 
-struct GitProbeResult {
-    mission_id: Uuid,
-    path: PathBuf,
-    status: GitStatus,
-}
-
-struct WorktreeProbeResult {
-    repo_path: PathBuf,
-    worktrees: Result<Vec<WorktreeInfo>, String>,
-}
-
 pub struct SquadDeckApp {
     pub storage: StorageManager,
     pub data: AppData,
@@ -67,10 +53,6 @@ pub struct SquadDeckApp {
     pub mcp_view_state: McpServerViewState,
     pub command_palette: CommandPaletteState,
     pub feedback: FeedbackEngine,
-    pub git_status_cache: BTreeMap<PathBuf, GitStatus>,
-    git_probe_rx: Option<Receiver<GitProbeResult>>,
-    pub worktrees_cache: BTreeMap<PathBuf, Result<Vec<WorktreeInfo>, String>>,
-    worktree_probe_rx: Option<Receiver<WorktreeProbeResult>>,
     mcp_monitor: Option<McpMonitor>,
     last_mcp_message: Option<String>,
     last_mcp_error: Option<String>,
@@ -142,10 +124,6 @@ impl SquadDeckApp {
             mcp_view_state: McpServerViewState::default(),
             command_palette: CommandPaletteState::default(),
             feedback,
-            git_status_cache: BTreeMap::new(),
-            git_probe_rx: None,
-            worktrees_cache: BTreeMap::new(),
-            worktree_probe_rx: None,
             mcp_monitor: None,
             last_mcp_message: None,
             last_mcp_error: None,
@@ -219,8 +197,6 @@ impl SquadDeckApp {
             ThemeTokens::for_mode(self.data.settings.theme)
         };
 
-        self.poll_git_probe(&tokens);
-        self.poll_worktree_probe();
         self.poll_mcp_notifications(&tokens);
         self.poll_external_mission_changes(&tokens);
         self.tick_sprint_timer(&ctx, &tokens);
@@ -246,7 +222,7 @@ impl SquadDeckApp {
             &tokens,
             &self.data.missions,
             &self.data.repos,
-            self.data.templates.len(),
+            &self.data.templates,
             self.selected_mission_id,
             &mut self.sidebar_filter,
             self.main_view == MainView::Repos,
@@ -281,14 +257,7 @@ impl SquadDeckApp {
                         ui.set_width(target_w);
                         match self.main_view {
                                 MainView::Wizard(step) => {
-                                    if step == WizardStep::Step2PrBranch
-                                        && self.worktree_probe_rx.is_none()
-                                        && let Some(repo_path) = self.selected_repo_local_path()
-                                        && !self.worktrees_cache.contains_key(&repo_path)
-                                    {
-                                        self.start_worktree_probe(repo_path, ctx.clone());
-                                    }
-                                    let compiled = if step == WizardStep::Step4Copy {
+                                    let compiled = if step == WizardStep::Step3Copy {
                                         self.compiled_selected()
                                     } else {
                                         None
@@ -300,10 +269,6 @@ impl SquadDeckApp {
                                         &mut self.data,
                                         self.selected_mission_id,
                                         &self.chips_catalog,
-                                        &self.git_status_cache,
-                                        self.git_probe_rx.is_some(),
-                                        &self.worktrees_cache,
-                                        self.worktree_probe_rx.is_some(),
                                         &mut self.output_tab,
                                         compiled.as_ref(),
                                         &mut self.wizard_state,
@@ -316,12 +281,6 @@ impl SquadDeckApp {
                                     }
                                     if let Some(next_step) = w_actions.next_step {
                                         self.main_view = MainView::Wizard(next_step);
-                                    }
-                                    if let Some((mission_id, path)) = w_actions.request_git_probe {
-                                        self.start_git_probe(mission_id, path, ctx.clone());
-                                    }
-                                    if let Some(repo_path) = w_actions.request_worktree_scan {
-                                        self.start_worktree_probe(repo_path, ctx.clone());
                                     }
                                     if let Some(origin) = w_actions.copy_prompt_and_write {
                                         self.action_copy_prompt_and_write(
@@ -584,10 +543,6 @@ impl SquadDeckApp {
         let default_template_id = self.data.templates.first().map(|t| t.id);
         let mission = Mission {
             id: Uuid::new_v4(),
-            title: String::new(),
-            pr_ref: String::new(),
-            branch: String::new(),
-            base_branch: "main".to_string(),
             repo_id: None,
             template_id: default_template_id,
             status: MissionStatus::Queued,
@@ -914,81 +869,6 @@ impl SquadDeckApp {
         }
     }
 
-    fn selected_repo_local_path(&self) -> Option<PathBuf> {
-        let m_id = self.selected_mission_id?;
-        let repo_id = self
-            .data
-            .missions
-            .iter()
-            .find(|m| m.id == m_id)
-            .and_then(|m| m.repo_id)?;
-        self.data
-            .repos
-            .iter()
-            .find(|r| r.id == repo_id)
-            .and_then(|r| r.local_path.clone())
-    }
-
-    fn start_git_probe(&mut self, mission_id: Uuid, path: PathBuf, ctx: egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        self.git_probe_rx = Some(rx);
-        std::thread::spawn(move || {
-            let status = probe_repo(&path);
-            let _ = tx.send(GitProbeResult {
-                mission_id,
-                path,
-                status,
-            });
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_git_probe(&mut self, tokens: &ThemeTokens) {
-        let Some(rx) = &self.git_probe_rx else {
-            return;
-        };
-        if let Ok(res) = rx.try_recv() {
-            self.git_probe_rx = None;
-            if let Some(branch) = &res.status.branch
-                && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == res.mission_id)
-            {
-                m.branch = branch.clone();
-                self.dirty = true;
-            }
-            if let Some(err) = &res.status.error {
-                self.feedback
-                    .push_toast(format!("Git probe: {err}"), tokens.accent_amber);
-            } else {
-                self.feedback
-                    .push_toast("Detected git branch & status", tokens.accent_sky);
-            }
-            self.git_status_cache.insert(res.path, res.status);
-        }
-    }
-
-    fn start_worktree_probe(&mut self, repo_path: PathBuf, ctx: egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        self.worktree_probe_rx = Some(rx);
-        std::thread::spawn(move || {
-            let worktrees = list_worktrees(&repo_path);
-            let _ = tx.send(WorktreeProbeResult {
-                repo_path,
-                worktrees,
-            });
-            ctx.request_repaint();
-        });
-    }
-
-    fn poll_worktree_probe(&mut self) {
-        let Some(rx) = &self.worktree_probe_rx else {
-            return;
-        };
-        if let Ok(res) = rx.try_recv() {
-            self.worktree_probe_rx = None;
-            self.worktrees_cache.insert(res.repo_path, res.worktrees);
-        }
-    }
-
     fn tick_sprint_timer(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
         let now = Instant::now();
         if !self.sprint_running {
@@ -1055,22 +935,32 @@ impl SquadDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
-                    new_report_title = Some(if nm.title.trim().is_empty() {
+                let label = || {
+                    if !nm.title.trim().is_empty() {
+                        nm.title.clone()
+                    } else if let Some(check) =
+                        nm.extra_checks.iter().find(|c| !c.trim().is_empty())
+                    {
+                        check.trim().to_string()
+                    } else if let Some(repo) = nm
+                        .repo_id
+                        .and_then(|rid| self.data.repos.iter().find(|r| r.id == rid))
+                    {
+                        repo.name.clone()
+                    } else if !nm.pr_ref.trim().is_empty() {
                         nm.pr_ref.clone()
                     } else {
-                        nm.title.clone()
-                    });
+                        "PR review".to_string()
+                    }
+                };
+                if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
+                    new_report_title = Some(label());
                 }
                 if nm.status == MissionStatus::Done
                     && old.status != MissionStatus::Done
                     && newly_done_title.is_none()
                 {
-                    newly_done_title = Some(if nm.title.trim().is_empty() {
-                        nm.pr_ref.clone()
-                    } else {
-                        nm.title.clone()
-                    });
+                    newly_done_title = Some(label());
                 }
             }
         }
@@ -1113,10 +1003,10 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
 
 pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
     match mission.status {
-        MissionStatus::Dispatched | MissionStatus::Done => WizardStep::Step4Copy,
+        MissionStatus::Dispatched | MissionStatus::Done => WizardStep::Step3Copy,
         MissionStatus::Queued | MissionStatus::Reviewing => {
             if mission.repo_id.is_some() {
-                WizardStep::Step2PrBranch
+                WizardStep::Step2Checks
             } else {
                 WizardStep::Step1Repo
             }

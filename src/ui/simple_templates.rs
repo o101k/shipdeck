@@ -141,7 +141,7 @@ pub fn render_simple_templates(
                     description: "Tailored PR review checklist & agents.".to_string(),
                     category: "Custom".to_string(),
                     orchestrator_system_directive:
-                        "Review {{PR_REF}} in {{REPO_NAME}} carefully.".to_string(),
+                        "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
                     steps: Vec::new(),
                     final_output_contract:
                         "Deliver a concise summary, blockers, and verification results."
@@ -771,7 +771,7 @@ pub fn render_simple_templates(
                             wave: next_wave.clamp(1, 9),
                             stage_kind: StageKind::Parallel,
                             model_hint: ModelHint::Balanced,
-                            objective: "Review {{PR_REF}} in {{REPO_NAME}} for regressions."
+                            objective: "Review the current changes in {{REPO_NAME}} for regressions."
                                 .to_string(),
                             output_contract: "Concise checklist with file:line proof.".to_string(),
                             guardrails: "Verify directly in source.".to_string(),

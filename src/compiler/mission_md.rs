@@ -16,10 +16,18 @@ pub fn render_mission_markdown(
 ) -> String {
     let mut out = String::with_capacity(4096);
 
-    let title = if mission.title.trim().is_empty() {
-        "Untitled Mission"
+    let title = if !mission.title.trim().is_empty() {
+        mission.title.trim().to_string()
     } else {
-        mission.title.trim()
+        match (
+            template.map(|t| t.name.trim()).filter(|s| !s.is_empty()),
+            repo.map(|r| r.name.trim()).filter(|s| !s.is_empty()),
+        ) {
+            (Some(t), Some(r)) => format!("{t} — {r}"),
+            (Some(t), None) => t.to_string(),
+            (None, Some(r)) => format!("{r} Review"),
+            (None, None) => "Code Review".to_string(),
+        }
     };
 
     out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
@@ -53,19 +61,26 @@ pub fn render_mission_markdown(
     }
     out.push('\n');
 
-    // PR / Branch Mission Brief
+    // PR / Workspace Mission Brief
     out.push_str("## PR Mission Brief\n\n");
+    if mission.pr_ref.trim().is_empty() && mission.branch.trim().is_empty() {
+        out.push_str("- **Target:** Auto-detect the current branch, base branch, git diff, and any linked PR directly from the active workspace.\n");
+    }
     if !mission.pr_ref.is_empty() {
         out.push_str(&format!("- **PR Reference:** `{}`\n", mission.pr_ref));
     }
     if !mission.branch.is_empty() {
-        let base = if mission.base_branch.is_empty() {
-            repo.map(|r| r.default_base_branch.as_str())
-                .unwrap_or("main")
+        let base = if !mission.base_branch.trim().is_empty() {
+            Some(mission.base_branch.trim())
         } else {
-            mission.base_branch.as_str()
+            repo.map(|r| r.default_base_branch.trim())
+                .filter(|s| !s.is_empty())
         };
-        out.push_str(&format!("- **Branch:** `{}` -> `{}`\n", mission.branch, base));
+        if let Some(base) = base {
+            out.push_str(&format!("- **Branch:** `{}` -> `{}`\n", mission.branch, base));
+        } else {
+            out.push_str(&format!("- **Branch:** `{}`\n", mission.branch));
+        }
     }
     if let Some(wt) = &mission.worktree_path {
         out.push_str(&format!(

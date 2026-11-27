@@ -65,30 +65,11 @@ fn render_all_views_screenshots() {
     // 1. Step 1: Pick Repo (+ New PR Review)
     harness.get_by_label("+ New PR Review").click();
     harness.run_steps(2);
-    harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "01_step1_pick_repo.png");
 
-    // 2. Step 2: PR & Branch
-    harness.get_by_label("Next: PR & Branch ->").click();
-    harness.run_steps(2);
-    if let Some(m_id) = harness.state().selected_mission_id
-        && let Some(m) = harness
-            .state_mut()
-            .data
-            .missions
-            .iter_mut()
-            .find(|m| m.id == m_id)
-    {
-        m.pr_ref = "#512".to_string();
-        m.branch = "feat/oauth-refresh-lock".to_string();
-        m.title = "Fix OAuth token refresh race".to_string();
-    }
-    harness.remove_cursor();
-    save_shot(&mut harness, &out_dir, "02_step2_pr_and_branch.png");
-
-    // 3. Step 3: What to Check
-    harness.get_by_label("Next: What to Check ->").click();
+    // 2. Clicking a repo card jumps straight to Step 2: What to Check
+    harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run_steps(2);
     harness.get_by_label("+ Security Scan").click();
     harness.get_by_label("+ Edge Cases").click();
@@ -104,9 +85,9 @@ fn render_all_views_screenshots() {
             .push("Verify concurrent refresh calls share a single-flight lock.".to_string());
     }
     harness.remove_cursor();
-    save_shot(&mut harness, &out_dir, "03_step3_what_to_check.png");
+    save_shot(&mut harness, &out_dir, "02_step2_what_to_check.png");
 
-    // 4. Step 4: Copy & Send (after clicking Copy Prompt so toast + confetti show!)
+    // 3. Step 3: Copy & Send (after clicking Copy Prompt so toast + confetti show!)
     harness.get_by_label("Next: Generate Prompt ->").scroll_to_me();
     harness.run_steps(2);
     harness.get_by_label("Next: Generate Prompt ->").click();
@@ -122,21 +103,21 @@ fn render_all_views_screenshots() {
         thread::sleep(Duration::from_millis(24));
         harness.step();
     }
-    save_shot(&mut harness, &out_dir, "04_step4_copy_and_send.png");
+    save_shot(&mut harness, &out_dir, "03_step3_copy_and_send.png");
 
-    // 5. My Repos
+    // 4. My Repos
     harness.get_by_label("My Repos (3)").click();
     harness.remove_cursor();
-    save_shot(&mut harness, &out_dir, "05_my_repos.png");
+    save_shot(&mut harness, &out_dir, "04_my_repos.png");
 
-    // 6. My Templates
+    // 5. My Templates
     harness.get_by_label("My Templates (5)").click();
     harness.remove_cursor();
-    save_shot(&mut harness, &out_dir, "06_my_templates.png");
+    save_shot(&mut harness, &out_dir, "05_my_templates.png");
 
-    // 7. Step 4 Light Mode
+    // 6. Step 3 Light Mode
     harness.state_mut().data.settings.theme = ThemeMode::Light;
-    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step4Copy);
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
     harness.remove_cursor();
-    save_shot(&mut harness, &out_dir, "07_step4_light_mode.png");
+    save_shot(&mut harness, &out_dir, "06_step3_light_mode.png");
 }

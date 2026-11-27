@@ -18,7 +18,7 @@ pub fn sample_repos() -> Vec<RepoProfile> {
             slug: "acme-api-rust".to_string(),
             local_path: None,
             remote_url: "https://github.com/org/acme-api-rust".to_string(),
-            default_base_branch: "main".to_string(),
+            default_base_branch: String::new(),
             tech_stack: vec![
                 "Rust".into(),
                 "Axum".into(),
@@ -54,7 +54,7 @@ pub fn sample_repos() -> Vec<RepoProfile> {
             slug: "pulse-web-app".to_string(),
             local_path: None,
             remote_url: "https://github.com/org/pulse-web-app".to_string(),
-            default_base_branch: "main".to_string(),
+            default_base_branch: String::new(),
             tech_stack: vec![
                 "TypeScript".into(),
                 "React 19".into(),
@@ -90,7 +90,7 @@ pub fn sample_repos() -> Vec<RepoProfile> {
             slug: "infra-k8s-gitops".to_string(),
             local_path: None,
             remote_url: "https://github.com/org/infra-k8s-gitops".to_string(),
-            default_base_branch: "main".to_string(),
+            default_base_branch: String::new(),
             tech_stack: vec![
                 "Kubernetes".into(),
                 "Helm".into(),

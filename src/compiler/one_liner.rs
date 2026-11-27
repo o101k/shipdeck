@@ -33,7 +33,13 @@ pub fn render_one_liner(
     } else if !mission.title.is_empty() {
         mission.title.clone()
     } else {
-        "current changes".to_string()
+        "the current branch/PR changes".to_string()
+    };
+
+    let auto_detect_hint = if mission.pr_ref.is_empty() && mission.branch.is_empty() {
+        " Auto-detect the active branch, diff, and PR from this workspace."
+    } else {
+        ""
     };
 
     let squad_name = template
@@ -70,7 +76,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Use {} as context & goals for {} in {}.{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification. {}",
+                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification. {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -90,7 +96,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Read {} as a playbook for {} in {} ({}). Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause} {}",
+                "Read {} as a playbook for {} in {} ({}).{auto_detect_hint} Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -111,7 +117,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Read {} and execute the {} for {} in {}.{extras_clause} {}",
+                "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause} {}",
                 mission_file_path.display(),
                 squad_name,
                 target_desc,
@@ -142,7 +148,12 @@ pub fn render_mcp_prompt(
     } else if !mission.title.is_empty() {
         mission.title.clone()
     } else {
-        "current changes".to_string()
+        "the current branch/PR changes".to_string()
+    };
+    let auto_detect_hint = if mission.pr_ref.is_empty() && mission.branch.is_empty() {
+        " Auto-detect the active branch, diff, and PR from this workspace."
+    } else {
+        ""
     };
     let squad_name = template
         .map(|t| t.name.as_str())
@@ -169,7 +180,7 @@ pub fn render_mcp_prompt(
     };
 
     let raw = format!(
-        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{worktree_clause}{focus} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
+        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{auto_detect_hint}{worktree_clause}{focus} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
         mission.id, squad_name, target_desc, repo_label
     );
     substitute_vars(&raw, mission, repo)

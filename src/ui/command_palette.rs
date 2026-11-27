@@ -401,10 +401,18 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     ];
 
     for m in &data.missions {
-        let title = if m.title.trim().is_empty() {
-            "New PR Review".to_string()
-        } else {
+        let title = if !m.title.trim().is_empty() {
             m.title.clone()
+        } else if let Some(check) = m.extra_checks.iter().find(|c| !c.trim().is_empty()) {
+            check.trim().to_string()
+        } else if let Some(tpl) = m
+            .template_id
+            .and_then(|tid| data.templates.iter().find(|t| t.id == tid))
+            && !tpl.name.trim().is_empty()
+        {
+            tpl.name.clone()
+        } else {
+            "New PR Review".to_string()
         };
         out.push(PaletteEntry {
             category: "PR",

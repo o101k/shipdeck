@@ -51,7 +51,7 @@ impl Default for Mission {
             title: String::new(),
             pr_ref: String::new(),
             branch: String::new(),
-            base_branch: "main".to_string(),
+            base_branch: String::new(),
             worktree_path: None,
             repo_id: None,
             template_id: None,

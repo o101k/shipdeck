@@ -1,16 +1,11 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use egui::{Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Sense, Stroke, Ui};
 use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
-use crate::git_probe::{GitStatus, WorktreeInfo};
 use crate::model::{
     AutonomyLevel, FindingSeverity, FocusChip, MissionStatus, OutputTab, RepoProfile,
     ReportVerdict,
 };
-use crate::quick_add::parse_quick_add;
 use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
@@ -20,36 +15,28 @@ use super::widgets::{badge_pill, pill_chip, section_card, shortcut_label, stage_
 pub enum WizardStep {
     #[default]
     Step1Repo,
-    Step2PrBranch,
-    Step3Checks,
-    Step4Copy,
+    Step2Checks,
+    Step3Copy,
 }
 
 impl WizardStep {
     pub fn all() -> &'static [Self] {
-        &[
-            Self::Step1Repo,
-            Self::Step2PrBranch,
-            Self::Step3Checks,
-            Self::Step4Copy,
-        ]
+        &[Self::Step1Repo, Self::Step2Checks, Self::Step3Copy]
     }
 
     pub fn number(self) -> usize {
         match self {
             Self::Step1Repo => 1,
-            Self::Step2PrBranch => 2,
-            Self::Step3Checks => 3,
-            Self::Step4Copy => 4,
+            Self::Step2Checks => 2,
+            Self::Step3Copy => 3,
         }
     }
 
     pub fn short_title(self) -> &'static str {
         match self {
             Self::Step1Repo => "1. Repo",
-            Self::Step2PrBranch => "2. PR & Branch",
-            Self::Step3Checks => "3. What to Check",
-            Self::Step4Copy => "4. Copy & Send",
+            Self::Step2Checks => "2. What to Check",
+            Self::Step3Copy => "3. Copy & Send",
         }
     }
 }
@@ -58,7 +45,6 @@ impl WizardStep {
 pub struct WizardState {
     pub add_repo_open: bool,
     pub new_repo_name: String,
-    pub new_repo_path: String,
     pub new_repo_guidance: String,
     pub new_extra_check: String,
     pub customize_subagents_open: bool,
@@ -68,8 +54,6 @@ pub struct WizardActions {
     pub dirty: bool,
     pub toast: Option<(String, Color32)>,
     pub next_step: Option<WizardStep>,
-    pub request_git_probe: Option<(Uuid, PathBuf)>,
-    pub request_worktree_scan: Option<PathBuf>,
     pub copy_prompt_and_write: Option<Pos2>,
     pub copy_full_prompt: Option<Pos2>,
     pub copy_file_path: bool,
@@ -83,8 +67,6 @@ impl WizardActions {
             dirty: false,
             toast: None,
             next_step: None,
-            request_git_probe: None,
-            request_worktree_scan: None,
             copy_prompt_and_write: None,
             copy_full_prompt: None,
             copy_file_path: false,
@@ -102,10 +84,6 @@ pub fn render_wizard(
     data: &mut AppData,
     selected_mission_id: Option<Uuid>,
     chips_catalog: &[FocusChip],
-    git_status_cache: &BTreeMap<PathBuf, GitStatus>,
-    git_probe_pending: bool,
-    worktrees_cache: &BTreeMap<PathBuf, Result<Vec<WorktreeInfo>, String>>,
-    worktree_probe_pending: bool,
     output_tab: &mut OutputTab,
     compiled: Option<&CompiledMission>,
     state: &mut WizardState,
@@ -126,7 +104,7 @@ pub fn render_wizard(
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Start a new PR review in 4 quick steps and copy a tailored prompt for your AI coding agent.",
+                        "Start a new PR review in 3 quick steps and copy a tailored prompt for your AI coding agent.",
                     )
                     .size(13.0)
                     .color(tokens.text_secondary),
@@ -158,7 +136,7 @@ pub fn render_wizard(
         return actions;
     };
 
-    // 4-step clickable stepper bar at top
+    // 3-step clickable stepper bar at top
     render_stepper_bar(ui, tokens, step, &mut actions);
     ui.add_space(14.0);
 
@@ -169,24 +147,11 @@ pub fn render_wizard(
             WizardStep::Step1Repo => {
                 render_step1_repo(ui, tokens, data, m_idx, state, &mut actions);
             }
-            WizardStep::Step2PrBranch => {
-                render_step2_pr_branch(
-                    ui,
-                    tokens,
-                    data,
-                    m_idx,
-                    git_status_cache,
-                    git_probe_pending,
-                    worktrees_cache,
-                    worktree_probe_pending,
-                    &mut actions,
-                );
+            WizardStep::Step2Checks => {
+                render_step2_checks(ui, tokens, data, m_idx, chips_catalog, state, &mut actions);
             }
-            WizardStep::Step3Checks => {
-                render_step3_checks(ui, tokens, data, m_idx, chips_catalog, state, &mut actions);
-            }
-            WizardStep::Step4Copy => {
-                render_step4_copy(
+            WizardStep::Step3Copy => {
+                render_step3_copy(
                     ui,
                     tokens,
                     data,
@@ -335,9 +300,11 @@ fn render_step1_repo(
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Pick the repository you're reviewing, or add a new one in 10 seconds.")
-                .size(13.0)
-                .color(tokens.text_secondary),
+            RichText::new(
+                "Click a repo to jump straight to checks, or add a new one in seconds.",
+            )
+            .size(13.0)
+            .color(tokens.text_secondary),
         );
         ui.add_space(16.0);
 
@@ -446,18 +413,13 @@ fn render_step1_repo(
                     if card_resp.clicked() {
                         let mission = &mut data.missions[m_idx];
                         mission.repo_id = Some(repo.id);
-                        if (mission.base_branch.trim().is_empty()
-                            || mission.base_branch == "main")
-                            && !repo.default_base_branch.trim().is_empty()
-                        {
-                            mission.base_branch = repo.default_base_branch.clone();
-                        }
                         if mission.template_id.is_none() {
                             mission.template_id = repo
                                 .default_template_id
                                 .or_else(|| data.templates.first().map(|t| t.id));
                         }
                         actions.dirty = true;
+                        actions.next_step = Some(WizardStep::Step2Checks);
                     }
                 }
             });
@@ -520,42 +482,12 @@ fn render_step1_repo(
 
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("2. Local Folder (optional)")
-                            .size(12.0)
-                            .strong()
-                            .color(tokens.text_secondary),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.new_repo_path)
-                                .hint_text("/path/to/repo (lets SquadDeck auto-detect worktrees & git branches)")
-                                .desired_width((ui.available_width() - 96.0).max(160.0))
-                                .margin(Margin::symmetric(10, 7)),
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Browse...").size(12.0))
-                                    .min_size(egui::vec2(86.0, 30.0)),
-                            )
-                            .clicked()
-                            && let Some(picked) = rfd::FileDialog::new().pick_folder()
-                        {
-                            state.new_repo_path = picked.display().to_string();
-                            if state.new_repo_name.trim().is_empty()
-                                && let Some(folder_name) =
-                                    picked.file_name().and_then(|n| n.to_str())
-                            {
-                                state.new_repo_name = folder_name.to_string();
-                            }
-                        }
-                    });
-
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("3. What should the agent know or verify? (optional, plain English)")
-                            .size(12.0)
-                            .strong()
-                            .color(tokens.text_secondary),
+                        RichText::new(
+                            "2. What should the agent know or verify? (optional, plain English)",
+                        )
+                        .size(12.0)
+                        .strong()
+                        .color(tokens.text_secondary),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.new_repo_guidance)
@@ -616,18 +548,13 @@ fn render_step1_repo(
                             let id = Uuid::new_v4();
                             let name = state.new_repo_name.trim().to_string();
                             let slug = slugify_simple(&name);
-                            let local_path = if state.new_repo_path.trim().is_empty() {
-                                None
-                            } else {
-                                Some(PathBuf::from(state.new_repo_path.trim()))
-                            };
                             let default_tpl = data.templates.first().map(|t| t.id);
                             data.repos.push(RepoProfile {
                                 id,
                                 name: name.clone(),
                                 slug,
-                                local_path,
-                                default_base_branch: "main".to_string(),
+                                local_path: None,
+                                default_base_branch: String::new(),
                                 verification_notes: state.new_repo_guidance.trim().to_string(),
                                 default_template_id: default_tpl,
                                 ..Default::default()
@@ -638,13 +565,12 @@ fn render_step1_repo(
                                 mission.template_id = default_tpl;
                             }
                             state.new_repo_name.clear();
-                            state.new_repo_path.clear();
                             state.new_repo_guidance.clear();
                             state.add_repo_open = false;
                             actions.dirty = true;
                             actions.toast =
                                 Some((format!("Saved repo '{name}'"), tokens.accent_mint));
-                            actions.next_step = Some(WizardStep::Step2PrBranch);
+                            actions.next_step = Some(WizardStep::Step2Checks);
                         }
                     });
                 }
@@ -654,498 +580,6 @@ fn render_step1_repo(
 
         // Bottom navigation bar
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Next: PR & Branch ->")
-                                .size(13.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(tokens.accent_primary)
-                        .corner_radius(CornerRadius::same(9))
-                        .min_size(egui::vec2(180.0, 38.0)),
-                    )
-                    .clicked()
-                {
-                    actions.next_step = Some(WizardStep::Step2PrBranch);
-                }
-            });
-        });
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_step2_pr_branch(
-    ui: &mut Ui,
-    tokens: &ThemeTokens,
-    data: &mut AppData,
-    m_idx: usize,
-    git_status_cache: &BTreeMap<PathBuf, GitStatus>,
-    git_probe_pending: bool,
-    worktrees_cache: &BTreeMap<PathBuf, Result<Vec<WorktreeInfo>, String>>,
-    worktree_probe_pending: bool,
-    actions: &mut WizardActions,
-) {
-    let repos_snapshot = data.repos.clone();
-
-    section_card(ui, tokens, |ui| {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Link your PR and Branch")
-                .size(19.0)
-                .family(super::theme::semibold_family())
-                .color(tokens.text_primary),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "Paste a PR link or number and pick its worktree or branch so your agent inspects the exact checkout.",
-            )
-            .size(13.0)
-            .color(tokens.text_secondary),
-        );
-        ui.add_space(18.0);
-
-        // Row 1: PR Link or Number + smart URL auto-fill
-        ui.label(
-            RichText::new("1. PR Link or Number")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
-        ui.add_space(4.0);
-        let pr_resp = ui.add(
-            egui::TextEdit::singleline(&mut data.missions[m_idx].pr_ref)
-                .hint_text("Paste GitHub/GitLab PR URL or #418...")
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(12, 9)),
-        );
-        if pr_resp.changed() {
-            actions.dirty = true;
-        }
-
-        let current_pr_input = data.missions[m_idx].pr_ref.trim().to_string();
-        let looks_like_url = current_pr_input.starts_with("http://")
-            || current_pr_input.starts_with("https://");
-        let enter_on_pr = pr_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-        if looks_like_url {
-            let parsed = parse_quick_add(&current_pr_input, &repos_snapshot);
-            if !parsed.pr_ref.is_empty() {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let matched_repo_name = parsed
-                        .matched_repo_id
-                        .and_then(|rid| repos_snapshot.iter().find(|r| r.id == rid))
-                        .map(|r| r.name.as_str());
-                    let preview_txt = if let Some(rname) = matched_repo_name {
-                        format!("Detected {} in {}", parsed.pr_ref, rname)
-                    } else {
-                        format!("Detected {}", parsed.pr_ref)
-                    };
-                    ui.label(
-                        RichText::new(preview_txt)
-                            .size(11.5)
-                            .color(tokens.accent_sky),
-                    );
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Auto-fill from URL")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.accent_sky),
-                            )
-                            .fill(color_with_alpha(tokens.accent_sky, 24))
-                            .stroke(Stroke::new(1.0, color_with_alpha(tokens.accent_sky, 110)))
-                            .corner_radius(CornerRadius::same(7)),
-                        )
-                        .clicked()
-                        || enter_on_pr
-                    {
-                        let m = &mut data.missions[m_idx];
-                        m.pr_ref = parsed.pr_ref;
-                        if m.title.trim().is_empty() || m.title == "New PR Review" {
-                            m.title = parsed.title;
-                        }
-                        if let Some(rid) = parsed.matched_repo_id {
-                            m.repo_id = Some(rid);
-                            if let Some(repo) = repos_snapshot.iter().find(|r| r.id == rid) {
-                                if !repo.default_base_branch.is_empty() {
-                                    m.base_branch = repo.default_base_branch.clone();
-                                }
-                                if m.template_id.is_none() {
-                                    m.template_id = repo.default_template_id;
-                                }
-                            }
-                        }
-                        actions.dirty = true;
-                        actions.toast = Some(("Auto-filled PR details".to_string(), tokens.accent_sky));
-                    }
-                });
-            }
-        } else if enter_on_pr && !current_pr_input.is_empty() {
-            let parsed = parse_quick_add(&current_pr_input, &repos_snapshot);
-            if !parsed.pr_ref.is_empty() {
-                let m = &mut data.missions[m_idx];
-                m.pr_ref = parsed.pr_ref;
-                if m.title.trim().is_empty() && !parsed.title.is_empty() {
-                    m.title = parsed.title;
-                }
-                if let Some(rid) = parsed.matched_repo_id {
-                    m.repo_id = Some(rid);
-                }
-                actions.dirty = true;
-            }
-        }
-
-        ui.add_space(16.0);
-
-        // Row 2: Worktree & Branch (worktree-first)
-        let selected_repo = data.missions[m_idx]
-            .repo_id
-            .and_then(|rid| repos_snapshot.iter().find(|r| r.id == rid));
-        let local_repo_path = selected_repo.and_then(|r| r.local_path.clone());
-        let mission_id = data.missions[m_idx].id;
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("2. Worktree & Branch")
-                    .size(12.5)
-                    .strong()
-                    .color(tokens.text_secondary),
-            );
-            if let Some(repo_path) = &local_repo_path {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let scan_label = if worktree_probe_pending {
-                        "Scanning worktrees..."
-                    } else {
-                        "Refresh Worktrees"
-                    };
-                    if ui
-                        .add_enabled(
-                            !worktree_probe_pending,
-                            egui::Button::new(
-                                RichText::new(scan_label)
-                                    .size(11.0)
-                                    .color(tokens.accent_sky),
-                            )
-                            .fill(color_with_alpha(tokens.accent_sky, 18))
-                            .stroke(Stroke::new(1.0, color_with_alpha(tokens.accent_sky, 90)))
-                            .corner_radius(CornerRadius::same(7))
-                            .min_size(egui::vec2(118.0, 24.0)),
-                        )
-                        .clicked()
-                    {
-                        actions.request_worktree_scan = Some(repo_path.clone());
-                    }
-                });
-            }
-        });
-        ui.add_space(6.0);
-
-        // Auto-discovered worktree picker (linked worktrees first, main checkout last)
-        if let Some(repo_path) = &local_repo_path
-            && let Some(wt_result) = worktrees_cache.get(repo_path)
-        {
-            match wt_result {
-                Ok(worktrees) if !worktrees.is_empty() => {
-                    let current_wt = data.missions[m_idx].worktree_path.clone();
-                    let current_branch = data.missions[m_idx].branch.clone();
-                    Frame::new()
-                        .fill(tokens.bg_surface_elevated)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                                for wt in worktrees {
-                                    let is_selected = if wt.is_main {
-                                        current_wt.is_none()
-                                            && !current_branch.is_empty()
-                                            && wt.branch.as_deref() == Some(current_branch.as_str())
-                                    } else {
-                                        current_wt.as_ref() == Some(&wt.path)
-                                    };
-                                    let branch_label = wt.branch_or_head();
-                                    let suffix = if wt.is_main {
-                                        "main checkout".to_string()
-                                    } else {
-                                        wt.folder_name()
-                                    };
-                                    let pill_text = if suffix == branch_label {
-                                        branch_label.clone()
-                                    } else {
-                                        format!("{branch_label} · {suffix}")
-                                    };
-                                    let accent = if wt.is_main {
-                                        tokens.accent_sky
-                                    } else {
-                                        tokens.accent_mint
-                                    };
-                                    let fill = if is_selected {
-                                        color_with_alpha(accent, 38)
-                                    } else {
-                                        tokens.bg_input
-                                    };
-                                    let stroke = if is_selected {
-                                        Stroke::new(1.4, accent)
-                                    } else {
-                                        Stroke::new(1.0, tokens.border_subtle)
-                                    };
-                                    let btn = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(&pill_text)
-                                                .size(11.5)
-                                                .strong()
-                                                .color(if is_selected {
-                                                    tokens.text_primary
-                                                } else {
-                                                    tokens.text_secondary
-                                                }),
-                                        )
-                                        .fill(fill)
-                                        .stroke(stroke)
-                                        .corner_radius(CornerRadius::same(14)),
-                                    );
-                                    let btn = btn.on_hover_text(wt.path.display().to_string());
-                                    if btn.clicked() {
-                                        let m = &mut data.missions[m_idx];
-                                        if wt.is_main {
-                                            m.worktree_path = None;
-                                        } else {
-                                            m.worktree_path = Some(wt.path.clone());
-                                        }
-                                        if let Some(b) = &wt.branch {
-                                            m.branch = b.clone();
-                                        }
-                                        actions.dirty = true;
-                                        actions.request_git_probe =
-                                            Some((mission_id, wt.path.clone()));
-                                    }
-                                }
-                            });
-                        });
-                    ui.add_space(8.0);
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    ui.label(
-                        RichText::new(format!("Worktree scan: {err}"))
-                            .size(11.0)
-                            .color(tokens.text_muted),
-                    );
-                    ui.add_space(6.0);
-                }
-            }
-        }
-
-        // Manual Worktree Folder path + Browse... + Clear
-        ui.horizontal(|ui| {
-            let has_wt = data.missions[m_idx].worktree_path.is_some();
-            let mut wt_str = data.missions[m_idx]
-                .worktree_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            let reserved = if has_wt { 154.0 } else { 96.0 };
-            let wt_hint = if local_repo_path.is_some() {
-                "Worktree folder (pick above or paste/browse path)"
-            } else {
-                "Worktree folder path (optional — enables branch detection)"
-            };
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut wt_str)
-                        .hint_text(wt_hint)
-                        .desired_width((ui.available_width() - reserved).max(160.0))
-                        .margin(Margin::symmetric(10, 7)),
-                )
-                .changed()
-            {
-                let trimmed = wt_str.trim();
-                data.missions[m_idx].worktree_path = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(trimmed))
-                };
-                actions.dirty = true;
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Browse...").size(11.5))
-                        .min_size(egui::vec2(84.0, 30.0)),
-                )
-                .clicked()
-                && let Some(picked) = rfd::FileDialog::new().pick_folder()
-            {
-                data.missions[m_idx].worktree_path = Some(picked.clone());
-                actions.dirty = true;
-                actions.request_git_probe = Some((mission_id, picked));
-            }
-            if has_wt
-                && ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Clear")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        )
-                        .min_size(egui::vec2(52.0, 30.0)),
-                    )
-                    .clicked()
-            {
-                data.missions[m_idx].worktree_path = None;
-                actions.dirty = true;
-            }
-        });
-
-        ui.add_space(8.0);
-
-        // Branch Name + Detect Git Branch + into Base Branch
-        let active_git_path = data.missions[m_idx]
-            .worktree_path
-            .clone()
-            .or_else(|| local_repo_path.clone());
-        let active_git_status = active_git_path
-            .as_ref()
-            .and_then(|p| git_status_cache.get(p));
-
-        ui.horizontal(|ui| {
-            let branch_w = if active_git_path.is_some() {
-                (ui.available_width() - 310.0).max(180.0)
-            } else {
-                (ui.available_width() - 165.0).max(200.0)
-            };
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut data.missions[m_idx].branch)
-                        .hint_text("feat/your-branch")
-                        .desired_width(branch_w)
-                        .margin(Margin::symmetric(10, 8)),
-                )
-                .changed()
-            {
-                actions.dirty = true;
-            }
-
-            if let Some(path) = active_git_path {
-                let btn_text = if git_probe_pending {
-                    "Detecting..."
-                } else {
-                    "Detect Git Branch"
-                };
-                if ui
-                    .add_enabled(
-                        !git_probe_pending,
-                        egui::Button::new(
-                            RichText::new(btn_text)
-                                .size(11.5)
-                                .color(tokens.accent_sky),
-                        )
-                        .fill(color_with_alpha(tokens.accent_sky, 22))
-                        .stroke(Stroke::new(1.0, color_with_alpha(tokens.accent_sky, 100)))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(egui::vec2(126.0, 32.0)),
-                    )
-                    .clicked()
-                {
-                    actions.request_git_probe = Some((mission_id, path));
-                }
-            }
-
-            ui.label(
-                RichText::new("into")
-                    .size(12.0)
-                    .color(tokens.text_muted),
-            );
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut data.missions[m_idx].base_branch)
-                        .hint_text("main")
-                        .desired_width(100.0)
-                        .margin(Margin::symmetric(10, 8)),
-                )
-                .changed()
-            {
-                actions.dirty = true;
-            }
-        });
-
-        let has_worktree = data.missions[m_idx].worktree_path.is_some()
-            || active_git_status.is_some_and(|gs| gs.is_worktree);
-        if has_worktree || active_git_status.is_some() {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if has_worktree {
-                    badge_pill(ui, "WORKTREE", tokens.accent_mint);
-                }
-                if let Some(gs) = active_git_status {
-                    if let Some(err) = &gs.error {
-                        badge_pill(ui, err, tokens.accent_amber);
-                    } else {
-                        if let Some(b) = &gs.branch {
-                            badge_pill(ui, b, tokens.accent_sky);
-                        }
-                        if let Some(dirty) = gs.dirty_files {
-                            if dirty == 0 {
-                                badge_pill(ui, "clean", tokens.accent_mint);
-                            } else {
-                                badge_pill(ui, &format!("{dirty} dirty"), tokens.accent_amber);
-                            }
-                        }
-                    }
-                }
-            });
-        }
-
-        ui.add_space(16.0);
-
-        // Row 3: Short Title / What is this PR about?
-        ui.label(
-            RichText::new("3. Short Title / What is this PR about? (optional)")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
-        ui.add_space(4.0);
-        if ui
-            .add(
-                egui::TextEdit::singleline(&mut data.missions[m_idx].title)
-                    .hint_text("e.g. Fix Stripe webhook idempotency")
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(12, 9)),
-            )
-            .changed()
-        {
-            actions.dirty = true;
-        }
-
-        ui.add_space(20.0);
-
-        // Bottom navigation bar
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("<- Back")
-                            .size(12.5)
-                            .color(tokens.text_secondary),
-                    )
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(9))
-                    .min_size(egui::vec2(100.0, 36.0)),
-                )
-                .clicked()
-            {
-                actions.next_step = Some(WizardStep::Step1Repo);
-            }
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
@@ -1161,14 +595,14 @@ fn render_step2_pr_branch(
                     )
                     .clicked()
                 {
-                    actions.next_step = Some(WizardStep::Step3Checks);
+                    actions.next_step = Some(WizardStep::Step2Checks);
                 }
             });
         });
     });
 }
 
-fn render_step3_checks(
+fn render_step2_checks(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     data: &mut AppData,
@@ -1191,7 +625,7 @@ fn render_step3_checks(
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Pick a review template, tap any extra focus areas, and jot down anything specific for this PR.",
+                "Pick a review template, tap any extra focus areas, and add specific checks. Your agent auto-detects the branch, diff, and PR from your workspace.",
             )
             .size(12.5)
             .color(tokens.text_secondary),
@@ -1531,26 +965,7 @@ fn render_step3_checks(
             }
         });
 
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("Extra Notes (optional)")
-                .size(11.5)
-                .color(tokens.text_muted),
-        );
-        ui.add_space(2.0);
-        if ui
-            .add(
-                egui::TextEdit::multiline(&mut mission.notes)
-                    .desired_rows(1)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Any extra context or background for the agent..."),
-            )
-            .changed()
-        {
-            actions.dirty = true;
-        }
-
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         // Bottom navigation bar
         ui.horizontal(|ui| {
@@ -1568,7 +983,7 @@ fn render_step3_checks(
                 )
                 .clicked()
             {
-                actions.next_step = Some(WizardStep::Step2PrBranch);
+                actions.next_step = Some(WizardStep::Step1Repo);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1586,14 +1001,14 @@ fn render_step3_checks(
                     )
                     .clicked()
                 {
-                    actions.next_step = Some(WizardStep::Step4Copy);
+                    actions.next_step = Some(WizardStep::Step3Copy);
                 }
             });
         });
     });
 }
 
-fn render_step4_copy(
+fn render_step3_copy(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     data: &mut AppData,
@@ -1629,22 +1044,23 @@ fn render_step4_copy(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             badge_pill(ui, &repo_name, tokens.accent_primary);
-            if !mission.pr_ref.trim().is_empty() {
-                badge_pill(ui, mission.pr_ref.trim(), tokens.accent_sky);
-            }
-            if !mission.branch.trim().is_empty() {
-                let branch_pill = format!(
-                    "{} -> {}",
-                    mission.branch.trim(),
-                    if mission.base_branch.trim().is_empty() {
-                        "main"
-                    } else {
-                        mission.base_branch.trim()
-                    }
-                );
-                badge_pill(ui, &branch_pill, tokens.accent_mint);
-            }
             badge_pill(ui, &tpl_name, tokens.accent_amber);
+            if !mission.active_chip_ids.is_empty() {
+                badge_pill(
+                    ui,
+                    &format!("{} focus", mission.active_chip_ids.len()),
+                    tokens.accent_sky,
+                );
+            }
+            if !mission.extra_checks.is_empty() {
+                let n = mission.extra_checks.len();
+                let label = if n == 1 {
+                    "1 check".to_string()
+                } else {
+                    format!("{n} checks")
+                };
+                badge_pill(ui, &label, tokens.accent_mint);
+            }
         });
 
         ui.add_space(16.0);
@@ -1938,7 +1354,7 @@ fn render_step4_copy(
                 )
                 .clicked()
             {
-                actions.next_step = Some(WizardStep::Step3Checks);
+                actions.next_step = Some(WizardStep::Step2Checks);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

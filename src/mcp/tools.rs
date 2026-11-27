@@ -44,7 +44,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "list_missions",
             "title": "List PR review missions",
-            "description": "List SquadDeck PR review missions (id, status, repo, PR, branch). Use this to find the mission_id when the user didn't give you one.",
+            "description": "List SquadDeck review missions (id, status, repo, template/focus). Use this to find the mission_id when the user didn't give you one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -158,15 +158,23 @@ fn bool_arg(args: &Value, key: &str, default: bool) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
-fn mission_label(m: &Mission) -> String {
+fn mission_label(data: &AppData, m: &Mission) -> String {
     if !m.title.trim().is_empty() {
         m.title.trim().to_string()
+    } else if let Some(first_check) = m.extra_checks.iter().find(|c| !c.trim().is_empty()) {
+        first_check.trim().to_string()
+    } else if let Some(tpl) = m
+        .template_id
+        .and_then(|tid| data.templates.iter().find(|t| t.id == tid))
+        && !tpl.name.trim().is_empty()
+    {
+        tpl.name.trim().to_string()
     } else if !m.pr_ref.trim().is_empty() {
         format!("PR {}", m.pr_ref.trim())
     } else if !m.branch.trim().is_empty() {
         m.branch.trim().to_string()
     } else {
-        "Untitled PR review".to_string()
+        "PR review".to_string()
     }
 }
 
@@ -233,7 +241,13 @@ pub fn find_mission_index(data: &AppData, reference: &str) -> Result<usize, Stri
         many => Err(format!(
             "\"{r}\" is ambiguous; it matches: {}",
             many.iter()
-                .map(|&i| format!("{} ({})", data.missions[i].id, mission_label(&data.missions[i])))
+                .map(|&i| {
+                    format!(
+                        "{} ({})",
+                        data.missions[i].id,
+                        mission_label(data, &data.missions[i])
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
@@ -313,7 +327,7 @@ fn list_missions(ctx: &ToolContext, args: &Value) -> ToolResult {
         .map(|m| {
             let mut parts = vec![
                 format!("[{}]", status_wire(m.status)),
-                mission_label(m),
+                mission_label(&data, m),
                 format!("repo: {}", repo_name(&data, m)),
             ];
             if !m.pr_ref.trim().is_empty() {
@@ -383,7 +397,7 @@ fn get_mission(ctx: &ToolContext, args: &Value) -> ToolResult {
     let mut out = format!(
         "SquadDeck mission {}{status_note}\nTitle: {} · Repo: {} · Status: {}\n\n",
         mission.id,
-        mission_label(mission),
+        mission_label(&data, mission),
         repo_name(&data, mission),
         status_wire(mission.status),
     );
@@ -534,7 +548,7 @@ fn submit_report(ctx: &ToolContext, args: &Value) -> ToolResult {
     let m = &data.missions[idx];
     Ok(format!(
         "Report saved to SquadDeck for \"{}\" (verdict: {}, {} finding(s)). Mission status: {}.{}",
-        mission_label(m),
+        mission_label(&data, m),
         verdict.label(),
         n_findings,
         status_wire(m.status),
@@ -566,7 +580,7 @@ fn set_mission_status(ctx: &ToolContext, args: &Value) -> ToolResult {
     }
     Ok(format!(
         "\"{}\" is now {}.",
-        mission_label(&data.missions[idx]),
+        mission_label(&data, &data.missions[idx]),
         status_wire(status)
     ))
 }
