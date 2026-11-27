@@ -24,7 +24,7 @@ use crate::ui::mcp_server::{McpServerViewState, render_mcp_server};
 use crate::ui::particles::FeedbackEngine;
 use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
 use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
-use crate::ui::theme::{ThemeTokens, apply_theme};
+use crate::ui::theme::{ThemeTokens, apply_theme, install_fonts};
 use crate::ui::top_bar::render_top_bar;
 use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
 
@@ -79,6 +79,7 @@ pub struct SquadDeckApp {
     known_stats_mtime: Option<SystemTime>,
     dirty: bool,
     last_theme_applied: Option<ThemeMode>,
+    fonts_installed: bool,
     sprint_running: bool,
     sprint_remaining: Duration,
     sprint_last_tick: Instant,
@@ -153,6 +154,7 @@ impl SquadDeckApp {
             known_stats_mtime,
             dirty: false,
             last_theme_applied: None,
+            fonts_installed: false,
             sprint_running: false,
             sprint_remaining: Duration::from_secs(u64::from(sprint_mins) * 60),
             sprint_last_tick: Instant::now(),
@@ -206,6 +208,10 @@ impl SquadDeckApp {
 
     pub fn render_in_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if !self.fonts_installed {
+            install_fonts(&ctx);
+            self.fonts_installed = true;
+        }
         let tokens = if self.last_theme_applied != Some(self.data.settings.theme) {
             self.last_theme_applied = Some(self.data.settings.theme);
             apply_theme(&ctx, self.data.settings.theme)

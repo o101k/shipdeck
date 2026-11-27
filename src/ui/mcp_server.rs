@@ -74,7 +74,7 @@ pub fn render_mcp_server(
         ui.label(
             RichText::new("MCP Server")
                 .size(20.0)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

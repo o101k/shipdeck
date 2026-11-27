@@ -1,6 +1,67 @@
-use egui::{Color32, CornerRadius, FontId, Margin, Stroke, TextStyle, Theme, Visuals};
+use std::sync::Arc;
+
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke,
+    TextStyle, Theme, Visuals,
+};
 
 use crate::model::ThemeMode;
+
+pub const FONT_FAMILY_SEMIBOLD: &str = "SemiBold";
+
+pub fn semibold_family() -> FontFamily {
+    FontFamily::Name(FONT_FAMILY_SEMIBOLD.into())
+}
+
+pub fn build_font_definitions() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "inter_regular".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/Inter-Regular.otf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "inter_semibold".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/Inter-SemiBold.otf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "jetbrains_mono".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/JetBrainsMono-Regular.ttf"
+        ))),
+    );
+
+    // Primary UI typeface: Inter Regular, preserving egui's built-in fallbacks (symbols/emoji).
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "inter_regular".to_owned());
+
+    // Monospace typeface: JetBrains Mono, preserving egui's built-in fallbacks.
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .insert(0, "jetbrains_mono".to_owned());
+
+    // SemiBold family for crisp headings & brand title, falling back to Inter Regular + defaults.
+    let mut semibold_stack = vec!["inter_semibold".to_owned()];
+    if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+        semibold_stack.extend(prop.iter().cloned());
+    }
+    fonts.families.insert(semibold_family(), semibold_stack);
+
+    fonts
+}
+
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(build_font_definitions());
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
@@ -91,7 +152,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
 
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::proportional(16.0),
+        FontId::new(16.0, semibold_family()),
     );
     style.text_styles.insert(
         TextStyle::Body,

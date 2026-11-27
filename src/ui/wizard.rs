@@ -120,7 +120,7 @@ pub fn render_wizard(
                 ui.label(
                     RichText::new("Ready to review a Pull Request?")
                         .size(18.0)
-                        .strong()
+                        .family(super::theme::semibold_family())
                         .color(tokens.text_primary),
                 );
                 ui.add_space(6.0);
@@ -330,7 +330,7 @@ fn render_step1_repo(
         ui.label(
             RichText::new("Which repo is this PR in?")
                 .size(19.0)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.add_space(4.0);
@@ -695,7 +695,7 @@ fn render_step2_pr_branch(
         ui.label(
             RichText::new("Link your PR and Branch")
                 .size(19.0)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.add_space(4.0);
@@ -1185,7 +1185,7 @@ fn render_step3_checks(
         ui.label(
             RichText::new("What should your agent check?")
                 .size(18.5)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.add_space(2.0);
@@ -1620,7 +1620,7 @@ fn render_step4_copy(
         ui.label(
             RichText::new("Ready! Copy & Paste to Your Agent")
                 .size(19.0)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.add_space(8.0);

@@ -63,7 +63,7 @@ pub fn render_simple_templates(
         ui.label(
             RichText::new("My Templates")
                 .size(20.0)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

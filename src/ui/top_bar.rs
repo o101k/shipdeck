@@ -2,7 +2,7 @@ use egui::{CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Stro
 
 use crate::model::ThemeMode;
 
-use super::theme::{ThemeTokens, color_with_alpha};
+use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::animated_progress_bar;
 
 pub struct TopBarActions {
@@ -51,7 +51,7 @@ pub fn render_top_bar(
                 ui.label(
                     RichText::new("SquadDeck")
                         .size(15.5)
-                        .strong()
+                        .family(semibold_family())
                         .color(tokens.text_primary),
                 );
                 ui.add_space(4.0);
