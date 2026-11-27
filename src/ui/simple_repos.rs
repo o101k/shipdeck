@@ -64,7 +64,7 @@ pub fn render_simple_repos(
         ui.label(
             RichText::new("My Repos")
                 .size(20.0)
-                .strong()
+                .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
