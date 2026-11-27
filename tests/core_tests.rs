@@ -830,4 +830,112 @@ fn font_definitions_and_standalone_apply_theme_register_semibold_and_fallbacks()
     output.textures_delta.clear();
 }
 
+#[test]
+fn mission_filename_preserves_short_id_for_extra_checks_and_long_chip_lists() {
+    let tmp = TempDir::new("filename_unique");
+    let data = seed_initial_data();
+    let repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap();
+    let template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 27, 14, 0, 0).unwrap();
+
+    // Two missions with identical long extra checks still get distinct filenames with short_id intact.
+    let id1 = Uuid::from_u128(0x1111_2222_3333_4444_8555_6666_7777_8888);
+    let id2 = Uuid::from_u128(0xaaaa_bbbb_cccc_4ddd_8eee_ffff_0000_1111);
+    let long_check =
+        "Verify authentication middleware rejects expired tokens and logs replay attempts".to_string();
+    let m1 = Mission {
+        id: id1,
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        extra_checks: vec![long_check.clone()],
+        ..Default::default()
+    };
+    let m2 = Mission {
+        id: id2,
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        extra_checks: vec![long_check],
+        ..Default::default()
+    };
+    let f1 = mission_filename(&m1, Some(repo), now);
+    let f2 = mission_filename(&m2, Some(repo), now);
+    assert_ne!(f1, f2);
+    assert!(f1.ends_with("-11112222.md"), "got {f1}");
+    assert!(f2.ends_with("-aaaabbbb.md"), "got {f2}");
+
+    // Many active focus chips must not truncate away the short_id suffix.
+    let many_chips: Vec<String> = catalog.iter().take(5).map(|c| c.id.clone()).collect();
+    let c1 = Mission {
+        id: id1,
+        repo_id: Some(repo.id),
+        active_chip_ids: many_chips.clone(),
+        ..Default::default()
+    };
+    let c2 = Mission {
+        id: id2,
+        repo_id: Some(repo.id),
+        active_chip_ids: many_chips,
+        ..Default::default()
+    };
+    let fc1 = mission_filename(&c1, Some(repo), now);
+    let fc2 = mission_filename(&c2, Some(repo), now);
+    assert_ne!(fc1, fc2);
+    assert!(fc1.ends_with("-11112222.md"), "got {fc1}");
+    assert!(fc2.ends_with("-aaaabbbb.md"), "got {fc2}");
+
+    // Whitespace-only pr_ref/branch should behave as empty and emit workspace auto-detection.
+    let ws_mission = Mission {
+        id: id1,
+        pr_ref: "   ".to_string(),
+        branch: " \t ".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        ..Default::default()
+    };
+    let compiled = compile_mission(&ws_mission, Some(repo), Some(template), &catalog, &tmp.path, now);
+    assert!(compiled.mission_md.contains("Auto-detect the current branch"));
+    assert!(!compiled.mission_md.contains("**PR Reference:**"));
+    assert!(!compiled.mission_md.contains("**Branch:**"));
+    assert!(compiled.one_liner.contains("Auto-detect the active branch, diff, and PR from this workspace."));
+    assert!(compiled.mcp_prompt.contains("Auto-detect the active branch, diff, and PR from this workspace."));
+}
+
+#[test]
+fn mission_display_label_fallback_order() {
+    let data = seed_initial_data();
+    let mut m = Mission {
+        title: "Custom Title".to_string(),
+        extra_checks: vec!["Check rate limiter".to_string()],
+        template_id: Some(TPL_DEEP_PR_REVIEW),
+        pr_ref: "#418".to_string(),
+        branch: "feat/rate-limit".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Custom Title");
+
+    m.title.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Check rate limiter");
+
+    m.extra_checks.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Deep PR Review Squad");
+
+    m.template_id = None;
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "PR #418");
+
+    m.pr_ref.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "feat/rate-limit");
+
+    m.branch.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Fallback");
+}
+
 

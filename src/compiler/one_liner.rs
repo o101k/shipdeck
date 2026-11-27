@@ -24,19 +24,22 @@ pub fn render_one_liner(
         })
         .unwrap_or("target repo");
 
-    let target_desc = if !mission.pr_ref.is_empty() && !mission.branch.is_empty() {
-        format!("{} ({})", mission.pr_ref, mission.branch)
-    } else if !mission.pr_ref.is_empty() {
-        mission.pr_ref.clone()
-    } else if !mission.branch.is_empty() {
-        format!("branch {}", mission.branch)
-    } else if !mission.title.is_empty() {
-        mission.title.clone()
+    let pr_ref = mission.pr_ref.trim();
+    let branch = mission.branch.trim();
+    let title = mission.title.trim();
+    let target_desc = if !pr_ref.is_empty() && !branch.is_empty() {
+        format!("{pr_ref} ({branch})")
+    } else if !pr_ref.is_empty() {
+        pr_ref.to_string()
+    } else if !branch.is_empty() {
+        format!("branch {branch}")
+    } else if !title.is_empty() {
+        title.to_string()
     } else {
         "the current branch/PR changes".to_string()
     };
 
-    let auto_detect_hint = if mission.pr_ref.is_empty() && mission.branch.is_empty() {
+    let auto_detect_hint = if pr_ref.is_empty() && branch.is_empty() {
         " Auto-detect the active branch, diff, and PR from this workspace."
     } else {
         ""
@@ -141,16 +144,19 @@ pub fn render_mcp_prompt(
     let repo_label = repo
         .map(|r| if !r.name.is_empty() { r.name.as_str() } else { r.slug.as_str() })
         .unwrap_or("target repo");
-    let target_desc = if !mission.pr_ref.is_empty() {
-        mission.pr_ref.clone()
-    } else if !mission.branch.is_empty() {
-        format!("branch {}", mission.branch)
-    } else if !mission.title.is_empty() {
-        mission.title.clone()
+    let pr_ref = mission.pr_ref.trim();
+    let branch = mission.branch.trim();
+    let title = mission.title.trim();
+    let target_desc = if !pr_ref.is_empty() {
+        pr_ref.to_string()
+    } else if !branch.is_empty() {
+        format!("branch {branch}")
+    } else if !title.is_empty() {
+        title.to_string()
     } else {
         "the current branch/PR changes".to_string()
     };
-    let auto_detect_hint = if mission.pr_ref.is_empty() && mission.branch.is_empty() {
+    let auto_detect_hint = if pr_ref.is_empty() && branch.is_empty() {
         " Auto-detect the active branch, diff, and PR from this workspace."
     } else {
         ""

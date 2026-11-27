@@ -159,23 +159,7 @@ fn bool_arg(args: &Value, key: &str, default: bool) -> bool {
 }
 
 fn mission_label(data: &AppData, m: &Mission) -> String {
-    if !m.title.trim().is_empty() {
-        m.title.trim().to_string()
-    } else if let Some(first_check) = m.extra_checks.iter().find(|c| !c.trim().is_empty()) {
-        first_check.trim().to_string()
-    } else if let Some(tpl) = m
-        .template_id
-        .and_then(|tid| data.templates.iter().find(|t| t.id == tid))
-        && !tpl.name.trim().is_empty()
-    {
-        tpl.name.trim().to_string()
-    } else if !m.pr_ref.trim().is_empty() {
-        format!("PR {}", m.pr_ref.trim())
-    } else if !m.branch.trim().is_empty() {
-        m.branch.trim().to_string()
-    } else {
-        "PR review".to_string()
-    }
+    m.display_label(&data.templates, "PR review")
 }
 
 fn repo_name(data: &AppData, m: &Mission) -> String {

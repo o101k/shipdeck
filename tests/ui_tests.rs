@@ -384,3 +384,51 @@ fn step1_quick_add_repo_requires_only_name_and_jumps_to_checks() {
     );
 }
 
+#[test]
+fn step1_selecting_repo_applies_default_template_and_advanced_repos_keeps_slug_and_remote() {
+    let tmp = TempDir::new("repo_default_tpl_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // pulse-web-app has a non-first default_template_id (Feature Verification Loop)
+    let pulse_repo = harness
+        .state()
+        .data
+        .repos
+        .iter()
+        .find(|r| r.name == "pulse-web-app")
+        .cloned()
+        .expect("pulse-web-app sample repo");
+    assert!(pulse_repo.default_template_id.is_some());
+    assert_ne!(
+        pulse_repo.default_template_id,
+        harness.state().data.templates.first().map(|t| t.id)
+    );
+
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    let new_mission_id = harness.state().selected_mission_id.expect("new mission");
+
+    harness.get_by_label("Select Repo: pulse-web-app").click();
+    harness.run();
+
+    let mission = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == new_mission_id)
+        .unwrap();
+    assert_eq!(mission.repo_id, Some(pulse_repo.id));
+    assert_eq!(mission.template_id, pulse_repo.default_template_id);
+
+    // My Repos -> Advanced Options still exposes Remote URL & Slug alongside Local Folder
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Remote URL").is_some());
+    assert!(harness.query_by_label("Slug").is_some());
+}
+

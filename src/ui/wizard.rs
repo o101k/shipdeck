@@ -412,11 +412,15 @@ fn render_step1_repo(
                     }
                     if card_resp.clicked() {
                         let mission = &mut data.missions[m_idx];
+                        let repo_changed = mission.repo_id != Some(repo.id);
                         mission.repo_id = Some(repo.id);
-                        if mission.template_id.is_none() {
+                        if mission.template_id.is_none()
+                            || (repo_changed && repo.default_template_id.is_some())
+                        {
                             mission.template_id = repo
                                 .default_template_id
                                 .or_else(|| data.templates.first().map(|t| t.id));
+                            mission.disabled_step_ids.clear();
                         }
                         actions.dirty = true;
                         actions.next_step = Some(WizardStep::Step2Checks);
@@ -595,6 +599,11 @@ fn render_step1_repo(
                     )
                     .clicked()
                 {
+                    let mission = &mut data.missions[m_idx];
+                    if mission.template_id.is_none() {
+                        mission.template_id = data.templates.first().map(|t| t.id);
+                        actions.dirty = true;
+                    }
                     actions.next_step = Some(WizardStep::Step2Checks);
                 }
             });

@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{AutonomyLevel, DispatchStyle, MissionStatus, ThemeMode};
+use super::{AutonomyLevel, DispatchStyle, MissionStatus, OrchestrationTemplate, ThemeMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -68,6 +68,32 @@ impl Default for Mission {
             completed_at: None,
             reports: Vec::new(),
         }
+    }
+}
+
+impl Mission {
+    /// Human-readable label for sidebars, command palette, toasts, and MCP responses.
+    pub fn display_label(&self, templates: &[OrchestrationTemplate], fallback: &str) -> String {
+        if !self.title.trim().is_empty() {
+            return self.title.trim().to_string();
+        }
+        if let Some(first_check) = self.extra_checks.iter().find(|c| !c.trim().is_empty()) {
+            return first_check.trim().to_string();
+        }
+        if let Some(tpl) = self
+            .template_id
+            .and_then(|tid| templates.iter().find(|t| t.id == tid))
+            && !tpl.name.trim().is_empty()
+        {
+            return tpl.name.trim().to_string();
+        }
+        if !self.pr_ref.trim().is_empty() {
+            return format!("PR {}", self.pr_ref.trim());
+        }
+        if !self.branch.trim().is_empty() {
+            return self.branch.trim().to_string();
+        }
+        fallback.to_string()
     }
 }
 

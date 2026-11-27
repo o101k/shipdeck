@@ -63,13 +63,15 @@ pub fn render_mission_markdown(
 
     // PR / Workspace Mission Brief
     out.push_str("## PR Mission Brief\n\n");
-    if mission.pr_ref.trim().is_empty() && mission.branch.trim().is_empty() {
+    let pr_ref = mission.pr_ref.trim();
+    let branch = mission.branch.trim();
+    if pr_ref.is_empty() && branch.is_empty() {
         out.push_str("- **Target:** Auto-detect the current branch, base branch, git diff, and any linked PR directly from the active workspace.\n");
     }
-    if !mission.pr_ref.is_empty() {
-        out.push_str(&format!("- **PR Reference:** `{}`\n", mission.pr_ref));
+    if !pr_ref.is_empty() {
+        out.push_str(&format!("- **PR Reference:** `{pr_ref}`\n"));
     }
-    if !mission.branch.is_empty() {
+    if !branch.is_empty() {
         let base = if !mission.base_branch.trim().is_empty() {
             Some(mission.base_branch.trim())
         } else {
@@ -77,9 +79,9 @@ pub fn render_mission_markdown(
                 .filter(|s| !s.is_empty())
         };
         if let Some(base) = base {
-            out.push_str(&format!("- **Branch:** `{}` -> `{}`\n", mission.branch, base));
+            out.push_str(&format!("- **Branch:** `{branch}` -> `{base}`\n"));
         } else {
-            out.push_str(&format!("- **Branch:** `{}`\n", mission.branch));
+            out.push_str(&format!("- **Branch:** `{branch}`\n"));
         }
     }
     if let Some(wt) = &mission.worktree_path {

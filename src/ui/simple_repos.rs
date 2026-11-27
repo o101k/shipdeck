@@ -254,7 +254,7 @@ pub fn render_simple_repos(
 
                 ui.add_space(14.0);
 
-                // Row 4: Verification Guidance (Optional · Plain English) + 1-click chips
+                // Row 2: Verification Guidance (Optional · Plain English) + 1-click chips
                 ui.label(
                     RichText::new("Verification Guidance (Optional · Plain English)")
                         .size(12.0)
@@ -318,7 +318,7 @@ pub fn render_simple_repos(
 
                 ui.add_space(14.0);
 
-                // Row 5: Project Guidelines (Optional · Plain English)
+                // Row 3: Project Guidelines (Optional · Plain English)
                 ui.label(
                     RichText::new("Project Guidelines (Optional · Plain English)")
                         .size(12.0)
@@ -404,6 +404,41 @@ pub fn render_simple_repos(
                             && let Some(picked) = rfd::FileDialog::new().pick_folder()
                         {
                             repo.local_path = Some(picked);
+                            actions.dirty = true;
+                        }
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Remote URL & Slug
+                    ui.columns(2, |cols| {
+                        cols[0].label(
+                            RichText::new("Remote URL")
+                                .size(11.5)
+                                .color(tokens.text_secondary),
+                        );
+                        if cols[0]
+                            .add(
+                                egui::TextEdit::singleline(&mut repo.remote_url)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            actions.dirty = true;
+                        }
+
+                        cols[1].label(
+                            RichText::new("Slug")
+                                .size(11.5)
+                                .color(tokens.text_secondary),
+                        );
+                        if cols[1]
+                            .add(
+                                egui::TextEdit::singleline(&mut repo.slug)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
                             actions.dirty = true;
                         }
                     });

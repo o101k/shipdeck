@@ -242,8 +242,9 @@ pub fn render_left_rail(
                                                             ),
                                                             |ui| {
                                                                 let title_text =
-                                                                    display_mission_title(
-                                                                        mission, templates,
+                                                                    mission.display_label(
+                                                                        templates,
+                                                                        "New PR Review",
                                                                     );
                                                                 ui.add(
                                                                     egui::Label::new(
@@ -262,8 +263,8 @@ pub fn render_left_rail(
                                                     },
                                                 );
                                             } else {
-                                                let title_text =
-                                                    display_mission_title(mission, templates);
+                                                let title_text = mission
+                                                    .display_label(templates, "New PR Review");
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(title_text)
@@ -372,30 +373,6 @@ pub fn render_left_rail(
         });
 
     actions
-}
-
-fn display_mission_title(mission: &Mission, templates: &[OrchestrationTemplate]) -> String {
-    let trimmed = mission.title.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_string();
-    }
-    if let Some(first_check) = mission.extra_checks.iter().find(|c| !c.trim().is_empty()) {
-        return first_check.trim().to_string();
-    }
-    if let Some(tpl) = mission
-        .template_id
-        .and_then(|tid| templates.iter().find(|t| t.id == tid))
-        && !tpl.name.trim().is_empty()
-    {
-        return tpl.name.trim().to_string();
-    }
-    if !mission.pr_ref.trim().is_empty() {
-        return format!("PR {}", mission.pr_ref.trim());
-    }
-    if !mission.branch.trim().is_empty() {
-        return mission.branch.trim().to_string();
-    }
-    "New PR Review".to_string()
 }
 
 fn calm_status_label(status: MissionStatus) -> &'static str {

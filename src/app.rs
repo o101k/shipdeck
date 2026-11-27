@@ -540,11 +540,10 @@ impl SquadDeckApp {
     }
 
     pub fn create_new_pr_review(&mut self, tokens: &ThemeTokens) {
-        let default_template_id = self.data.templates.first().map(|t| t.id);
         let mission = Mission {
             id: Uuid::new_v4(),
             repo_id: None,
-            template_id: default_template_id,
+            template_id: None,
             status: MissionStatus::Queued,
             dispatch_style: self.data.settings.default_dispatch_style,
             autonomy: self.data.settings.default_autonomy,
@@ -935,24 +934,7 @@ impl SquadDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || {
-                    if !nm.title.trim().is_empty() {
-                        nm.title.clone()
-                    } else if let Some(check) =
-                        nm.extra_checks.iter().find(|c| !c.trim().is_empty())
-                    {
-                        check.trim().to_string()
-                    } else if let Some(repo) = nm
-                        .repo_id
-                        .and_then(|rid| self.data.repos.iter().find(|r| r.id == rid))
-                    {
-                        repo.name.clone()
-                    } else if !nm.pr_ref.trim().is_empty() {
-                        nm.pr_ref.clone()
-                    } else {
-                        "PR review".to_string()
-                    }
-                };
+                let label = || nm.display_label(&self.data.templates, "PR review");
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }
