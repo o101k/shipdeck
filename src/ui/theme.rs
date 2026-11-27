@@ -61,12 +61,12 @@ pub fn build_font_definitions() -> FontDefinitions {
 
 pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(build_font_definitions());
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("squaddeck_fonts_installed"), true));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("squaddeck_fonts_installed"), true));
 }
 
 fn ensure_fonts_installed(ctx: &egui::Context) {
     let installed = ctx.data(|d| {
-        d.get_temp::<bool>(egui::Id::new("squaddeck_fonts_installed"))
+        d.get_temp::<bool>(egui::Id::unique("squaddeck_fonts_installed"))
             .unwrap_or(false)
     });
     if !installed {
