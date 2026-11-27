@@ -8,6 +8,9 @@ use crate::model::{
 };
 use crate::storage::AppData;
 
+use super::rich_editor::{
+    RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
+};
 use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
 use super::widgets::{badge_pill, pill_chip, section_card, shortcut_label, stage_color};
 
@@ -493,11 +496,17 @@ fn render_step1_repo(
                         .strong()
                         .color(tokens.text_secondary),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.new_repo_guidance)
-                            .hint_text("e.g. Run tests, check types, watch auth/...")
-                            .desired_width(f32::INFINITY)
-                            .margin(Margin::symmetric(10, 7)),
+                    ui.add_space(4.0);
+                    rich_text_editor(
+                        ui,
+                        tokens,
+                        "wizard_new_repo_guidance",
+                        &mut state.new_repo_guidance,
+                        RichEditorConfig::new(
+                            "e.g. Run tests, check types, watch auth/ migrations...",
+                            4,
+                        )
+                        .with_accessible_label("New Repo Verification Guidance"),
                     );
 
                     ui.add_space(6.0);
@@ -524,6 +533,8 @@ fn render_step1_repo(
                                     .trim_end();
                                 if trimmed.is_empty() {
                                     state.new_repo_guidance = phrase.to_string();
+                                } else if is_multiline_or_block_markdown(trimmed) {
+                                    state.new_repo_guidance = format!("{trimmed}\n- {phrase}");
                                 } else {
                                     state.new_repo_guidance = format!("{trimmed}; {phrase}");
                                 }
@@ -898,22 +909,25 @@ fn render_step2_checks(
                 .fill(tokens.bg_surface_elevated)
                 .stroke(Stroke::new(1.0, tokens.border_subtle))
                 .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(10, 5))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.label(
                             RichText::new("•")
                                 .size(13.0)
                                 .strong()
                                 .color(tokens.accent_amber),
                         );
-                        ui.label(
-                            RichText::new(check)
-                                .size(12.5)
-                                .color(tokens.text_primary),
+                        let content_w = (ui.available_width() - 34.0).max(160.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(content_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                render_rich_markdown(ui, tokens, check);
+                            },
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
@@ -937,42 +951,48 @@ fn render_step2_checks(
             actions.dirty = true;
         }
 
+        let extra_resp = rich_text_editor(
+            ui,
+            tokens,
+            ("wizard_extra_check", mission.id),
+            &mut state.new_extra_check,
+            RichEditorConfig::new(
+                "+ Type a specific check or rich notes for this PR (Enter to add, Shift+Enter for new line)...",
+                3,
+            )
+            .with_accessible_label("Add Extra Check")
+            .with_submit_on_singleline_enter(true),
+        );
+
+        ui.add_space(5.0);
+        let mut clicked_add = false;
         ui.horizontal(|ui| {
-            let input_resp = ui.add(
-                egui::TextEdit::singleline(&mut state.new_extra_check)
-                    .hint_text("+ Type a specific check for this PR and press Enter...")
-                    .desired_width((ui.available_width() - 80.0).max(200.0))
-                    .margin(Margin::symmetric(10, 7)),
-            );
-            input_resp.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::TextInput,
-                    ui.is_enabled(),
-                    "Add Extra Check",
-                )
+            let hint_msg = if is_multiline_or_block_markdown(&state.new_extra_check) {
+                "Multi-line rich note · Click Add when ready"
+            } else {
+                "Enter to add · Shift+Enter for new line"
+            };
+            ui.label(RichText::new(hint_msg).size(11.0).color(tokens.text_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_add = !state.new_extra_check.trim().is_empty();
+                clicked_add = ui
+                    .add_enabled(
+                        can_add,
+                        egui::Button::new(RichText::new("Add").size(12.0).strong())
+                            .min_size(egui::vec2(72.0, 28.0)),
+                    )
+                    .clicked();
             });
-
-            let submitted_enter =
-                input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let clicked_add = ui
-                .add(
-                    egui::Button::new(RichText::new("Add").size(12.0).strong())
-                        .min_size(egui::vec2(68.0, 30.0)),
-                )
-                .clicked();
-
-            if submitted_enter || clicked_add {
-                let text = state.new_extra_check.trim().to_string();
-                if !text.is_empty() {
-                    mission.extra_checks.push(text);
-                    state.new_extra_check.clear();
-                    actions.dirty = true;
-                    if submitted_enter {
-                        input_resp.request_focus();
-                    }
-                }
-            }
         });
+
+        if extra_resp.submitted || clicked_add {
+            let text = state.new_extra_check.trim().to_string();
+            if !text.is_empty() {
+                mission.extra_checks.push(text);
+                state.new_extra_check.clear();
+                actions.dirty = true;
+            }
+        }
 
         ui.add_space(12.0);
 

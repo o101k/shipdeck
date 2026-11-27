@@ -68,6 +68,29 @@ fn render_all_views_screenshots() {
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "01_step1_pick_repo.png");
 
+    // 1b. Step 1: + Add a New Repo expanded showing live WYSIWYG formatting (zero raw Markdown!)
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+    harness.state_mut().wizard_state.new_repo_name = "payments-api".to_string();
+    harness.state_mut().wizard_state.new_repo_guidance =
+        "## Before Merging\n- Run `cargo test` and verify **idempotency** keys\n- [ ] Check *auth/middleware.rs* for token expiry\n- [x] Confirm SQLx migrations are reversible\n> Never leave `.unwrap()` in request handlers"
+            .to_string();
+    harness.run();
+    harness.get_by_label("New Repo Verification Guidance").scroll_to_me();
+    harness.run();
+    harness.get_by_label("New Repo Verification Guidance").click();
+    harness.run();
+    harness.remove_cursor();
+    save_shot(&mut harness, &out_dir, "01b_step1_add_repo_rich_editor.png");
+
+    // Reset & collapse Add Repo before clicking repo card
+    harness.state_mut().wizard_state.new_repo_name.clear();
+    harness.state_mut().wizard_state.new_repo_guidance.clear();
+    harness.get_by_label("- Hide Add Repo Form").click();
+    harness.run();
+    harness.get_by_label("Select Repo: acme-api-rust").scroll_to_me();
+    harness.run();
+
     // 2. Clicking a repo card jumps straight to Step 2: What to Check
     harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run_steps(2);
@@ -89,9 +112,9 @@ fn render_all_views_screenshots() {
 
     // 3. Step 3: Copy & Send (after clicking Copy Prompt so toast + confetti show!)
     harness.get_by_label("Next: Generate Prompt ->").scroll_to_me();
-    harness.run_steps(2);
+    harness.run();
     harness.get_by_label("Next: Generate Prompt ->").click();
-    harness.run_steps(2);
+    harness.run();
     let copy_label = format!(
         "Copy Prompt for My Agent  ({})",
         squaddeck::ui::widgets::shortcut_label("Enter")

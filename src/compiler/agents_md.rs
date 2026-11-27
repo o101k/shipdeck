@@ -51,10 +51,27 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
 
     out.push_str("\n## Verification Guidance\n\n");
     if !repo.verification_notes.trim().is_empty() {
-        out.push_str(&format!(
-            "- {}\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n",
-            repo.verification_notes.trim()
-        ));
+        let notes = repo.verification_notes.trim();
+        let digits = notes.bytes().take_while(u8::is_ascii_digit).count();
+        let is_numbered = digits > 0
+            && notes.as_bytes().get(digits) == Some(&b'.')
+            && notes.as_bytes().get(digits + 1) == Some(&b' ');
+        let is_block = notes.contains('\n')
+            || notes.starts_with("- ")
+            || notes.starts_with("* ")
+            || notes.starts_with('#')
+            || notes.starts_with("> ")
+            || notes.starts_with("```")
+            || is_numbered;
+        if is_block {
+            out.push_str(&format!(
+                "{notes}\n\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "- {notes}\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n"
+            ));
+        }
     } else if !repo.commands.test.trim().is_empty()
         || !repo.commands.lint.trim().is_empty()
         || !repo.commands.typecheck.trim().is_empty()

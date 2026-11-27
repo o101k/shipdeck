@@ -3,6 +3,7 @@ pub mod icon;
 pub mod left_rail;
 pub mod mcp_server;
 pub mod particles;
+pub mod rich_editor;
 pub mod simple_repos;
 pub mod simple_templates;
 pub mod theme;

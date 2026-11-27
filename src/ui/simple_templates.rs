@@ -4,6 +4,7 @@ use uuid::Uuid;
 use crate::model::{ModelHint, OrchestrationTemplate, StageKind, SubagentBlueprint, SubagentStep};
 use crate::storage::AppData;
 
+use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
 use super::widgets::{badge_pill, section_card, stage_color};
 
@@ -469,13 +470,19 @@ pub fn render_simple_templates(
                                         .strong()
                                         .color(tokens.text_secondary),
                                 );
-                                if ui
-                                    .add(
-                                        egui::TextEdit::multiline(&mut step.objective)
-                                            .desired_rows(3)
-                                            .desired_width(f32::INFINITY),
+                                ui.add_space(4.0);
+                                if rich_text_editor(
+                                    ui,
+                                    tokens,
+                                    ("tpl_step_objective", step.id),
+                                    &mut step.objective,
+                                    RichEditorConfig::new(
+                                        "Describe what this agent should inspect, verify, or report...",
+                                        4,
                                     )
-                                    .changed()
+                                    .with_accessible_label("Agent Objective"),
+                                )
+                                .changed
                                 {
                                     actions.dirty = true;
                                 }
@@ -614,29 +621,42 @@ pub fn render_simple_templates(
                                             .size(11.5)
                                             .color(tokens.text_secondary),
                                     );
-                                    if ui
-                                        .add(
-                                            egui::TextEdit::multiline(&mut step.output_contract)
-                                                .desired_rows(2)
-                                                .desired_width(f32::INFINITY),
+                                    ui.add_space(3.0);
+                                    if rich_text_editor(
+                                        ui,
+                                        tokens,
+                                        ("tpl_step_output_contract", step.id),
+                                        &mut step.output_contract,
+                                        RichEditorConfig::new(
+                                            "Expected report sections, table columns, or proof format...",
+                                            3,
                                         )
-                                        .changed()
+                                        .with_accessible_label("Output Contract"),
+                                    )
+                                    .changed
                                     {
                                         actions.dirty = true;
                                     }
 
-                                    ui.add_space(4.0);
+                                    ui.add_space(6.0);
                                     ui.label(
                                         RichText::new("Guardrails")
                                             .size(11.5)
                                             .color(tokens.text_secondary),
                                     );
-                                    if ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut step.guardrails)
-                                                .desired_width(f32::INFINITY),
+                                    ui.add_space(3.0);
+                                    if rich_text_editor(
+                                        ui,
+                                        tokens,
+                                        ("tpl_step_guardrails", step.id),
+                                        &mut step.guardrails,
+                                        RichEditorConfig::new(
+                                            "Constraints, boundaries, or things this agent must avoid...",
+                                            2,
                                         )
-                                        .changed()
+                                        .with_accessible_label("Guardrails"),
+                                    )
+                                    .changed
                                     {
                                         actions.dirty = true;
                                     }
