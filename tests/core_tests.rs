@@ -938,4 +938,143 @@ fn mission_display_label_fallback_order() {
     assert_eq!(m.display_label(&data.templates, "Fallback"), "Fallback");
 }
 
+#[test]
+fn rich_doc_wysiwyg_parsing_editing_and_layout_preserve_clean_text() {
+    use squaddeck::ui::rich_editor::{
+        BlockKind, InlineStyle, InlineToggle, RichDoc, build_block_layout_job,
+    };
+    use squaddeck::ui::theme::ThemeTokens;
+
+    // 1. Parse Markdown into clean visible WYSIWYG blocks (zero raw **, *, `, ###, - markers)
+    let md = "## Verification\n- Run `cargo test` in **workspace**\n- [ ] Check *auth* migrations\n- [x] Confirm **café** encoding\n1. Inspect diff\n2. Check rollback\n> Keep changes minimal\n```bash\ncargo clippy\n```";
+    let doc = RichDoc::from_markdown(md);
+    assert_eq!(doc.blocks.len(), 8);
+
+    assert_eq!(doc.blocks[0].kind, BlockKind::Heading(2));
+    assert_eq!(doc.blocks[0].text, "Verification");
+
+    assert_eq!(doc.blocks[1].kind, BlockKind::BulletItem);
+    assert_eq!(doc.blocks[1].text, "Run cargo test in workspace");
+    assert!(!doc.blocks[1].text.contains('`'));
+    assert!(!doc.blocks[1].text.contains("**"));
+    assert!(doc.blocks[1].styles[4].code); // 'c' in cargo test
+    assert!(doc.blocks[1].styles[18].bold); // 'w' in workspace
+
+    assert_eq!(doc.blocks[2].kind, BlockKind::CheckItem { checked: false });
+    assert_eq!(doc.blocks[2].text, "Check auth migrations");
+    assert!(doc.blocks[2].styles[6].italic);
+
+    assert_eq!(doc.blocks[3].kind, BlockKind::CheckItem { checked: true });
+    assert_eq!(doc.blocks[3].text, "Confirm café encoding");
+    assert_eq!(doc.blocks[3].styles.len(), doc.blocks[3].text.chars().count());
+
+    assert_eq!(doc.blocks[4].kind, BlockKind::NumberedItem);
+    assert_eq!(doc.blocks[5].kind, BlockKind::NumberedItem);
+    assert_eq!(doc.blocks[6].kind, BlockKind::Quote);
+    assert_eq!(
+        doc.blocks[7].kind,
+        BlockKind::CodeBlock {
+            lang: "bash".to_string()
+        }
+    );
+    assert_eq!(doc.blocks[7].text, "cargo clippy");
+
+    // Round-trip back to clean Markdown
+    assert_eq!(doc.to_markdown(), md);
+
+    // 2. Typing with active bold style + toggling inline styles + splitting/merging blocks
+    let mut live = RichDoc::default();
+    let bold_style = InlineStyle {
+        bold: true,
+        italic: false,
+        code: false,
+    };
+    let before = live.blocks[0].text.clone();
+    live.blocks[0].text.push_str("Check auth");
+    live.blocks[0].sync_styles_after_edit(&before, bold_style);
+    assert_eq!(live.to_markdown(), "**Check auth**");
+
+    // Unbold "auth" selection
+    live.blocks[0].toggle_inline_style(6, 10, InlineToggle::Bold);
+    assert_eq!(live.to_markdown(), "**Check** auth");
+
+    // Markdown auto-shortcut: typing "- " turns paragraph into a real BulletItem
+    let mut shortcut_doc = RichDoc::default();
+    let b0 = shortcut_doc.blocks[0].text.clone();
+    shortcut_doc.blocks[0].text.push_str("- Run tests");
+    shortcut_doc.blocks[0].sync_styles_after_edit(&b0, InlineStyle::default());
+    assert_eq!(shortcut_doc.blocks[0].try_apply_markdown_shortcut(), Some(2));
+    assert_eq!(shortcut_doc.blocks[0].kind, BlockKind::BulletItem);
+    assert_eq!(shortcut_doc.blocks[0].text, "Run tests");
+
+    // Enter continues bullet list; Enter on empty bullet exits list
+    let (idx2, pos2) = shortcut_doc.split_block_on_enter(0, 9);
+    assert_eq!((idx2, pos2), (1, 0));
+    assert_eq!(shortcut_doc.blocks[1].kind, BlockKind::BulletItem);
+    let (idx_exit, _) = shortcut_doc.split_block_on_enter(1, 0);
+    assert_eq!(idx_exit, 1);
+    assert_eq!(shortcut_doc.blocks[1].kind, BlockKind::Paragraph);
+
+    // Backspace at start merges paragraph back into previous block
+    shortcut_doc.blocks[1].text = " now".to_string();
+    shortcut_doc.blocks[1].styles = vec![InlineStyle::default(); 4];
+    let merged = shortcut_doc.handle_backspace_at_start(1);
+    assert_eq!(merged, Some((0, 9)));
+    assert_eq!(shortcut_doc.blocks.len(), 1);
+    assert_eq!(shortcut_doc.blocks[0].text, "Run tests now");
+
+    // 3. LayoutJob invariant: job.text matches visible block.text byte-for-byte
+    for tokens in [ThemeTokens::dark(), ThemeTokens::light()] {
+        for block in &doc.blocks {
+            let job = build_block_layout_job(&block.text, &block.kind, &block.styles, &tokens, 600.0);
+            assert_eq!(job.text, block.text);
+        }
+    }
+}
+
+#[test]
+fn rich_markdown_in_verification_and_checks_compiles_cleanly() {
+    let tmp = TempDir::new("rich_compile");
+    let data = seed_initial_data();
+    let mut repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap()
+        .clone();
+    repo.verification_notes = "- Run `cargo test`\n- Check **auth/** migrations".to_string();
+    repo.conventions = "### Rules\n- No `.unwrap()` in handlers".to_string();
+
+    let template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 27, 18, 30, 0).unwrap();
+
+    let mission = Mission {
+        id: Uuid::new_v4(),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        extra_checks: vec!["Check **rate limiter**:\n- Verify Redis fallback".to_string()],
+        ..Default::default()
+    };
+
+    let compiled = compile_mission(&mission, Some(&repo), Some(template), &catalog, &tmp.path, now);
+    // Must not double-prefix bulleted verification notes with "- - "
+    assert!(!compiled.mission_md.contains("- - Run `cargo test`"));
+    assert!(compiled.mission_md.contains("- Run `cargo test`\n- Check **auth/** migrations"));
+    // Multi-line extra check indents continuation cleanly
+    assert!(
+        compiled
+            .mission_md
+            .contains("1. [ ] Check **rate limiter**:\n   - Verify Redis fallback")
+    );
+
+    let agents = render_agents_md(&repo, Some(template));
+    assert!(!agents.contains("- - Run `cargo test`"));
+    assert!(agents.contains("- Run `cargo test`\n- Check **auth/** migrations"));
+}
+
 

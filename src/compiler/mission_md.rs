@@ -109,7 +109,11 @@ pub fn render_mission_markdown(
         out.push_str("\n\n");
         for (idx, check) in mission.extra_checks.iter().enumerate() {
             let resolved = substitute_vars(check.trim(), mission, repo);
-            out.push_str(&format!("{}. [ ] {resolved}\n", idx + 1));
+            out.push_str(&format!(
+                "{}. [ ] {}\n",
+                idx + 1,
+                format_checklist_item_body(&resolved, "   ")
+            ));
         }
         out.push('\n');
     }
@@ -161,12 +165,15 @@ pub fn render_mission_markdown(
             out.push_str(&format!("- **Tech Stack:** {}\n", r.tech_stack.join(", ")));
         }
         if !r.conventions.trim().is_empty() {
-            out.push_str(&format!("- **Conventions:** {}\n", r.conventions.trim()));
+            out.push_str(&format!(
+                "- **Conventions:**{}\n",
+                format_labeled_value(r.conventions.trim(), "  ")
+            ));
         }
         if !r.architecture_notes.trim().is_empty() {
             out.push_str(&format!(
-                "- **Architecture:** {}\n",
-                r.architecture_notes.trim()
+                "- **Architecture:**{}\n",
+                format_labeled_value(r.architecture_notes.trim(), "  ")
             ));
         }
         if !r.sensitive_paths.is_empty() {
@@ -181,10 +188,16 @@ pub fn render_mission_markdown(
         }
         out.push_str("\n### Verification Guidance\n\n");
         if !r.verification_notes.trim().is_empty() {
-            out.push_str(&format!(
-                "- {}\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n",
-                r.verification_notes.trim()
-            ));
+            let notes = r.verification_notes.trim();
+            if is_rich_block(notes) {
+                out.push_str(&format!(
+                    "{notes}\n\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "- {notes}\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n"
+                ));
+            }
         } else if !r.commands.test.trim().is_empty()
             || !r.commands.lint.trim().is_empty()
             || !r.commands.typecheck.trim().is_empty()
@@ -286,17 +299,26 @@ pub fn render_mission_markdown(
                         step.model_hint.directive_hint()
                     ));
                     out.push_str(&format!(
-                        "- **Objective:** {}\n",
-                        substitute_vars(&step.objective, mission, repo)
+                        "- **Objective:**{}\n",
+                        format_labeled_value(
+                            substitute_vars(&step.objective, mission, repo).trim(),
+                            "  "
+                        )
                     ));
                     out.push_str(&format!(
-                        "- **Output Contract:** {}\n",
-                        substitute_vars(&step.output_contract, mission, repo)
+                        "- **Output Contract:**{}\n",
+                        format_labeled_value(
+                            substitute_vars(&step.output_contract, mission, repo).trim(),
+                            "  "
+                        )
                     ));
                     if !step.guardrails.trim().is_empty() {
                         out.push_str(&format!(
-                            "- **Guardrails:** {}\n",
-                            substitute_vars(&step.guardrails, mission, repo)
+                            "- **Guardrails:**{}\n",
+                            format_labeled_value(
+                                substitute_vars(&step.guardrails, mission, repo).trim(),
+                                "  "
+                            )
                         ));
                     }
 
@@ -311,9 +333,10 @@ pub fn render_mission_markdown(
                         };
                         out.push_str(&format!("- **{verifier_checks_label}:**\n"));
                         for check in &mission.extra_checks {
+                            let resolved = substitute_vars(check.trim(), mission, repo);
                             out.push_str(&format!(
                                 "  - [ ] {}\n",
-                                substitute_vars(check.trim(), mission, repo)
+                                format_checklist_item_body(&resolved, "    ")
                             ));
                         }
                     }
@@ -333,5 +356,57 @@ pub fn render_mission_markdown(
         }
     }
 
+    out
+}
+
+fn is_rich_block(trimmed: &str) -> bool {
+    if trimmed.contains('\n') {
+        return true;
+    }
+    trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("> ")
+        || trimmed.starts_with("```")
+        || starts_with_numbered_item(trimmed)
+}
+
+fn starts_with_numbered_item(s: &str) -> bool {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && s.as_bytes().get(digits) == Some(&b'.') && s.as_bytes().get(digits + 1) == Some(&b' ')
+}
+
+fn format_labeled_value(trimmed: &str, indent: &str) -> String {
+    if is_rich_block(trimmed) {
+        let mut out = String::from("\n");
+        for (idx, line) in trimmed.lines().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            if !line.is_empty() {
+                out.push_str(indent);
+                out.push_str(line);
+            }
+        }
+        out
+    } else {
+        format!(" {trimmed}")
+    }
+}
+
+fn format_checklist_item_body(trimmed: &str, continuation_indent: &str) -> String {
+    if !trimmed.contains('\n') {
+        return trimmed.to_string();
+    }
+    let mut lines = trimmed.lines();
+    let first = lines.next().unwrap_or_default();
+    let mut out = first.to_string();
+    for line in lines {
+        out.push('\n');
+        if !line.is_empty() {
+            out.push_str(continuation_indent);
+            out.push_str(line);
+        }
+    }
     out
 }

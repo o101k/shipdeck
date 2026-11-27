@@ -8,6 +8,7 @@ use crate::model::{RepoProfile, RepoVar};
 use crate::presets;
 use crate::storage::AppData;
 
+use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{badge_pill, pill_chip, section_card};
 
@@ -270,16 +271,18 @@ pub fn render_simple_repos(
                     .color(tokens.text_muted),
                 );
                 ui.add_space(5.0);
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut repo.verification_notes)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(
-                                "e.g. Run unit tests, check lint & types, verify migrations...",
-                            ),
+                if rich_text_editor(
+                    ui,
+                    tokens,
+                    ("repo_verification_notes", repo.id),
+                    &mut repo.verification_notes,
+                    RichEditorConfig::new(
+                        "e.g. Run unit tests, check lint & types, verify migrations...",
+                        4,
                     )
-                    .changed()
+                    .with_accessible_label("Verification Guidance"),
+                )
+                .changed
                 {
                     actions.dirty = true;
                 }
@@ -308,6 +311,8 @@ pub fn render_simple_repos(
                                 .trim_end();
                             if trimmed.is_empty() {
                                 repo.verification_notes = phrase.to_string();
+                            } else if is_multiline_or_block_markdown(trimmed) {
+                                repo.verification_notes = format!("{trimmed}\n- {phrase}");
                             } else {
                                 repo.verification_notes = format!("{trimmed}; {phrase}");
                             }
@@ -325,15 +330,19 @@ pub fn render_simple_repos(
                         .strong()
                         .color(tokens.text_secondary),
                 );
-                ui.add_space(3.0);
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut repo.conventions)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Coding conventions, error-handling rules, things to always double-check..."),
+                ui.add_space(4.0);
+                if rich_text_editor(
+                    ui,
+                    tokens,
+                    ("repo_conventions", repo.id),
+                    &mut repo.conventions,
+                    RichEditorConfig::new(
+                        "Coding conventions, error-handling rules, things to always double-check...",
+                        4,
                     )
-                    .changed()
+                    .with_accessible_label("Project Guidelines"),
+                )
+                .changed
                 {
                     actions.dirty = true;
                 }
@@ -496,13 +505,19 @@ pub fn render_simple_repos(
                             .size(11.5)
                             .color(tokens.text_secondary),
                     );
-                    if ui
-                        .add(
-                            egui::TextEdit::multiline(&mut repo.architecture_notes)
-                                .desired_rows(2)
-                                .desired_width(f32::INFINITY),
+                    ui.add_space(3.0);
+                    if rich_text_editor(
+                        ui,
+                        tokens,
+                        ("repo_architecture_notes", repo.id),
+                        &mut repo.architecture_notes,
+                        RichEditorConfig::new(
+                            "Key modules, service boundaries, invariants, data flow...",
+                            3,
                         )
-                        .changed()
+                        .with_accessible_label("Architecture Notes"),
+                    )
+                    .changed
                     {
                         actions.dirty = true;
                     }

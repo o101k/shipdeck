@@ -432,3 +432,93 @@ fn step1_selecting_repo_applies_default_template_and_advanced_repos_keeps_slug_a
     assert!(harness.query_by_label("Slug").is_some());
 }
 
+#[test]
+fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
+    let tmp = TempDir::new("rich_editor_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // 1. Wizard Step 1 -> + Add a New Repo has always-WYSIWYG rich editor (no Edit/Preview split!)
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+
+    assert!(
+        harness
+            .query_by_label("New Repo Verification Guidance")
+            .is_some()
+    );
+    assert!(
+        harness.query_by_label("Preview").is_none(),
+        "WYSIWYG editor should always render formatted directly with no Edit/Preview split"
+    );
+
+    // Click Bullet + Bold toolbar buttons and type directly into the WYSIWYG editor
+    harness.get_by_label("•").click();
+    harness.run();
+    harness.get_by_label("B").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("ok".to_string()));
+    harness.run();
+
+    // Underlying Markdown is updated cleanly while user never saw raw `**` or `- ` syntax
+    assert_eq!(
+        harness.state().wizard_state.new_repo_guidance,
+        "- **ok**"
+    );
+
+    // Save the repo and verify guidance persists
+    harness.state_mut().wizard_state.new_repo_name = "rich-notes-api".to_string();
+    harness.run();
+    harness.get_by_label("Save Repo & Continue ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Save Repo & Continue ->").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .data
+            .repos
+            .iter()
+            .any(|r| r.name == "rich-notes-api" && r.verification_notes == "- **ok**")
+    );
+
+    // 2. My Repos exposes rich editors for Verification Guidance, Project Guidelines, and Architecture Notes
+    harness.get_by_label("My Repos (4)").click();
+    harness.run();
+    assert!(harness.query_by_label("Verification Guidance").is_some());
+    assert!(harness.query_by_label("Project Guidelines").is_some());
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    assert!(
+        harness.query_all_by_label("Architecture Notes").count() >= 2,
+        "expected both Architecture Notes heading label and rich TextInput"
+    );
+
+    // 3. My Templates exposes rich editors for Agent Objective, Output Contract, and Guardrails
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("Edit button on first agent step")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Agent Objective").is_some());
+    harness.get_by_label("Advanced step settings v").click();
+    harness.run();
+    assert!(
+        harness.query_all_by_label("Output Contract").count() >= 2,
+        "expected both Output Contract label and rich TextInput"
+    );
+    assert!(
+        harness.query_all_by_label("Guardrails").count() >= 2,
+        "expected both Guardrails label and rich TextInput"
+    );
+}
+
