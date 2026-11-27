@@ -885,3 +885,62 @@ prunable gitdir file points to non-existent location
     assert!(!compiled_no_wt.mission_md.contains("Worktree Path:"));
 }
 
+#[test]
+fn font_definitions_and_standalone_apply_theme_register_semibold_and_fallbacks() {
+    use egui::{FontFamily, TextStyle};
+    use squaddeck::model::ThemeMode;
+    use squaddeck::ui::theme::{apply_theme, build_font_definitions, semibold_family};
+
+    let defs = build_font_definitions();
+    assert!(defs.font_data.contains_key("inter_regular"));
+    assert!(defs.font_data.contains_key("inter_semibold"));
+    assert!(defs.font_data.contains_key("jetbrains_mono"));
+
+    let prop = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .expect("Proportional family");
+    assert_eq!(prop.first().map(String::as_str), Some("inter_regular"));
+    assert!(
+        prop.len() > 1,
+        "Proportional family should preserve egui fallback fonts"
+    );
+
+    let mono = defs
+        .families
+        .get(&FontFamily::Monospace)
+        .expect("Monospace family");
+    assert_eq!(mono.first().map(String::as_str), Some("jetbrains_mono"));
+    assert!(
+        mono.len() > 1,
+        "Monospace family should preserve egui fallback fonts"
+    );
+
+    let semi = defs
+        .families
+        .get(&semibold_family())
+        .expect("SemiBold family");
+    assert_eq!(semi.first().map(String::as_str), Some("inter_semibold"));
+    assert!(semi.contains(&"inter_regular".to_string()));
+
+    // Calling apply_theme on a fresh Context without prior install_fonts must auto-install fonts
+    // and never panic when laying out Heading or SemiBold text.
+    let ctx = egui::Context::default();
+    let _tokens = apply_theme(&ctx, ThemeMode::Dark);
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Heading uses SemiBold automatically");
+            ui.label(
+                egui::RichText::new("Explicit SemiBold")
+                    .family(semibold_family())
+                    .size(16.0),
+            );
+            assert_eq!(
+                ui.style().text_styles.get(&TextStyle::Heading),
+                Some(&egui::FontId::new(16.0, semibold_family()))
+            );
+        });
+    });
+}
+
+

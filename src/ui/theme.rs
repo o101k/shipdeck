@@ -61,6 +61,17 @@ pub fn build_font_definitions() -> FontDefinitions {
 
 pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(build_font_definitions());
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("squaddeck_fonts_installed"), true));
+}
+
+fn ensure_fonts_installed(ctx: &egui::Context) {
+    let installed = ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::new("squaddeck_fonts_installed"))
+            .unwrap_or(false)
+    });
+    if !installed {
+        install_fonts(ctx);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +149,7 @@ impl ThemeTokens {
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
+    ensure_fonts_installed(ctx);
     let t = ThemeTokens::for_mode(mode);
     let egui_theme = if t.is_dark { Theme::Dark } else { Theme::Light };
     ctx.set_theme(egui_theme);
