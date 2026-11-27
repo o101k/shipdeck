@@ -57,22 +57,33 @@ pub fn mission_filename(
         }
     };
 
-    let pr_or_title_raw = if !mission.pr_ref.trim().is_empty() && !mission.title.trim().is_empty()
-    {
-        let pr_clean = sanitize_slug_segment(&mission.pr_ref);
-        let title_clean = sanitize_slug_segment(&mission.title);
-        if title_clean.contains(&pr_clean) {
-            mission.title.clone()
+    let (pr_or_title_raw, append_short_id) =
+        if !mission.pr_ref.trim().is_empty() && !mission.title.trim().is_empty() {
+            let pr_clean = sanitize_slug_segment(&mission.pr_ref);
+            let title_clean = sanitize_slug_segment(&mission.title);
+            let raw = if title_clean.contains(&pr_clean) {
+                mission.title.clone()
+            } else {
+                format!("pr-{}-{}", mission.pr_ref, mission.title)
+            };
+            (raw, false)
+        } else if !mission.pr_ref.trim().is_empty() {
+            (format!("pr-{}", mission.pr_ref), false)
+        } else if !mission.title.trim().is_empty() {
+            (mission.title.clone(), false)
+        } else if !mission.branch.trim().is_empty() {
+            (mission.branch.clone(), false)
+        } else if let Some(first_check) = mission
+            .extra_checks
+            .iter()
+            .find(|c| !c.trim().is_empty())
+        {
+            (first_check.clone(), true)
+        } else if !mission.active_chip_ids.is_empty() {
+            (mission.active_chip_ids.join("-"), true)
         } else {
-            format!("pr-{}-{}", mission.pr_ref, mission.title)
-        }
-    } else if !mission.pr_ref.trim().is_empty() {
-        format!("pr-{}", mission.pr_ref)
-    } else if !mission.branch.trim().is_empty() {
-        mission.branch.clone()
-    } else {
-        mission.title.clone()
-    };
+            ("review".to_string(), true)
+        };
 
     let target_part = {
         let s = sanitize_slug_segment(&pr_or_title_raw);
@@ -85,16 +96,36 @@ pub fn mission_filename(
 
     let prefix = format!("{date_part}-{repo_part}-");
     let max_body = MAX_SLUG_LEN.saturating_sub(prefix.len() + 3); // 3 for ".md"
-    let mut bounded_target = target_part;
-    if bounded_target.len() > max_body {
-        bounded_target.truncate(max_body.max(8));
-        while bounded_target.ends_with('-') {
-            bounded_target.pop();
+    let bounded_target = if append_short_id {
+        let short_id = &mission.id.to_string()[..8];
+        let suffix_len = short_id.len() + 1; // "-<8 hex chars>"
+        let max_stem = max_body.saturating_sub(suffix_len).max(8);
+        let mut stem = target_part;
+        if stem.len() > max_stem {
+            stem.truncate(max_stem);
+            while stem.ends_with('-') {
+                stem.pop();
+            }
         }
-    }
-    if bounded_target.is_empty() {
-        bounded_target = "mission".to_string();
-    }
+        if stem.is_empty() {
+            format!("review-{short_id}")
+        } else {
+            format!("{stem}-{short_id}")
+        }
+    } else {
+        let mut stem = target_part;
+        if stem.len() > max_body {
+            stem.truncate(max_body.max(8));
+            while stem.ends_with('-') {
+                stem.pop();
+            }
+        }
+        if stem.is_empty() {
+            "mission".to_string()
+        } else {
+            stem
+        }
+    };
 
     format!("{prefix}{bounded_target}.md")
 }

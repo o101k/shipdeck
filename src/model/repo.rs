@@ -49,7 +49,7 @@ impl Default for RepoProfile {
             slug: String::new(),
             local_path: None,
             remote_url: String::new(),
-            default_base_branch: "main".to_string(),
+            default_base_branch: String::new(),
             tech_stack: Vec::new(),
             conventions: String::new(),
             architecture_notes: String::new(),

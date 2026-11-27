@@ -2,7 +2,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, Panel, RichText, ScrollArea, Se
 use uuid::Uuid;
 
 use crate::mcp::daemon::ServerStatus;
-use crate::model::{Mission, MissionStatus, RepoProfile};
+use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::status_color;
@@ -30,7 +30,7 @@ pub fn render_left_rail(
     tokens: &ThemeTokens,
     missions: &[Mission],
     repos: &[RepoProfile],
-    templates_count: usize,
+    templates: &[OrchestrationTemplate],
     selected_mission_id: Option<Uuid>,
     filter: &mut SidebarFilter,
     in_repos_view: bool,
@@ -242,7 +242,10 @@ pub fn render_left_rail(
                                                             ),
                                                             |ui| {
                                                                 let title_text =
-                                                                    display_mission_title(mission);
+                                                                    mission.display_label(
+                                                                        templates,
+                                                                        "New PR Review",
+                                                                    );
                                                                 ui.add(
                                                                     egui::Label::new(
                                                                         RichText::new(title_text)
@@ -260,7 +263,8 @@ pub fn render_left_rail(
                                                     },
                                                 );
                                             } else {
-                                                let title_text = display_mission_title(mission);
+                                                let title_text = mission
+                                                    .display_label(templates, "New PR Review");
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(title_text)
@@ -345,7 +349,7 @@ pub fn render_left_rail(
                 if nav_button(
                     ui,
                     tokens,
-                    &format!("My Templates ({templates_count})"),
+                    &format!("My Templates ({})", templates.len()),
                     in_templates_view,
                 )
                 .clicked()
@@ -369,20 +373,6 @@ pub fn render_left_rail(
         });
 
     actions
-}
-
-fn display_mission_title(mission: &Mission) -> String {
-    let trimmed = mission.title.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_string();
-    }
-    if !mission.pr_ref.trim().is_empty() {
-        return format!("PR {}", mission.pr_ref.trim());
-    }
-    if !mission.branch.trim().is_empty() {
-        return mission.branch.trim().to_string();
-    }
-    "New PR Review".to_string()
 }
 
 fn calm_status_label(status: MissionStatus) -> &'static str {

@@ -22,7 +22,7 @@ pub fn sample_blueprints() -> Vec<SubagentBlueprint> {
             accent_hex: "#38BDF8".to_string(),
             default_stage_kind: StageKind::Parallel,
             default_model_hint: ModelHint::FastScout,
-            objective: "Map the full diff on {{BRANCH}} vs {{BASE_BRANCH}} in {{REPO_NAME}}: list changed modules, public API deltas, hidden blast-radius callers, and dead/leftover code.".to_string(),
+            objective: "Auto-detect the current branch/diff against its base branch in {{REPO_NAME}}: list changed modules, public API deltas, hidden blast-radius callers, and dead/leftover code.".to_string(),
             output_contract: "Structured file-by-file map with blast-radius tags (LOW/MED/HIGH) and exact file:line anchors.".to_string(),
             guardrails: "Read-only exploration. Cite only symbols and line numbers observed directly in the repository.".to_string(),
             can_edit_files: false,

@@ -1,16 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use chrono::{NaiveDate, TimeZone, Utc};
 use uuid::Uuid;
 
 use squaddeck::compiler::{compile_mission, render_agents_md};
 use squaddeck::fuzzy::fuzzy_match;
-use squaddeck::git_probe::{
-    list_worktrees, parse_head_content, parse_worktree_list_porcelain, probe_repo,
-    read_head_branch,
-};
 use squaddeck::model::{
     AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoCommands, RepoProfile,
     RepoVar,
@@ -20,7 +15,6 @@ use squaddeck::presets::{
     repos::REPO_ACME_API_RUST,
     templates::TPL_DEEP_PR_REVIEW,
 };
-use squaddeck::quick_add::parse_quick_add;
 use squaddeck::storage::mission_writer::{mission_filename, write_mission_file};
 use squaddeck::storage::toml_store::{load_toml_safe, write_toml_atomic};
 use squaddeck::storage::{AppData, StorageManager};
@@ -190,90 +184,84 @@ fn fuzzy_match_ranking_and_indices() {
 }
 
 #[test]
-fn git_probe_standard_detached_and_worktree() {
-    // 1. Standard .git directory with branch ref
-    let std_repo = TempDir::new("git_std");
-    fs::create_dir_all(std_repo.path.join(".git")).unwrap();
-    fs::write(
-        std_repo.path.join(".git/HEAD"),
-        "ref: refs/heads/feat/stripe-webhook\n",
-    )
-    .unwrap();
-    let (branch, detached) = read_head_branch(&std_repo.path).expect("read std head");
-    assert_eq!(branch, "feat/stripe-webhook");
-    assert!(!detached);
-
-    // 2. Detached HEAD commit hash
-    fs::write(
-        std_repo.path.join(".git/HEAD"),
-        "0123456789abcdef0123456789abcdef01234567\n",
-    )
-    .unwrap();
-    let (hash, detached) = read_head_branch(&std_repo.path).expect("read detached head");
-    assert_eq!(hash, "01234567");
-    assert!(detached);
-
-    // 3. Worktree / submodule .git file pointing via relative gitdir
-    let wt_repo = TempDir::new("git_wt");
-    let actual_gitdir = wt_repo.path.join(".actual_worktree_git");
-    fs::create_dir_all(&actual_gitdir).unwrap();
-    fs::write(
-        actual_gitdir.join("HEAD"),
-        "ref: refs/heads/fix/worktree-branch\n",
-    )
-    .unwrap();
-    fs::write(wt_repo.path.join(".git"), "gitdir: .actual_worktree_git\n").unwrap();
-    let (wt_branch, wt_detached) = read_head_branch(&wt_repo.path).expect("read worktree head");
-    assert_eq!(wt_branch, "fix/worktree-branch");
-    assert!(!wt_detached);
-
-    // Direct parser edge check
-    assert_eq!(
-        parse_head_content("ref: refs/heads/main\n").unwrap(),
-        ("main".to_string(), false)
-    );
-
-    // 4. Full probe_repo on a real initialized git repo (if git is installed)
-    if Command::new("git").arg("--version").output().is_ok() {
-        let real_repo = TempDir::new("git_real");
-        let init_ok = Command::new("git")
-            .args(["init", "-b", "main"])
-            .current_dir(&real_repo.path)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if init_ok {
-            fs::write(real_repo.path.join("dirty.txt"), "untracked").unwrap();
-            let status = probe_repo(&real_repo.path);
-            assert_eq!(status.branch.as_deref(), Some("main"));
-            assert!(!status.is_detached);
-            assert_eq!(status.dirty_files, Some(1));
-        }
-    }
-}
-
-#[test]
-fn quick_add_parses_urls_pr_refs_branches_and_plain_text() {
+fn zero_metadata_mission_compiles_with_workspace_auto_detection_and_unique_filenames() {
+    let tmp = TempDir::new("zero_meta");
     let data = seed_initial_data();
+    let repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap();
+    let template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 27, 14, 0, 0).unwrap();
 
-    let url_parsed =
-        parse_quick_add("https://github.com/org/acme-api-rust/pull/418", &data.repos);
-    assert_eq!(url_parsed.pr_ref, "#418");
-    assert_eq!(url_parsed.title, "PR #418");
-    assert_eq!(url_parsed.matched_repo_id, Some(REPO_ACME_API_RUST));
+    // Create two missions with zero manually typed PR number, branch, base branch, or title.
+    let m1 = Mission {
+        id: Uuid::from_u128(0x1111_2222_3333_4444_8555_6666_7777_8888),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        ..Default::default()
+    };
+    let m2 = Mission {
+        id: Uuid::from_u128(0xaaaa_bbbb_cccc_4ddd_8eee_ffff_0000_1111),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        ..Default::default()
+    };
 
-    let pr_parsed = parse_quick_add("#418 Stripe webhook idempotency", &data.repos);
-    assert_eq!(pr_parsed.pr_ref, "#418");
-    assert_eq!(pr_parsed.title, "PR #418: Stripe webhook idempotency");
+    assert!(m1.pr_ref.is_empty());
+    assert!(m1.branch.is_empty());
+    assert!(m1.base_branch.is_empty());
+    assert!(m1.title.is_empty());
 
-    let branch_parsed = parse_quick_add("feat/auth-modal fix focus trap", &data.repos);
-    assert_eq!(branch_parsed.branch, "feat/auth-modal");
-    assert_eq!(branch_parsed.title, "feat/auth-modal fix focus trap");
+    let compiled1 = compile_mission(&m1, Some(repo), Some(template), &catalog, &tmp.path, now);
+    let compiled2 = compile_mission(&m2, Some(repo), Some(template), &catalog, &tmp.path, now);
 
-    let plain_parsed = parse_quick_add("Audit rate limiter burst config", &data.repos);
-    assert_eq!(plain_parsed.title, "Audit rate limiter burst config");
-    assert!(plain_parsed.pr_ref.is_empty());
-    assert!(plain_parsed.branch.is_empty());
+    // Distinct filenames so rapid reviews on the same repo/day don't overwrite each other.
+    assert_ne!(compiled1.mission_file_path, compiled2.mission_file_path);
+
+    // Clean heading derived from template + repo (never "Untitled Mission")
+    assert!(
+        compiled1
+            .mission_md
+            .contains("# SquadDeck Mission: Deep PR Review Squad — acme-api-rust")
+    );
+    // Explicit workspace auto-detection guidance and zero ugly raw placeholders
+    assert!(
+        compiled1
+            .mission_md
+            .contains("Auto-detect the current branch, base branch, git diff, and any linked PR")
+    );
+    assert!(
+        compiled1
+            .one_liner
+            .contains("Auto-detect the active branch, diff, and PR from this workspace.")
+    );
+    assert!(
+        compiled1
+            .mcp_prompt
+            .contains("Auto-detect the active branch, diff, and PR from this workspace.")
+    );
+    assert!(!compiled1.mission_md.contains("<PR>"));
+    assert!(!compiled1.mission_md.contains("<branch>"));
+    assert!(!compiled1.mission_md.contains("<worktree-path>"));
+    assert!(!compiled1.mission_md.contains("{{"));
+
+    // Legacy templates that still reference {{PR_REF}} / {{BRANCH}} / {{BASE_BRANCH}}
+    // substitute natural English rather than ugly angle-bracket placeholders.
+    let mut legacy_tpl = template.clone();
+    legacy_tpl.orchestrator_system_directive =
+        "Review {{PR_REF}} on {{BRANCH}} into {{BASE_BRANCH}} at {{WORKTREE_PATH}}.".to_string();
+    let compiled_legacy =
+        compile_mission(&m1, Some(repo), Some(&legacy_tpl), &catalog, &tmp.path, now);
+    assert!(compiled_legacy.mission_md.contains(
+        "Review the current PR / changes on the current branch into the repo's default base branch at the current working directory."
+    ));
 }
 
 #[test]
@@ -692,109 +680,7 @@ hide_done_in_queue = false
 }
 
 #[test]
-fn worktree_porcelain_parsing_discovery_and_compiler_integration() {
-    // 1. Pure parser covers main, linked worktree, detached, bare, and prunable
-    let porcelain = "\
-worktree /code/my-app
-HEAD 1111111111111111111111111111111111111111
-branch refs/heads/main
-
-worktree /code/my-app-pr-418
-HEAD 2222222222222222222222222222222222222222
-branch refs/heads/feat/stripe-webhook
-
-worktree /code/my-app-detached
-HEAD 3333333333333333333333333333333333333333
-detached
-
-worktree /code/my-app-gone
-HEAD 4444444444444444444444444444444444444444
-branch refs/heads/old-branch
-prunable gitdir file points to non-existent location
-";
-    let parsed = parse_worktree_list_porcelain(porcelain);
-    assert_eq!(parsed.len(), 4);
-    assert!(parsed[0].is_main);
-    assert_eq!(parsed[0].branch.as_deref(), Some("main"));
-    assert!(!parsed[1].is_main);
-    assert_eq!(parsed[1].branch.as_deref(), Some("feat/stripe-webhook"));
-    assert_eq!(parsed[1].folder_name(), "my-app-pr-418");
-    assert!(parsed[2].is_detached);
-    assert_eq!(parsed[2].branch_or_head(), "detached@33333333");
-    assert!(parsed[3].is_prunable);
-
-    // 2. Real git repo + linked worktree discovery (linked worktrees ordered first)
-    if Command::new("git").arg("--version").output().is_ok() {
-        let base_tmp = TempDir::new("git_wt_real");
-        let main_dir = base_tmp.path.join("main-repo");
-        let wt_dir = base_tmp.path.join("wt-feature");
-        fs::create_dir_all(&main_dir).unwrap();
-
-        let init_ok = Command::new("git")
-            .args(["init", "-b", "main"])
-            .current_dir(&main_dir)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        if init_ok {
-            fs::write(main_dir.join("README.md"), "hello\n").unwrap();
-            let _ = Command::new("git")
-                .args(["config", "user.email", "test@example.com"])
-                .current_dir(&main_dir)
-                .output();
-            let _ = Command::new("git")
-                .args(["config", "user.name", "Test User"])
-                .current_dir(&main_dir)
-                .output();
-            let _ = Command::new("git")
-                .args(["add", "."])
-                .current_dir(&main_dir)
-                .output();
-            let commit_ok = Command::new("git")
-                .args(["commit", "-m", "initial"])
-                .current_dir(&main_dir)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-
-            if commit_ok {
-                let wt_ok = Command::new("git")
-                    .args([
-                        "worktree",
-                        "add",
-                        "-b",
-                        "feat/wt-branch",
-                        wt_dir.to_str().unwrap(),
-                    ])
-                    .current_dir(&main_dir)
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-
-                if wt_ok {
-                    let listed = list_worktrees(&main_dir).expect("list worktrees");
-                    assert_eq!(listed.len(), 2);
-                    // Linked worktree comes first, main checkout last
-                    assert!(!listed[0].is_main);
-                    assert_eq!(listed[0].branch.as_deref(), Some("feat/wt-branch"));
-                    assert!(listed[1].is_main);
-                    assert_eq!(listed[1].branch.as_deref(), Some("main"));
-
-                    let wt_status = probe_repo(&wt_dir);
-                    assert!(wt_status.is_worktree);
-                    assert_eq!(wt_status.branch.as_deref(), Some("feat/wt-branch"));
-                    assert_eq!(wt_status.dirty_files, Some(0));
-
-                    let main_status = probe_repo(&main_dir);
-                    assert!(!main_status.is_worktree);
-                    assert_eq!(main_status.branch.as_deref(), Some("main"));
-                }
-            }
-        }
-    }
-
-    // 3. Compiler emits worktree path + guidance and substitutes {{WORKTREE_PATH}}
+fn legacy_worktree_metadata_remains_compatible_in_compiler_and_toml() {
     let data = seed_initial_data();
     let mut repo = data.repos[0].clone();
     repo.local_path = Some(PathBuf::from("/code/acme-api"));
@@ -859,7 +745,7 @@ prunable gitdir file points to non-existent location
             .contains("Worktree: /code/acme-api-wt-512.")
     );
 
-    // 4. TOML roundtrip preserves worktree_path
+    // TOML roundtrip preserves legacy worktree_path
     let encoded = toml::to_string(&mission).expect("encode mission");
     let decoded: Mission = toml::from_str(&encoded).expect("decode mission");
     assert_eq!(
@@ -942,6 +828,114 @@ fn font_definitions_and_standalone_apply_theme_register_semibold_and_fallbacks()
         });
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn mission_filename_preserves_short_id_for_extra_checks_and_long_chip_lists() {
+    let tmp = TempDir::new("filename_unique");
+    let data = seed_initial_data();
+    let repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap();
+    let template = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 27, 14, 0, 0).unwrap();
+
+    // Two missions with identical long extra checks still get distinct filenames with short_id intact.
+    let id1 = Uuid::from_u128(0x1111_2222_3333_4444_8555_6666_7777_8888);
+    let id2 = Uuid::from_u128(0xaaaa_bbbb_cccc_4ddd_8eee_ffff_0000_1111);
+    let long_check =
+        "Verify authentication middleware rejects expired tokens and logs replay attempts".to_string();
+    let m1 = Mission {
+        id: id1,
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        extra_checks: vec![long_check.clone()],
+        ..Default::default()
+    };
+    let m2 = Mission {
+        id: id2,
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        extra_checks: vec![long_check],
+        ..Default::default()
+    };
+    let f1 = mission_filename(&m1, Some(repo), now);
+    let f2 = mission_filename(&m2, Some(repo), now);
+    assert_ne!(f1, f2);
+    assert!(f1.ends_with("-11112222.md"), "got {f1}");
+    assert!(f2.ends_with("-aaaabbbb.md"), "got {f2}");
+
+    // Many active focus chips must not truncate away the short_id suffix.
+    let many_chips: Vec<String> = catalog.iter().take(5).map(|c| c.id.clone()).collect();
+    let c1 = Mission {
+        id: id1,
+        repo_id: Some(repo.id),
+        active_chip_ids: many_chips.clone(),
+        ..Default::default()
+    };
+    let c2 = Mission {
+        id: id2,
+        repo_id: Some(repo.id),
+        active_chip_ids: many_chips,
+        ..Default::default()
+    };
+    let fc1 = mission_filename(&c1, Some(repo), now);
+    let fc2 = mission_filename(&c2, Some(repo), now);
+    assert_ne!(fc1, fc2);
+    assert!(fc1.ends_with("-11112222.md"), "got {fc1}");
+    assert!(fc2.ends_with("-aaaabbbb.md"), "got {fc2}");
+
+    // Whitespace-only pr_ref/branch should behave as empty and emit workspace auto-detection.
+    let ws_mission = Mission {
+        id: id1,
+        pr_ref: "   ".to_string(),
+        branch: " \t ".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(template.id),
+        ..Default::default()
+    };
+    let compiled = compile_mission(&ws_mission, Some(repo), Some(template), &catalog, &tmp.path, now);
+    assert!(compiled.mission_md.contains("Auto-detect the current branch"));
+    assert!(!compiled.mission_md.contains("**PR Reference:**"));
+    assert!(!compiled.mission_md.contains("**Branch:**"));
+    assert!(compiled.one_liner.contains("Auto-detect the active branch, diff, and PR from this workspace."));
+    assert!(compiled.mcp_prompt.contains("Auto-detect the active branch, diff, and PR from this workspace."));
+}
+
+#[test]
+fn mission_display_label_fallback_order() {
+    let data = seed_initial_data();
+    let mut m = Mission {
+        title: "Custom Title".to_string(),
+        extra_checks: vec!["Check rate limiter".to_string()],
+        template_id: Some(TPL_DEEP_PR_REVIEW),
+        pr_ref: "#418".to_string(),
+        branch: "feat/rate-limit".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Custom Title");
+
+    m.title.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Check rate limiter");
+
+    m.extra_checks.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Deep PR Review Squad");
+
+    m.template_id = None;
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "PR #418");
+
+    m.pr_ref.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "feat/rate-limit");
+
+    m.branch.clear();
+    assert_eq!(m.display_label(&data.templates, "Fallback"), "Fallback");
 }
 
 

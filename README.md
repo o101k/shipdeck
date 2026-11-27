@@ -1,15 +1,14 @@
 # SquadDeck
 
-**SquadDeck** is a 100% pure-Rust, calm, step-by-step native desktop app (`eframe`/`egui` 0.37) that helps you set up and copy tailored AI agent prompts for Pull Request reviews in under 30 seconds.
+**SquadDeck** is a 100% pure-Rust, calm, step-by-step native desktop app (`eframe`/`egui` 0.37) that helps you set up and copy tailored AI agent prompts for Pull Request reviews in seconds — without wasting time typing PR numbers, branch names, or paths your coding agent already discovers from the workspace.
 
-## How It Works — 4 Simple Steps
+## How It Works — 3 Simple Steps
 
 Open SquadDeck and follow the calm 2-pane guided workflow:
 
-1. **Step 1 — Pick Repo**: Choose one of your repositories (or click `+ Add a New Repo` to add one in 10 seconds with optional local folder & plain-English verification notes).
-2. **Step 2 — PR & Branch**: Paste a GitHub/GitLab PR URL or `#number` (with 1-click `Auto-fill from URL`), pick an auto-discovered git worktree (or enter/detect your branch & worktree folder), and add a short title.
-3. **Step 3 — What to Check**: Pick a review template, optionally mute individual subagents for this PR, tap extra focus areas (`+ Security Scan`, `+ Write Tests`, `+ Edge Cases`, etc.), and jot down PR-specific checks.
-4. **Step 4 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short Copy-Paste`, `Via MCP`, `Full Prompt`, or `Full .md File`), and click **Copy Prompt for My Agent** to save the `.md` playbook and copy the prompt to your clipboard.
+1. **Step 1 — Pick Repo**: Click one of your repositories to jump straight to checks (or click `+ Add a New Repo` with just a name and optional plain-English verification notes).
+2. **Step 2 — What to Check**: Pick a review template, optionally mute individual subagents, tap extra focus areas (`+ Security Scan`, `+ Write Tests`, `+ Edge Cases`, etc.), and add any specific checks. Your agent auto-detects the branch, base branch, diff, and PR directly from the workspace.
+3. **Step 3 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short Copy-Paste`, `Via MCP`, `Full Prompt`, or `Full .md File`), and click **Copy Prompt for My Agent** to save the `.md` playbook and copy the prompt to your clipboard.
 
 Use the bottom of the left sidebar anytime to open **My Repos** (repo settings, plain-English verification guidance, `AGENTS.md` export), **My Templates** (reorder waves, edit agent instructions, add preset or custom agents), or **MCP Server** (background daemon controls, client setup snippets, and live server logs).
 
@@ -28,7 +27,7 @@ Use the bottom of the left sidebar anytime to open **My Repos** (repo settings, 
 
 SquadDeck ships a built-in **Model Context Protocol (MCP)** server that runs as a lightweight detached background daemon on `http://127.0.0.1:7457/mcp` (so agents stay connected even when the desktop window is closed).
 
-- **Tools Exposed**: `list_missions`, `get_mission`, `get_repo_context`, `submit_report`, and `set_mission_status`. Reports submitted by agents appear automatically in the **Agent Reports** card on Step 4.
+- **Tools Exposed**: `list_missions`, `get_mission`, `get_repo_context`, `submit_report`, and `set_mission_status`. Reports submitted by agents appear automatically in the **Agent Reports** card on Step 3.
 - **In-App Controls & Live Logs**: Open **MCP Server** in the left sidebar (with live status dot) to Start / Stop / Restart the daemon, change the port, toggle auto-start, copy setup snippets, and tail/filter/clear live server logs.
 - **Client Setup**:
   - **Claude Code**: `claude mcp add --transport http squaddeck http://127.0.0.1:7457/mcp`

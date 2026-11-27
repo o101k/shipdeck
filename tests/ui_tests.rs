@@ -47,17 +47,17 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
 }
 
 #[test]
-fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
+fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     let tmp = TempDir::new("wizard_e2e");
     let mut harness = new_test_harness(&tmp);
 
-    // Seeded initial state: first non-done mission is selected (Dispatched -> opens Step 4)
+    // Seeded initial state: first non-done mission is selected (Dispatched -> opens Step 3)
     assert_eq!(harness.state().data.missions.len(), 3);
     assert_eq!(harness.state().data.repos.len(), 3);
     assert_eq!(harness.state().data.templates.len(), 5);
     assert_eq!(
         harness.state().main_view,
-        MainView::Wizard(WizardStep::Step4Copy)
+        MainView::Wizard(WizardStep::Step3Copy)
     );
 
     // Toggle Dark -> Light -> Dark
@@ -82,7 +82,7 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
 
     let new_mission_id = harness.state().selected_mission_id.expect("new mission");
 
-    // Pick acme-api-rust repo card, then advance to Step 2
+    // Clicking a repo card selects it AND advances straight to Step 2 (What to Check) — no PR/branch form!
     harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run();
     assert_eq!(
@@ -96,52 +96,13 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
             .repo_id,
         Some(harness.state().data.repos[0].id)
     );
-
-    harness.get_by_label("Next: PR & Branch ->").click();
-    harness.run();
     assert_eq!(
         harness.state().main_view,
-        MainView::Wizard(WizardStep::Step2PrBranch)
-    );
-    assert!(harness.query_by_label("Link your PR and Branch").is_some());
-
-    // 2. Step 2: Paste PR URL -> click Auto-fill from URL -> fill branch & title -> Next
-    {
-        let app = harness.state_mut();
-        let m = app
-            .data
-            .missions
-            .iter_mut()
-            .find(|m| m.id == new_mission_id)
-            .unwrap();
-        m.pr_ref = "https://github.com/org/acme-api-rust/pull/512".to_string();
-    }
-    harness.run();
-    harness.get_by_label("Auto-fill from URL").click();
-    harness.run();
-    {
-        let app = harness.state_mut();
-        let m = app
-            .data
-            .missions
-            .iter_mut()
-            .find(|m| m.id == new_mission_id)
-            .unwrap();
-        assert_eq!(m.pr_ref, "#512");
-        m.branch = "feat/oauth-refresh-lock".to_string();
-        m.title = "PR #512: Fix OAuth token refresh race".to_string();
-    }
-    harness.run();
-
-    harness.get_by_label("Next: What to Check ->").click();
-    harness.run();
-    assert_eq!(
-        harness.state().main_view,
-        MainView::Wizard(WizardStep::Step3Checks)
+        MainView::Wizard(WizardStep::Step2Checks)
     );
     assert!(harness.query_by_label("What should your agent check?").is_some());
 
-    // 3. Step 3: Pick template, toggle Focus Chips, add Extra Check, mute a subagent, advance to Step 4
+    // 2. Step 2: Pick template, toggle Focus Chips, add Extra Check, mute a subagent, advance to Step 3
     harness
         .get_by_label("Select Template: Bugfix & Regression Hunter")
         .click();
@@ -178,7 +139,7 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
     harness.run();
     assert_eq!(
         harness.state().main_view,
-        MainView::Wizard(WizardStep::Step4Copy)
+        MainView::Wizard(WizardStep::Step3Copy)
     );
     assert!(
         harness
@@ -186,7 +147,7 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
             .is_some()
     );
 
-    // 4. Step 4: Switch Autonomy -> switch Prompt Mode -> Copy Prompt -> Mark PR Done
+    // 3. Step 3: Switch Autonomy -> switch Prompt Mode -> Copy Prompt -> Mark PR Done
     harness.get_by_label("Autonomous").click();
     harness.run();
     {
@@ -203,6 +164,11 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
             AutonomyLevel::Autonomous
         );
         assert!(compiled.mission_md.contains("High Autonomy"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("Auto-detect the current branch, base branch, git diff, and any linked PR")
+        );
         assert!(
             compiled
                 .mission_md
@@ -260,11 +226,12 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
     assert_eq!(harness.state().data.stats.cleared_today, 1);
     assert_eq!(harness.state().data.stats.streak_days, 1);
 
-    // 5. Visit My Repos & test plain-English verification chip + Back to PR
+    // 4. Visit My Repos & verify streamlined form (no Default Base Branch / Local Folder in main form)
     harness.get_by_label("My Repos (3)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Repos);
     assert!(harness.query_by_label("Repository Settings").is_some());
+    assert!(harness.query_by_label("Default Base Branch").is_none());
 
     harness.get_by_label("+ UI/E2E smoke").click();
     harness.run();
@@ -278,10 +245,10 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
     harness.run();
     assert_eq!(
         harness.state().main_view,
-        MainView::Wizard(WizardStep::Step4Copy)
+        MainView::Wizard(WizardStep::Step3Copy)
     );
 
-    // 6. Visit My Templates & test Back to PR
+    // 5. Visit My Templates & test Back to PR
     harness.get_by_label("My Templates (5)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
@@ -291,7 +258,7 @@ fn wizard_end_to_end_four_step_flow_plus_repos_and_templates() {
     harness.run();
     assert_eq!(
         harness.state().main_view,
-        MainView::Wizard(WizardStep::Step4Copy)
+        MainView::Wizard(WizardStep::Step3Copy)
     );
 }
 
@@ -332,12 +299,12 @@ fn mcp_server_view_via_mcp_tab_and_agent_reports() {
     assert!(harness.query_by_label("Connect Your Agent").is_some());
     assert!(harness.query_by_label("Live Server Logs").is_some());
 
-    // Return to active PR wizard (Step 4)
+    // Return to active PR wizard (Step 3)
     harness.get_by_label("<- Back to PR").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
-        MainView::Wizard(WizardStep::Step4Copy)
+        MainView::Wizard(WizardStep::Step3Copy)
     );
 
     // 2. Switch to "Via MCP" output tab
@@ -345,7 +312,7 @@ fn mcp_server_view_via_mcp_tab_and_agent_reports() {
     harness.run();
     assert_eq!(harness.state().output_tab, OutputTab::Mcp);
 
-    // 3. Attach an AgentReport to the selected mission and verify it renders on Step 4
+    // 3. Attach an AgentReport to the selected mission and verify it renders on Step 3
     let sel_id = harness.state().selected_mission_id.expect("selected mission");
     {
         let app = harness.state_mut();
@@ -381,84 +348,87 @@ fn mcp_server_view_via_mcp_tab_and_agent_reports() {
 }
 
 #[test]
-fn step2_worktree_picker_selects_worktree_and_branch() {
-    let tmp = TempDir::new("worktree_ui");
+fn step1_quick_add_repo_requires_only_name_and_jumps_to_checks() {
+    let tmp = TempDir::new("quick_add_repo_ui");
     let mut harness = new_test_harness(&tmp);
 
-    let main_path = PathBuf::from("/tmp/fake-acme-main");
-    let wt_path = PathBuf::from("/tmp/fake-acme-payments-wt");
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
 
-    let mission_id = harness.state().selected_mission_id.expect("selected mission");
-    {
-        let app = harness.state_mut();
-        app.data.repos[0].local_path = Some(main_path.clone());
-        let m = app
-            .data
-            .missions
-            .iter_mut()
-            .find(|m| m.id == mission_id)
-            .unwrap();
-        m.repo_id = Some(app.data.repos[0].id);
-        m.branch.clear();
-        m.worktree_path = None;
-        app.worktrees_cache.insert(
-            main_path.clone(),
-            Ok(vec![
-                squaddeck::git_probe::WorktreeInfo {
-                    path: wt_path.clone(),
-                    head: Some("1234567890abcdef".to_string()),
-                    branch: Some("feat/payments-wt".to_string()),
-                    is_detached: false,
-                    is_bare: false,
-                    is_main: false,
-                    is_prunable: false,
-                },
-                squaddeck::git_probe::WorktreeInfo {
-                    path: main_path.clone(),
-                    head: Some("abcdef1234567890".to_string()),
-                    branch: Some("main".to_string()),
-                    is_detached: false,
-                    is_bare: false,
-                    is_main: true,
-                    is_prunable: false,
-                },
-            ]),
-        );
-        app.main_view = MainView::Wizard(WizardStep::Step2PrBranch);
-    }
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+    assert!(harness.query_by_label("2. Local Folder (optional)").is_none());
+
+    harness.state_mut().wizard_state.new_repo_name = "billing-worker".to_string();
+    harness.run();
+    harness.get_by_label("+ Run tests").click();
+    harness.run();
+    harness.get_by_label("Save Repo & Continue ->").click();
     harness.run();
 
-    // Linked worktree pill is shown and clicking it sets both worktree_path and branch
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(
+        harness
+            .state()
+            .data
+            .repos
+            .iter()
+            .any(|r| r.name == "billing-worker" && r.verification_notes == "Run tests")
+    );
+}
+
+#[test]
+fn step1_selecting_repo_applies_default_template_and_advanced_repos_keeps_slug_and_remote() {
+    let tmp = TempDir::new("repo_default_tpl_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // pulse-web-app has a non-first default_template_id (Feature Verification Loop)
+    let pulse_repo = harness
+        .state()
+        .data
+        .repos
+        .iter()
+        .find(|r| r.name == "pulse-web-app")
+        .cloned()
+        .expect("pulse-web-app sample repo");
+    assert!(pulse_repo.default_template_id.is_some());
+    assert_ne!(
+        pulse_repo.default_template_id,
+        harness.state().data.templates.first().map(|t| t.id)
+    );
+
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    let new_mission_id = harness.state().selected_mission_id.expect("new mission");
+
+    harness.get_by_label("Select Repo: pulse-web-app").click();
+    harness.run();
+
+    let mission = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == new_mission_id)
+        .unwrap();
+    assert_eq!(mission.repo_id, Some(pulse_repo.id));
+    assert_eq!(mission.template_id, pulse_repo.default_template_id);
+
+    // My Repos -> Advanced Options still exposes Remote URL & Slug alongside Local Folder
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
     harness
-        .get_by_label("feat/payments-wt · fake-acme-payments-wt")
+        .get_by_label("Advanced Options & Export AGENTS.md v")
         .click();
     harness.run();
-
-    {
-        let m = harness
-            .state()
-            .data
-            .missions
-            .iter()
-            .find(|m| m.id == mission_id)
-            .unwrap();
-        assert_eq!(m.worktree_path.as_ref(), Some(&wt_path));
-        assert_eq!(m.branch, "feat/payments-wt");
-    }
-    assert!(harness.query_by_label("WORKTREE").is_some());
-
-    // Clicking Clear removes the worktree override
-    harness.get_by_label("Clear").click();
-    harness.run();
-    {
-        let m = harness
-            .state()
-            .data
-            .missions
-            .iter()
-            .find(|m| m.id == mission_id)
-            .unwrap();
-        assert!(m.worktree_path.is_none());
-    }
+    assert!(harness.query_by_label("Remote URL").is_some());
+    assert!(harness.query_by_label("Slug").is_some());
 }
 

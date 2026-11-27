@@ -401,11 +401,7 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     ];
 
     for m in &data.missions {
-        let title = if m.title.trim().is_empty() {
-            "New PR Review".to_string()
-        } else {
-            m.title.clone()
-        };
+        let title = m.display_label(&data.templates, "New PR Review");
         out.push(PaletteEntry {
             category: "PR",
             title,

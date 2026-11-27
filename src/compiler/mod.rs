@@ -105,7 +105,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         .filter(|s| !s.is_empty())
         .unwrap_or("target-repo");
     let branch = if mission.branch.trim().is_empty() {
-        "<branch>"
+        "the current branch"
     } else {
         mission.branch.trim()
     };
@@ -114,10 +114,10 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
     } else {
         repo.map(|r| r.default_base_branch.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("main")
+            .unwrap_or("the repo's default base branch")
     };
     let pr_ref = if mission.pr_ref.trim().is_empty() {
-        "<PR>"
+        "the current PR / changes"
     } else {
         mission.pr_ref.trim()
     };
@@ -126,7 +126,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         .as_ref()
         .or_else(|| repo.and_then(|r| r.local_path.as_ref()))
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "<worktree-path>".to_string());
+        .unwrap_or_else(|| "the current working directory".to_string());
 
     let verification_guidance = repo
         .map(|r| r.verification_notes.trim())

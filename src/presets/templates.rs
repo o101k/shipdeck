@@ -26,7 +26,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "deep-pr-review-squad".to_string(),
             description: "3-wave multi-agent PR review: parallel scouts (diff, security, test-gaps) -> sequential risk synthesis -> verifier loop x2.".to_string(),
             category: "PR Review".to_string(),
-            orchestrator_system_directive: "Coordinate a high-signal 3-wave review for {{PR_REF}} ({{BRANCH}} -> {{BASE_BRANCH}}) in {{REPO_NAME}}. Run Wave 1 scouts in parallel, synthesize in Wave 2, and require Wave 3 verifier gate proof before final verdict.".to_string(),
+            orchestrator_system_directive: "Coordinate a high-signal 3-wave review of the current changes in {{REPO_NAME}} (auto-detect the active branch, base branch, diff, and PR details directly from git/workspace). Run Wave 1 scouts in parallel, synthesize in Wave 2, and require Wave 3 verifier gate proof before final verdict.".to_string(),
             steps: vec![
                 SubagentStep {
                     id: step_id(1, 1),
@@ -38,7 +38,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
                     wave: 1,
                     stage_kind: StageKind::Parallel,
                     model_hint: ModelHint::FastScout,
-                    objective: "Map every changed file and symbol in {{BRANCH}} vs {{BASE_BRANCH}}, highlighting blast-radius callers and sensitive paths.".to_string(),
+                    objective: "Auto-detect the current branch/diff against its base branch and map every changed file and symbol, highlighting blast-radius callers and sensitive paths.".to_string(),
                     output_contract: "File-by-file change map with blast-radius rating and file:line anchors.".to_string(),
                     guardrails: "Read-only; inspect actual git diff before summarizing.".to_string(),
                     can_edit_files: false,
@@ -70,7 +70,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
                     wave: 1,
                     stage_kind: StageKind::Parallel,
                     model_hint: ModelHint::Balanced,
-                    objective: "Find untested error branches, concurrency races, and boundary cases introduced by {{PR_REF}}.".to_string(),
+                    objective: "Find untested error branches, concurrency races, and boundary cases introduced by these changes.".to_string(),
                     output_contract: "Prioritized missing test matrix with concrete assertions.".to_string(),
                     guardrails: "Focus on behavioral edge cases over trivial coverage.".to_string(),
                     can_edit_files: false,
@@ -118,7 +118,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "bugfix-regression-hunter".to_string(),
             description: "Repro & root cause isolation -> minimal targeted patch -> regression verifier loop x3.".to_string(),
             category: "Bugfix".to_string(),
-            orchestrator_system_directive: "Diagnose and eliminate the root cause on {{BRANCH}} in {{REPO_NAME}}. Never settle for symptom-masking patches; verify with failing-then-passing regression tests.".to_string(),
+            orchestrator_system_directive: "Diagnose and eliminate the root cause of the current changes in {{REPO_NAME}}. Never settle for symptom-masking patches; verify with failing-then-passing regression tests.".to_string(),
             steps: vec![
                 SubagentStep {
                     id: step_id(2, 1),
@@ -178,7 +178,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "feature-verification-loop".to_string(),
             description: "Spec & edge-case audit + test author in parallel -> integration verifier loop x2.".to_string(),
             category: "Feature".to_string(),
-            orchestrator_system_directive: "Verify feature completeness, UX/edge-case resilience, and end-to-end test coverage for {{PR_REF}} in {{REPO_NAME}}.".to_string(),
+            orchestrator_system_directive: "Verify feature completeness, UX/edge-case resilience, and end-to-end test coverage for the current changes in {{REPO_NAME}}.".to_string(),
             steps: vec![
                 SubagentStep {
                     id: step_id(3, 1),
@@ -206,7 +206,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
                     wave: 1,
                     stage_kind: StageKind::Parallel,
                     model_hint: ModelHint::Balanced,
-                    objective: "Close critical test gaps for {{BRANCH}} using {{REPO_NAME}} test patterns.".to_string(),
+                    objective: "Close critical test gaps for the current changes using {{REPO_NAME}} test patterns.".to_string(),
                     output_contract: "List of added/verified test cases covering happy path and failure modes.".to_string(),
                     guardrails: "Keep tests deterministic and fast; no arbitrary sleeps.".to_string(),
                     can_edit_files: true,
@@ -238,7 +238,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "quick-2-min-sanity-check".to_string(),
             description: "Fast parallel diff scan + lint/test gate for low-risk or small PRs.".to_string(),
             category: "Fast Check".to_string(),
-            orchestrator_system_directive: "Keep output ultra-concise for {{PR_REF}} in {{REPO_NAME}}. Surface only real bugs, broken invariants, or failing checks.".to_string(),
+            orchestrator_system_directive: "Keep output ultra-concise for the current changes in {{REPO_NAME}}. Surface only real bugs, broken invariants, or failing checks.".to_string(),
             steps: vec![
                 SubagentStep {
                     id: step_id(4, 1),
@@ -250,7 +250,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
                     wave: 1,
                     stage_kind: StageKind::Parallel,
                     model_hint: ModelHint::FastScout,
-                    objective: "Scan {{BRANCH}} vs {{BASE_BRANCH}} for obvious regressions, leftover debug code, or unhandled errors.".to_string(),
+                    objective: "Auto-detect and scan the current diff against its base branch for obvious regressions, leftover debug code, or unhandled errors.".to_string(),
                     output_contract: "Max 5 bullet summary + any red flags with file:line.".to_string(),
                     guardrails: "Skip style bikeshedding.".to_string(),
                     can_edit_files: false,
@@ -282,7 +282,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "refactor-architecture-guard".to_string(),
             description: "Boundary & coupling check + perf/API compatibility audit -> final gate verifier.".to_string(),
             category: "Architecture".to_string(),
-            orchestrator_system_directive: "Guard architectural boundaries, backwards compatibility, and operational safety in {{REPO_NAME}} for {{BRANCH}}.".to_string(),
+            orchestrator_system_directive: "Guard architectural boundaries, backwards compatibility, and operational safety for the current changes in {{REPO_NAME}}.".to_string(),
             steps: vec![
                 SubagentStep {
                     id: step_id(5, 1),

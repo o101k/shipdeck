@@ -157,16 +157,16 @@ fn tools_end_to_end_missions_repos_reports_and_status() {
     // 1. list_missions (active / done / all + repo filter)
     let active = call_tool(&ctx, "list_missions", &json!({ "status": "active" })).unwrap();
     assert!(active.contains("3 mission(s) (active)"));
-    assert!(active.contains("#418"));
+    assert!(active.contains("Stripe webhook"));
 
     let done_empty = call_tool(&ctx, "list_missions", &json!({ "status": "done" })).unwrap();
     assert!(done_empty.contains("No done missions found"));
 
     let filtered = call_tool(&ctx, "list_missions", &json!({ "repo": "acme-api-rust" })).unwrap();
     assert!(filtered.contains("1 mission(s)"));
-    assert!(filtered.contains("#418"));
+    assert!(filtered.contains("Stripe webhook"));
 
-    // 2. get_mission by full UUID, prefix, and PR ref (#418) + status transition to Reviewing
+    // 2. get_mission by full UUID, prefix, and legacy PR ref (#999) + status transition to Reviewing
     let by_uuid = call_tool(
         &ctx,
         "get_mission",
@@ -183,16 +183,16 @@ fn tools_end_to_end_missions_repos_reports_and_status() {
         .unwrap();
     assert_eq!(stripe.status, MissionStatus::Reviewing);
 
-    // Lookup by PR ref
-    let by_pr = call_tool(
+    // Lookup by UUID with mark_reviewing=false preserves Queued status
+    let by_modal_uuid = call_tool(
         &ctx,
         "get_mission",
-        &json!({ "mission_id": "#209", "mark_reviewing": false }),
+        &json!({ "mission_id": MISSION_SAMPLE_MODAL.to_string(), "mark_reviewing": false }),
     )
     .unwrap();
-    assert!(by_pr.contains(&MISSION_SAMPLE_MODAL.to_string()));
-    let (missions_after_pr, _) = storage.load_missions_and_stats().unwrap();
-    let modal = missions_after_pr
+    assert!(by_modal_uuid.contains(&MISSION_SAMPLE_MODAL.to_string()));
+    let (missions_after_modal, _) = storage.load_missions_and_stats().unwrap();
+    let modal = missions_after_modal
         .iter()
         .find(|m| m.id == MISSION_SAMPLE_MODAL)
         .unwrap();
@@ -202,7 +202,7 @@ fn tools_end_to_end_missions_repos_reports_and_status() {
     let ambig = call_tool(&ctx, "get_mission", &json!({ "mission_id": "00000005" })).unwrap_err();
     assert!(ambig.contains("ambiguous"));
 
-    // Lookup by unique UUID prefix (>= 4 chars) using a mission with a distinct UUID
+    // Lookup by unique UUID prefix (>= 4 chars) and legacy PR ref using a mission with a distinct UUID
     let distinct_id = Uuid::from_u128(0xdead_beef_1234_4000_8000_0000_0000_0001);
     {
         let (mut missions, _) = storage.load_missions_and_stats().unwrap();
@@ -221,6 +221,13 @@ fn tools_end_to_end_missions_repos_reports_and_status() {
     )
     .unwrap();
     assert!(by_prefix.contains(&distinct_id.to_string()));
+    let by_legacy_pr = call_tool(
+        &ctx,
+        "get_mission",
+        &json!({ "mission_id": "#999", "mark_reviewing": false }),
+    )
+    .unwrap();
+    assert!(by_legacy_pr.contains(&distinct_id.to_string()));
 
     // 3. get_repo_context (list & single)
     let repo_list = call_tool(&ctx, "get_repo_context", &json!({})).unwrap();
@@ -235,7 +242,7 @@ fn tools_end_to_end_missions_repos_reports_and_status() {
         &ctx,
         "submit_report",
         &json!({
-            "mission_id": "#418",
+            "mission_id": MISSION_SAMPLE_STRIPE.to_string(),
             "agent": "Claude Code",
             "verdict": "request_changes",
             "summary": "Found missing replay timestamp window check.",
@@ -283,7 +290,7 @@ fn tools_end_to_end_missions_repos_reports_and_status() {
     let set_st = call_tool(
         &ctx,
         "set_mission_status",
-        &json!({ "mission_id": "#209", "status": "reviewing" }),
+        &json!({ "mission_id": MISSION_SAMPLE_MODAL.to_string(), "status": "reviewing" }),
     )
     .unwrap();
     assert!(set_st.contains("is now reviewing"));
@@ -357,7 +364,7 @@ fn http_transport_health_mcp_origin_and_shutdown_auth() {
     let resp: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(resp["result"]["isError"], false);
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("#418"));
+    assert!(text.contains("Stripe webhook"));
 
     // 4. GET /mcp -> 405
     let (status, _) = daemon::http_request(port, "GET", "/mcp", &[], "", timeout).unwrap();

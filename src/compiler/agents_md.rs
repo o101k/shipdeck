@@ -10,13 +10,9 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
     let mut out = String::with_capacity(2048);
     let dummy_mission = Mission {
         title: format!("{} Agent Mission", repo.name),
-        pr_ref: "#PR".to_string(),
-        branch: "<current-branch>".to_string(),
-        base_branch: if repo.default_base_branch.is_empty() {
-            "main".to_string()
-        } else {
-            repo.default_base_branch.clone()
-        },
+        pr_ref: String::new(),
+        branch: String::new(),
+        base_branch: repo.default_base_branch.clone(),
         repo_id: Some(repo.id),
         ..Default::default()
     };
@@ -28,10 +24,12 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
     if !repo.remote_url.is_empty() {
         out.push_str(&format!("- **Remote:** {}\n", repo.remote_url));
     }
-    out.push_str(&format!(
-        "- **Default Base Branch:** `{}`\n",
-        dummy_mission.base_branch
-    ));
+    if !repo.default_base_branch.trim().is_empty() {
+        out.push_str(&format!(
+            "- **Default Base Branch:** `{}`\n",
+            repo.default_base_branch.trim()
+        ));
+    }
     if !repo.tech_stack.is_empty() {
         out.push_str(&format!("- **Tech Stack:** {}\n", repo.tech_stack.join(", ")));
     }
