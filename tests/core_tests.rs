@@ -927,7 +927,7 @@ fn font_definitions_and_standalone_apply_theme_register_semibold_and_fallbacks()
     // and never panic when laying out Heading or SemiBold text.
     let ctx = egui::Context::default();
     let _tokens = apply_theme(&ctx, ThemeMode::Dark);
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Heading uses SemiBold automatically");
             ui.label(
@@ -941,6 +941,7 @@ fn font_definitions_and_standalone_apply_theme_register_semibold_and_fallbacks()
             );
         });
     });
+    output.textures_delta.clear();
 }
 
 
