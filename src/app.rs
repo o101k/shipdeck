@@ -847,13 +847,16 @@ impl SquadDeckApp {
             return;
         }
 
-        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n) = ctx.input(|i| {
+        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
                 cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
                 cmd && i.key_pressed(egui::Key::D),
                 cmd && i.key_pressed(egui::Key::N),
+                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num1),
+                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num2),
+                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num3),
             )
         });
 
@@ -865,6 +868,14 @@ impl SquadDeckApp {
             self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
             self.create_new_pr_review(tokens);
+        } else if self.selected_mission_id.is_some() {
+            if cmd_1 {
+                self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+            } else if cmd_2 {
+                self.main_view = MainView::Wizard(WizardStep::Step2Checks);
+            } else if cmd_3 {
+                self.main_view = MainView::Wizard(WizardStep::Step3Copy);
+            }
         }
     }
 

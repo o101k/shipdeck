@@ -37,7 +37,7 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
     let app = SquadDeckApp::new(storage);
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
-        .with_accessibility_check(false)
+        .with_accessibility_check(true)
         .build_ui_state(
             |ui, app| {
                 app.render_in_ui(ui);
@@ -520,5 +520,204 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
         harness.query_all_by_label("Guardrails").count() >= 2,
         "expected both Guardrails label and rich TextInput"
     );
+}
+
+#[test]
+fn keyboard_navigation_focus_activation_and_step_shortcuts() {
+    let tmp = TempDir::new("keyboard_nav_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // 1. Tab & Shift+Tab advance and reverse keyboard focus across interactive controls
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    let first_focused = harness.ctx.memory(|m| m.focused());
+    assert!(
+        first_focused.is_some(),
+        "pressing Tab should focus the first interactive widget"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    let second_focused = harness.ctx.memory(|m| m.focused());
+    assert!(
+        second_focused.is_some() && second_focused != first_focused,
+        "pressing Tab again should advance focus to the next interactive widget"
+    );
+
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    harness.run();
+    let back_focused = harness.ctx.memory(|m| m.focused());
+    assert_eq!(
+        back_focused, first_focused,
+        "Shift+Tab should move focus back to the previous widget"
+    );
+
+    // 2. Focusing a button and pressing Enter activates it (Theme toggle Dark -> Light)
+    assert_eq!(harness.state().data.settings.theme, ThemeMode::Dark);
+    harness.get_by_label("Dark").focus();
+    harness.run();
+    assert!(harness.get_by_label("Dark").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().data.settings.theme, ThemeMode::Light);
+
+    // 3. Focusing an interactive card (Autonomy) and pressing Space activates it
+    harness.get_by_label("Autonomous").focus();
+    harness.run();
+    assert!(harness.get_by_label("Autonomous").is_focused());
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    let sel_id = harness.state().selected_mission_id.expect("selected mission");
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == sel_id)
+            .unwrap()
+            .autonomy,
+        AutonomyLevel::Autonomous
+    );
+
+    // 4. Cmd/Ctrl+1/2/3 jump cleanly between Wizard steps
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::Num1);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::Num2);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::Num3);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+
+    // 5. Command palette keyboard navigation with Tab / Shift+Tab / Enter
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    assert!(harness.state().command_palette.is_open);
+    assert_eq!(harness.state().command_palette.selected_index, 0);
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().command_palette.selected_index, 1);
+
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().command_palette.selected_index, 0);
+
+    // Filter to "Open My Repos" and activate via Enter
+    harness.state_mut().command_palette.query = "Open My Repos".to_string();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(!harness.state().command_palette.is_open);
+    assert_eq!(harness.state().main_view, MainView::Repos);
+
+    // 6. Escape cancels guarded Delete Repo confirmation
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    harness.get_by_label("Delete Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Repo").click();
+    harness.run();
+    assert!(harness.state().repos_state.confirm_delete);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().repos_state.confirm_delete);
+}
+
+#[test]
+fn accessibility_audit_passes_across_all_views_and_hover_states() {
+    let tmp = TempDir::new("a11y_audit_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // Step 3 (Dark) + hover on primary CTA & Daily Momentum pill
+    harness.check_accessibility();
+    harness.get_by_label("Dark").hover();
+    harness.step();
+    harness.check_accessibility();
+
+    // Step 1 + Add Repo form with multi-block checklist in rich editor
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.check_accessibility();
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+    harness.state_mut().wizard_state.new_repo_guidance =
+        "## Checks\n- [ ] Verify auth\n- [x] Run tests".to_string();
+    harness.run();
+    harness.check_accessibility();
+
+    // Step 2 + Subagents expanded + Focus chips
+    harness.get_by_label("Select Repo: acme-api-rust").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .click();
+    harness.run();
+    harness.check_accessibility();
+
+    // My Repos + Advanced Options
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    harness.check_accessibility();
+
+    // My Templates + Expanded Agent + Advanced Step Settings (incl. Color swatches)
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("Edit button")
+        .click();
+    harness.run();
+    harness.get_by_label("Advanced step settings v").click();
+    harness.run();
+    assert!(harness.query_by_label("Color: Violet").is_some());
+    harness.check_accessibility();
+
+    // MCP Server view
+    harness.get_by_label("MCP Server").click();
+    harness.run();
+    harness.check_accessibility();
+
+    // Command Palette open
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    harness.check_accessibility();
 }
 

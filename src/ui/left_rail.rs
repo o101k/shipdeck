@@ -5,7 +5,9 @@ use crate::mcp::daemon::ServerStatus;
 use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
 use super::theme::{ThemeTokens, color_with_alpha};
-use super::widgets::status_color;
+use super::widgets::{
+    ButtonTone, StyledButton, finalize_interactive_response, shortcut_label, status_color,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarFilter {
@@ -58,18 +60,17 @@ pub fn render_left_rail(
         )
         .show(ui, |ui| {
             // 1. Primary CTA Button: + New PR Review
-            let cta_btn = egui::Button::new(
-                RichText::new("+ New PR Review")
-                    .size(13.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(tokens.accent_primary)
-            .stroke(Stroke::new(1.0, tokens.accent_primary_hover))
-            .corner_radius(CornerRadius::same(9))
-            .min_size(egui::vec2(ui.available_width(), 36.0));
-
-            if ui.add(cta_btn).clicked() {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "+ New PR Review", ButtonTone::Primary)
+                        .font_size(13.0)
+                        .strong()
+                        .corner_radius(9)
+                        .min_size(egui::vec2(ui.available_width(), 36.0)),
+                )
+                .on_hover_text(format!("Start a new PR review ({})", shortcut_label("N")))
+                .clicked()
+            {
                 actions.new_pr_review = true;
             }
 
@@ -102,31 +103,17 @@ pub fn render_left_rail(
                     ("All", all_count, SidebarFilter::All),
                 ] {
                     let is_active = *filter == f;
-                    let fill = if is_active {
-                        color_with_alpha(tokens.accent_primary, 38)
-                    } else {
-                        tokens.bg_surface_elevated
-                    };
-                    let stroke = if is_active {
-                        Stroke::new(1.1, tokens.accent_primary)
-                    } else {
-                        Stroke::new(1.0, tokens.border_subtle)
-                    };
-                    let txt_col = if is_active {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_secondary
-                    };
                     if ui
                         .add(
-                            egui::Button::new(
-                                RichText::new(format!("{label} {count}"))
-                                    .size(11.0)
-                                    .color(txt_col),
+                            StyledButton::new(
+                                tokens,
+                                format!("{label} {count}"),
+                                ButtonTone::Secondary,
                             )
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(12)),
+                            .font_size(11.0)
+                            .selected(is_active)
+                            .corner_radius(12)
+                            .padding(egui::vec2(9.0, 4.0)),
                         )
                         .clicked()
                     {
@@ -184,147 +171,186 @@ pub fn render_left_rail(
                                     && !in_mcp_view
                                     && selected_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
-                                let fill = if is_selected {
-                                    color_with_alpha(tokens.accent_primary, 26)
-                                } else {
-                                    tokens.bg_surface
-                                };
-                                let stroke = if is_selected {
-                                    Stroke::new(1.3, tokens.accent_primary)
-                                } else {
-                                    Stroke::new(1.0, tokens.border_subtle)
-                                };
+                                let title_text =
+                                    mission.display_label(templates, "New PR Review");
+                                let repo_name = mission
+                                    .repo_id
+                                    .and_then(|id| repos.iter().find(|r| r.id == id))
+                                    .map(|r| r.name.as_str())
+                                    .unwrap_or("Pick repo");
+                                let status_text = calm_status_label(mission.status);
 
-                                let mut delete_clicked = false;
-                                let card = Frame::new()
-                                    .fill(fill)
-                                    .stroke(stroke)
-                                    .corner_radius(CornerRadius::same(9))
+                                let radius = CornerRadius::same(9);
+                                let mut prepared = Frame::new()
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(
+                                        if is_selected { 1.3 } else { 1.0 },
+                                        Color32::TRANSPARENT,
+                                    ))
+                                    .corner_radius(radius)
                                     .inner_margin(Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        // Line 1: colored status dot + 1-line title (+ subtle delete x when selected)
-                                        ui.horizontal(|ui| {
-                                            let (dot_rect, _) = ui.allocate_exact_size(
-                                                egui::vec2(8.0, 14.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().circle_filled(
-                                                dot_rect.center(),
-                                                3.6,
-                                                s_color,
-                                            );
+                                    .begin(ui);
 
-                                            if is_selected {
+                                prepared
+                                    .content_ui
+                                    .set_min_width(prepared.content_ui.available_width());
+
+                                let mut delete_slot_rect = None;
+
+                                // Line 1: colored status dot + 1-line title (+ reserved slot for delete × when selected)
+                                prepared.content_ui.horizontal(|ui| {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(8.0, 14.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
+
+                                    if is_selected {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let (slot, _) = ui.allocate_exact_size(
+                                                    egui::vec2(20.0, 20.0),
+                                                    Sense::hover(),
+                                                );
+                                                delete_slot_rect = Some(slot);
+
                                                 ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
                                                     |ui| {
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("×")
-                                                                        .size(12.0)
-                                                                        .color(tokens.text_muted),
-                                                                )
-                                                                .fill(Color32::TRANSPARENT)
-                                                                .stroke(Stroke::NONE)
-                                                                .min_size(egui::vec2(18.0, 18.0)),
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&title_text)
+                                                                    .size(12.5)
+                                                                    .strong()
+                                                                    .color(tokens.text_primary),
                                                             )
-                                                            .on_hover_text("Delete PR review")
-                                                            .clicked()
-                                                        {
-                                                            delete_clicked = true;
-                                                        }
-
-                                                        ui.with_layout(
-                                                            egui::Layout::left_to_right(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                let title_text =
-                                                                    mission.display_label(
-                                                                        templates,
-                                                                        "New PR Review",
-                                                                    );
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        RichText::new(title_text)
-                                                                            .size(12.5)
-                                                                            .strong()
-                                                                            .color(
-                                                                                tokens.text_primary,
-                                                                            ),
-                                                                    )
-                                                                    .truncate()
-                                                                    .selectable(false),
-                                                                );
-                                                            },
+                                                            .truncate()
+                                                            .selectable(false),
                                                         );
                                                     },
                                                 );
-                                            } else {
-                                                let title_text = mission
-                                                    .display_label(templates, "New PR Review");
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(title_text)
-                                                            .size(12.5)
-                                                            .strong()
-                                                            .color(tokens.text_primary),
-                                                    )
-                                                    .truncate()
-                                                    .selectable(false),
-                                                );
-                                            }
-                                        });
+                                            },
+                                        );
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&title_text)
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(tokens.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                    }
+                                });
 
-                                        ui.add_space(4.0);
+                                prepared.content_ui.add_space(4.0);
 
-                                        // Line 2: repo name pill + calm status label (To Do / Sent / Done)
-                                        ui.horizontal(|ui| {
-                                            let repo_name = mission
-                                                .repo_id
-                                                .and_then(|id| repos.iter().find(|r| r.id == id))
-                                                .map(|r| r.name.as_str())
-                                                .unwrap_or("Pick repo");
-
-                                            Frame::new()
-                                                .fill(tokens.bg_input)
-                                                .corner_radius(CornerRadius::same(5))
-                                                .inner_margin(Margin::symmetric(6, 2))
-                                                .show(ui, |ui| {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(repo_name)
-                                                                .size(10.5)
-                                                                .color(tokens.text_secondary),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                });
-
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(calm_status_label(
-                                                                mission.status,
-                                                            ))
-                                                            .size(10.5)
-                                                            .strong()
-                                                            .color(s_color),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                },
+                                // Line 2: repo name pill + calm status label (To Do / Sent / Done)
+                                prepared.content_ui.horizontal(|ui| {
+                                    Frame::new()
+                                        .fill(tokens.bg_input)
+                                        .corner_radius(CornerRadius::same(5))
+                                        .inner_margin(Margin::symmetric(6, 2))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(repo_name)
+                                                        .size(10.5)
+                                                        .color(tokens.text_secondary),
+                                                )
+                                                .selectable(false),
                                             );
                                         });
-                                    });
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(status_text)
+                                                        .size(10.5)
+                                                        .strong()
+                                                        .color(s_color),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        },
+                                    );
+                                });
+
+                                let card_resp = prepared.allocate_space(ui).interact(Sense::click());
+                                let hovered = card_resp.enabled() && card_resp.hovered();
+                                let pressed =
+                                    card_resp.enabled() && card_resp.is_pointer_button_down_on();
+
+                                prepared.frame.fill = if pressed {
+                                    color_with_alpha(
+                                        tokens.accent_primary,
+                                        if tokens.is_dark { 50 } else { 38 },
+                                    )
+                                } else if is_selected {
+                                    color_with_alpha(
+                                        tokens.accent_primary,
+                                        if hovered { 38 } else { 26 },
+                                    )
+                                } else if hovered {
+                                    tokens.hover_surface()
+                                } else {
+                                    tokens.bg_surface
+                                };
+                                prepared.frame.stroke = if pressed || is_selected {
+                                    Stroke::new(1.35, tokens.accent_primary)
+                                } else if hovered {
+                                    Stroke::new(1.15, tokens.accent_primary)
+                                } else {
+                                    Stroke::new(1.0, tokens.border_subtle)
+                                };
+                                prepared.paint(ui);
+
+                                let card_acc_label =
+                                    format!("PR Review: {title_text} ({repo_name}, {status_text})");
+                                card_resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        ui.is_enabled(),
+                                        is_selected,
+                                        &card_acc_label,
+                                    )
+                                });
+                                finalize_interactive_response(ui, &card_resp, radius, tokens, false);
+
+                                // Render the delete button AFTER the card interaction so it sits on top
+                                // in hit-testing and follows the card cleanly in keyboard Tab order.
+                                let mut delete_clicked = false;
+                                if let Some(slot) = delete_slot_rect {
+                                    let del_resp = ui
+                                        .put(
+                                            slot,
+                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                .font_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_coral)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(20.0, 20.0))
+                                                .padding(egui::vec2(4.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Delete PR review: {title_text}"
+                                                )),
+                                        )
+                                        .on_hover_text("Delete PR review");
+                                    if del_resp.clicked() {
+                                        delete_clicked = true;
+                                    }
+                                }
 
                                 if delete_clicked {
                                     actions.delete_mission = Some(mission.id);
-                                } else if card.response.interact(Sense::click()).clicked() {
+                                } else if card_resp.clicked() {
                                     actions.select_mission = Some(mission.id);
                                 }
                                 ui.add_space(6.0);
@@ -385,26 +411,12 @@ fn calm_status_label(status: MissionStatus) -> &'static str {
 }
 
 fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> egui::Response {
-    let fill = if active {
-        color_with_alpha(tokens.accent_primary, 36)
-    } else {
-        tokens.bg_surface_elevated
-    };
-    let stroke = if active {
-        Stroke::new(1.2, tokens.accent_primary)
-    } else {
-        Stroke::new(1.0, tokens.border_subtle)
-    };
-    let text_col = if active {
-        tokens.text_primary
-    } else {
-        tokens.text_secondary
-    };
     ui.add(
-        egui::Button::new(RichText::new(label).size(12.0).strong().color(text_col))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(8))
+        StyledButton::new(tokens, label, ButtonTone::Secondary)
+            .font_size(12.0)
+            .strong()
+            .selected(active)
+            .corner_radius(8)
             .min_size(egui::vec2(ui.available_width(), 32.0)),
     )
 }
@@ -418,7 +430,12 @@ fn nav_button_with_dot(
 ) -> egui::Response {
     let resp = nav_button(ui, tokens, label, active);
     if ui.is_rect_visible(resp.rect) {
-        let dot_center = egui::Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y);
+        let press_y = if resp.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        };
+        let dot_center = egui::Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y + press_y);
         ui.painter().circle_filled(dot_center, 3.8, dot_color);
     }
     resp

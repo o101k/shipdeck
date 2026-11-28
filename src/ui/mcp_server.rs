@@ -7,7 +7,9 @@ use crate::mcp::monitor::McpSnapshot;
 use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha};
-use super::widgets::{badge_pill, section_card};
+use super::widgets::{
+    ButtonTone, StyledButton, badge_pill, enhance_standard_focus, section_card,
+};
 
 pub struct McpServerViewState {
     pub port_input: String,
@@ -80,15 +82,10 @@ pub fn render_mcp_server(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
-                    egui::Button::new(
-                        RichText::new("<- Back to PR")
-                            .size(12.0)
-                            .color(tokens.text_secondary),
-                    )
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(110.0, 32.0)),
+                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                        .font_size(12.0)
+                        .corner_radius(8)
+                        .min_size(egui::vec2(110.0, 32.0)),
                 )
                 .clicked()
             {
@@ -271,14 +268,14 @@ fn render_status_card(
                 if ui
                     .add_enabled(
                         !is_busy,
-                        egui::Button::new(
-                            RichText::new(start_label)
-                                .size(12.5)
-                                .strong()
-                                .color(Color32::WHITE),
+                        StyledButton::new(
+                            tokens,
+                            start_label,
+                            ButtonTone::SolidAccent(tokens.accent_mint),
                         )
-                        .fill(tokens.accent_mint)
-                        .corner_radius(CornerRadius::same(8))
+                        .font_size(12.5)
+                        .strong()
+                        .corner_radius(8)
                         .min_size(egui::vec2(115.0, 32.0)),
                     )
                     .clicked()
@@ -291,18 +288,14 @@ fn render_status_card(
                 && ui
                     .add_enabled(
                         !is_busy,
-                        egui::Button::new(
-                            RichText::new("Stop")
-                                .size(12.5)
-                                .strong()
-                                .color(tokens.accent_coral),
+                        StyledButton::new(
+                            tokens,
+                            "Stop",
+                            ButtonTone::SoftAccent(tokens.accent_coral),
                         )
-                        .fill(color_with_alpha(tokens.accent_coral, 24))
-                        .stroke(Stroke::new(
-                            1.0,
-                            color_with_alpha(tokens.accent_coral, 110),
-                        ))
-                        .corner_radius(CornerRadius::same(8))
+                        .font_size(12.5)
+                        .strong()
+                        .corner_radius(8)
                         .min_size(egui::vec2(82.0, 32.0)),
                     )
                     .clicked()
@@ -318,16 +311,12 @@ fn render_status_card(
             if ui
                 .add_enabled(
                     !is_busy,
-                    egui::Button::new(
-                        RichText::new(restart_label)
-                            .size(12.5)
-                            .strong()
-                            .color(tokens.text_primary),
-                    )
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(96.0, 32.0)),
+                    StyledButton::new(tokens, restart_label, ButtonTone::Secondary)
+                        .font_size(12.5)
+                        .strong()
+                        .text_color(tokens.text_primary)
+                        .corner_radius(8)
+                        .min_size(egui::vec2(96.0, 32.0)),
                 )
                 .clicked()
             {
@@ -356,47 +345,50 @@ fn render_settings_card(
         );
         ui.add_space(8.0);
 
-        if ui
-            .checkbox(
-                &mut data.settings.mcp_autostart,
-                RichText::new("Auto-start background server when SquadDeck opens")
-                    .size(12.5)
-                    .color(tokens.text_primary),
-            )
-            .changed()
-        {
+        let autostart_cb = ui.checkbox(
+            &mut data.settings.mcp_autostart,
+            RichText::new("Auto-start background server when SquadDeck opens")
+                .size(12.5)
+                .color(tokens.text_primary),
+        );
+        enhance_standard_focus(ui, &autostart_cb, 4, tokens);
+        if autostart_cb.changed() {
             actions.dirty = true;
         }
 
         ui.add_space(10.0);
 
         ui.horizontal(|ui| {
-            ui.label(
+            let port_lbl = ui.label(
                 RichText::new("Localhost Port")
                     .size(12.5)
                     .strong()
                     .color(tokens.text_secondary),
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut state.port_input)
-                    .desired_width(90.0)
-                    .margin(Margin::symmetric(8, 5)),
-            );
-            if ui
+            let port_resp = ui
+                .add(
+                    egui::TextEdit::singleline(&mut state.port_input)
+                        .desired_width(90.0)
+                        .margin(Margin::symmetric(8, 5)),
+                )
+                .labelled_by(port_lbl.id);
+            enhance_standard_focus(ui, &port_resp, 6, tokens);
+            let submit_port = !is_busy
+                && port_resp.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            let save_clicked = ui
                 .add_enabled(
                     !is_busy,
-                    egui::Button::new(
-                        RichText::new("Save & Restart")
-                            .size(12.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(tokens.accent_primary)
-                    .corner_radius(CornerRadius::same(7))
-                    .min_size(egui::vec2(120.0, 28.0)),
+                    StyledButton::new(tokens, "Save & Restart", ButtonTone::Primary)
+                        .font_size(12.0)
+                        .strong()
+                        .corner_radius(7)
+                        .min_size(egui::vec2(120.0, 28.0)),
                 )
-                .clicked()
-            {
+                .clicked();
+
+            if save_clicked || submit_port {
                 match state.port_input.trim().parse::<u16>() {
                     Ok(p) if p >= 1024 => {
                         actions.apply_port = Some(p);
@@ -543,14 +535,9 @@ fn render_logs_card(
                 if ui
                     .add_enabled(
                         !is_busy,
-                        egui::Button::new(
-                            RichText::new("Clear")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        )
-                        .fill(tokens.bg_surface_elevated)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(6)),
+                        StyledButton::new(tokens, "Clear", ButtonTone::Secondary)
+                            .font_size(11.5)
+                            .corner_radius(6),
                     )
                     .clicked()
                 {
@@ -559,14 +546,9 @@ fn render_logs_card(
 
                 if ui
                     .add(
-                        egui::Button::new(
-                            RichText::new("Copy Logs")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        )
-                        .fill(tokens.bg_surface_elevated)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(6)),
+                        StyledButton::new(tokens, "Copy Logs", ButtonTone::Secondary)
+                            .font_size(11.5)
+                            .corner_radius(6),
                     )
                     .clicked()
                 {
@@ -574,25 +556,41 @@ fn render_logs_card(
                     actions.toast = Some(("Copied server logs".to_string(), tokens.accent_sky));
                 }
 
-                ui.checkbox(
+                let scroll_cb = ui.checkbox(
                     &mut state.auto_scroll,
                     RichText::new("Auto-scroll")
                         .size(11.5)
                         .color(tokens.text_secondary),
                 );
+                enhance_standard_focus(ui, &scroll_cb, 4, tokens);
             });
         });
 
         ui.add_space(6.0);
 
         ui.horizontal(|ui| {
-            ui.add(
+            let filter_resp = ui.add(
                 egui::TextEdit::singleline(&mut state.log_filter)
                     .hint_text("Filter logs (e.g. tool, WARN, ERROR)...")
                     .desired_width(260.0)
                     .margin(Margin::symmetric(8, 4)),
             );
-            if !state.log_filter.is_empty() && ui.small_button("×").clicked() {
+            enhance_standard_focus(ui, &filter_resp, 6, tokens);
+            if !state.log_filter.is_empty()
+                && ui
+                    .add(
+                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                            .font_size(12.0)
+                            .text_color(tokens.text_muted)
+                            .selected_accent(tokens.accent_coral)
+                            .corner_radius(6)
+                            .min_size(egui::vec2(22.0, 22.0))
+                            .padding(egui::vec2(4.0, 2.0))
+                            .accessible_label("Clear log filter"),
+                    )
+                    .on_hover_text("Clear log filter")
+                    .clicked()
+            {
                 state.log_filter.clear();
             }
         });
@@ -672,15 +670,12 @@ fn snippet_block(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
-                    egui::Button::new(
-                        RichText::new(btn_label)
-                            .size(11.0)
-                            .color(tokens.text_secondary),
-                    )
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(6)),
+                    StyledButton::new(tokens, btn_label, ButtonTone::Secondary)
+                        .font_size(11.0)
+                        .corner_radius(6)
+                        .padding(egui::vec2(8.0, 4.0)),
                 )
+                .on_hover_text(format!("Copy {title}"))
                 .clicked()
             {
                 actions.copy_text = Some(content.to_string());

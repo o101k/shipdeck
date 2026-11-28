@@ -9,6 +9,7 @@ use egui::{
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
+use super::widgets::{ButtonTone, StyledButton, enhance_standard_focus, paint_focus_ring};
 
 /// Configuration for [`rich_text_editor`].
 #[derive(Debug, Clone, Copy)]
@@ -647,7 +648,7 @@ pub fn rich_text_editor(
         Color32::from_rgb(0xE9, 0xEC, 0xF4)
     };
 
-    Frame::new()
+    let frame_resp = Frame::new()
         .fill(tokens.bg_input)
         .stroke(Stroke::new(border_width, border_color))
         .corner_radius(CornerRadius::same(9))
@@ -997,10 +998,13 @@ pub fn rich_text_editor(
                             }
                         };
 
-                        let acc_label = if idx == 0 {
-                            config.accessible_label
+                        let acc_label_owned: Option<String> = if idx == 0 {
+                            config.accessible_label.map(str::to_string)
                         } else {
-                            None
+                            Some(match config.accessible_label {
+                                Some(label) => format!("{label} (block {})", idx + 1),
+                                None => format!("Rich text block {}", idx + 1),
+                            })
                         };
 
                         let (edit_resp, new_cursor, checkbox_toggled) = render_wysiwyg_block(
@@ -1010,8 +1014,12 @@ pub fn rich_text_editor(
                             block_id,
                             numbered_counter,
                             block_hint,
-                            acc_label,
+                            acc_label_owned.as_deref(),
                         );
+
+                        if edit_resp.gained_focus() {
+                            edit_resp.scroll_to_me(None);
+                        }
 
                         if checkbox_toggled {
                             doc_mutated = true;
@@ -1086,12 +1094,13 @@ pub fn rich_text_editor(
 
                     // Fill remaining min height with clickable canvas space that focuses the end
                     // of the last block (just like clicking empty paper in a .docx editor).
+                    // Use Sense::CLICK (non-focusable) so keyboard Tab skips the empty filler rect.
                     let used_h = (ui.cursor().top() - body_start_y).max(0.0);
                     let remaining_h = (min_body_h - used_h).max(0.0);
                     if remaining_h > 2.0 {
                         let (_, filler_resp) = ui.allocate_exact_size(
                             egui::vec2(ui.available_width(), remaining_h),
-                            Sense::click(),
+                            Sense::CLICK,
                         );
                         if filler_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -1104,6 +1113,10 @@ pub fn rich_text_editor(
                     }
                 });
         });
+
+    if is_focused {
+        paint_focus_ring(ui, frame_resp.response.rect, CornerRadius::same(9), tokens, false);
+    }
 
     // Apply any pending focus/cursor transfer AFTER all TextEdits have rendered on this
     // frame so toolbar clicks (which trigger `clicked_elsewhere()` on the TextEdit) never
@@ -1299,7 +1312,11 @@ fn render_wysiwyg_block(
                 .horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.add_space(2.0);
-                    if ui.checkbox(&mut val, "").changed() {
+                    let cb_resp = ui
+                        .checkbox(&mut val, "")
+                        .on_hover_text("Toggle checklist item");
+                    enhance_standard_focus(ui, &cb_resp, 4, tokens);
+                    if cb_resp.changed() {
                         checkbox_toggled = true;
                     }
                     render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
@@ -1540,44 +1557,21 @@ fn toolbar_btn(
     } else {
         tokens.text_secondary
     };
-    let rt = match style {
-        ToolbarGlyphStyle::Bold => RichText::new(label)
-            .size(12.0)
-            .family(semibold_family())
-            .color(icon_color),
-        ToolbarGlyphStyle::Italic => RichText::new(label)
-            .size(12.0)
-            .italics()
-            .color(icon_color),
-        ToolbarGlyphStyle::Mono => RichText::new(label)
-            .size(11.0)
-            .monospace()
-            .color(icon_color),
-        ToolbarGlyphStyle::Regular => RichText::new(label).size(13.0).color(icon_color),
+    let mut btn = StyledButton::new(tokens, label, ButtonTone::Ghost)
+        .selected(active)
+        .text_color(icon_color)
+        .corner_radius(5)
+        .min_size(egui::vec2(26.0, 24.0))
+        .padding(egui::vec2(5.0, 3.0));
+
+    btn = match style {
+        ToolbarGlyphStyle::Bold => btn.font_size(12.0).strong(),
+        ToolbarGlyphStyle::Italic => btn.font_size(12.0).italics(),
+        ToolbarGlyphStyle::Mono => btn.font_size(11.0).monospace(),
+        ToolbarGlyphStyle::Regular => btn.font_size(13.0),
     };
-    let fill = if active {
-        color_with_alpha(tokens.accent_primary, 52)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let stroke = if active {
-        Stroke::new(1.0, color_with_alpha(tokens.accent_primary, 150))
-    } else {
-        Stroke::NONE
-    };
-    let resp = ui
-        .add(
-            egui::Button::new(rt)
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(CornerRadius::same(5))
-                .min_size(egui::vec2(26.0, 24.0)),
-        )
-        .on_hover_text(tooltip);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
+
+    ui.add(btn).on_hover_text(tooltip)
 }
 
 fn toolbar_sep(ui: &mut Ui, tokens: &ThemeTokens) {

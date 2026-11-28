@@ -5,8 +5,11 @@ use crate::model::{ModelHint, OrchestrationTemplate, StageKind, SubagentBlueprin
 use crate::storage::AppData;
 
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
-use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
-use super::widgets::{badge_pill, section_card, stage_color};
+use super::theme::{ThemeTokens, color_with_alpha, darken_color, lighten_color, parse_hex_color};
+use super::widgets::{
+    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, enhance_standard_focus,
+    finalize_interactive_response, interactive_card, section_card, stage_color,
+};
 
 const SWATCHES: &[(&str, &str)] = &[
     ("Violet", "#7C5CFF"),
@@ -59,6 +62,12 @@ pub fn render_simple_templates(
         state.confirm_delete_template = false;
     }
 
+    if state.confirm_delete_template
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        state.confirm_delete_template = false;
+    }
+
     // Header: My Templates + + New Template + Duplicate + <- Back to PR
     ui.horizontal(|ui| {
         ui.label(
@@ -72,15 +81,10 @@ pub fn render_simple_templates(
 
             if ui
                 .add(
-                    egui::Button::new(
-                        RichText::new("<- Back to PR")
-                            .size(12.0)
-                            .color(tokens.text_secondary),
-                    )
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(110.0, 32.0)),
+                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                        .font_size(12.0)
+                        .corner_radius(8)
+                        .min_size(egui::vec2(110.0, 32.0)),
                 )
                 .clicked()
             {
@@ -90,15 +94,10 @@ pub fn render_simple_templates(
             if let Some(sel_id) = state.selected_template_id
                 && ui
                     .add(
-                        egui::Button::new(
-                            RichText::new("Duplicate")
-                                .size(12.0)
-                                .color(tokens.text_secondary),
-                        )
-                        .fill(tokens.bg_surface_elevated)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(8))
-                        .min_size(egui::vec2(88.0, 32.0)),
+                        StyledButton::new(tokens, "Duplicate", ButtonTone::Secondary)
+                            .font_size(12.0)
+                            .corner_radius(8)
+                            .min_size(egui::vec2(88.0, 32.0)),
                     )
                     .clicked()
                 && let Some(orig) = data.templates.iter().find(|t| t.id == sel_id).cloned()
@@ -122,15 +121,11 @@ pub fn render_simple_templates(
 
             if ui
                 .add(
-                    egui::Button::new(
-                        RichText::new("+ New Template")
-                            .size(12.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(tokens.accent_primary)
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(124.0, 32.0)),
+                    StyledButton::new(tokens, "+ New Template", ButtonTone::Primary)
+                        .font_size(12.0)
+                        .strong()
+                        .corner_radius(8)
+                        .min_size(egui::vec2(124.0, 32.0)),
                 )
                 .clicked()
             {
@@ -166,31 +161,17 @@ pub fn render_simple_templates(
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 7.0);
             for tpl in &data.templates {
                 let active = state.selected_template_id == Some(tpl.id);
-                let fill = if active {
-                    color_with_alpha(tokens.accent_primary, 38)
-                } else {
-                    tokens.bg_surface_elevated
-                };
-                let stroke = if active {
-                    Stroke::new(1.3, tokens.accent_primary)
-                } else {
-                    Stroke::new(1.0, tokens.border_subtle)
-                };
                 if ui
                     .add(
-                        egui::Button::new(
-                            RichText::new(format!("{} ({})", tpl.name, tpl.steps.len()))
-                                .size(12.0)
-                                .strong()
-                                .color(if active {
-                                    tokens.text_primary
-                                } else {
-                                    tokens.text_secondary
-                                }),
+                        StyledButton::new(
+                            tokens,
+                            format!("{} ({})", tpl.name, tpl.steps.len()),
+                            ButtonTone::Secondary,
                         )
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(16)),
+                        .font_size(12.0)
+                        .strong()
+                        .selected(active)
+                        .corner_radius(16),
                     )
                     .clicked()
                 {
@@ -224,39 +205,41 @@ pub fn render_simple_templates(
             // Template Name & 1-line Description
             section_card(ui, tokens, |ui| {
                 ui.columns(2, |cols| {
-                    cols[0].label(
+                    let name_lbl = cols[0].label(
                         RichText::new("Template Name")
                             .size(12.0)
                             .strong()
                             .color(tokens.text_secondary),
                     );
                     cols[0].add_space(3.0);
-                    if cols[0]
+                    let name_resp = cols[0]
                         .add(
                             egui::TextEdit::singleline(&mut tpl.name)
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(10, 7)),
                         )
-                        .changed()
-                    {
+                        .labelled_by(name_lbl.id);
+                    enhance_standard_focus(&cols[0], &name_resp, 6, tokens);
+                    if name_resp.changed() {
                         actions.dirty = true;
                     }
 
-                    cols[1].label(
+                    let desc_lbl = cols[1].label(
                         RichText::new("1-line Description")
                             .size(12.0)
                             .strong()
                             .color(tokens.text_secondary),
                     );
                     cols[1].add_space(3.0);
-                    if cols[1]
+                    let desc_resp = cols[1]
                         .add(
                             egui::TextEdit::singleline(&mut tpl.description)
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(10, 7)),
                         )
-                        .changed()
-                    {
+                        .labelled_by(desc_lbl.id);
+                    enhance_standard_focus(&cols[1], &desc_resp, 6, tokens);
+                    if desc_resp.changed() {
                         actions.dirty = true;
                     }
                 });
@@ -329,30 +312,46 @@ pub fn render_simple_templates(
                             // Header row: [BADGE] Name — Wave N · StageKind + Wave -/+ buttons
                             let mut row_clicked = false;
                             ui.horizontal(|ui| {
-                                let header_resp = ui
-                                    .horizontal(|ui| {
-                                        badge_pill(ui, &tpl.steps[idx].badge_code, accent);
-                                        ui.label(
-                                            RichText::new(&tpl.steps[idx].name)
-                                                .size(13.0)
-                                                .strong()
-                                                .color(tokens.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "— Wave {} · {}",
-                                                tpl.steps[idx].wave,
-                                                tpl.steps[idx].stage_kind.label()
-                                            ))
-                                            .size(11.5)
-                                            .color(tokens.text_muted),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if header_resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
+                                let header_label =
+                                    format!("Toggle agent details: {}", tpl.steps[idx].name);
+                                let header_resp = interactive_card(
+                                    ui,
+                                    tokens,
+                                    InteractiveCardStyle::new(accent)
+                                        .selected(is_expanded)
+                                        .corner_radius(7)
+                                        .inner_margin(Margin::symmetric(6, 3))
+                                        .fill_width(false)
+                                        .idle_fill(Color32::TRANSPARENT)
+                                        .idle_border(Color32::TRANSPARENT),
+                                    &header_label,
+                                    |ui| {
+                                        ui.horizontal(|ui| {
+                                            badge_pill(ui, &tpl.steps[idx].badge_code, accent);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&tpl.steps[idx].name)
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(tokens.text_primary),
+                                                )
+                                                .selectable(false),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "— Wave {} · {}",
+                                                        tpl.steps[idx].wave,
+                                                        tpl.steps[idx].stage_kind.label()
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(tokens.text_muted),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        });
+                                    },
+                                );
                                 if header_resp.clicked() {
                                     row_clicked = true;
                                 }
@@ -364,14 +363,15 @@ pub fn render_simple_templates(
                                         let expand_txt = if is_expanded { "Done" } else { "Edit" };
                                         if ui
                                             .add(
-                                                egui::Button::new(
-                                                    RichText::new(expand_txt)
-                                                        .size(11.0)
-                                                        .color(tokens.text_secondary),
+                                                StyledButton::new(
+                                                    tokens,
+                                                    expand_txt,
+                                                    ButtonTone::Secondary,
                                                 )
-                                                .fill(tokens.bg_input)
-                                                .stroke(Stroke::new(0.8, tokens.border_subtle))
-                                                .corner_radius(CornerRadius::same(6)),
+                                                .font_size(11.0)
+                                                .fill_override(tokens.bg_input)
+                                                .corner_radius(6)
+                                                .padding(egui::vec2(8.0, 4.0)),
                                             )
                                             .clicked()
                                         {
@@ -381,13 +381,18 @@ pub fn render_simple_templates(
                                         if ui
                                             .add_enabled(
                                                 tpl.steps[idx].wave < 9,
-                                                egui::Button::new(
-                                                    RichText::new("Wave +").size(10.5),
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Wave +",
+                                                    ButtonTone::Secondary,
                                                 )
-                                                .fill(tokens.bg_input)
-                                                .stroke(Stroke::new(0.8, tokens.border_subtle))
-                                                .corner_radius(CornerRadius::same(6)),
+                                                .font_size(10.5)
+                                                .fill_override(tokens.bg_input)
+                                                .corner_radius(6)
+                                                .padding(egui::vec2(7.0, 4.0)),
                                             )
+                                            .on_hover_text("Move agent to a later wave")
+                                            .on_disabled_hover_text("Already at maximum wave (9)")
                                             .clicked()
                                         {
                                             tpl.steps[idx].wave = (tpl.steps[idx].wave + 1).min(9);
@@ -397,13 +402,18 @@ pub fn render_simple_templates(
                                         if ui
                                             .add_enabled(
                                                 tpl.steps[idx].wave > 1,
-                                                egui::Button::new(
-                                                    RichText::new("Wave -").size(10.5),
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Wave -",
+                                                    ButtonTone::Secondary,
                                                 )
-                                                .fill(tokens.bg_input)
-                                                .stroke(Stroke::new(0.8, tokens.border_subtle))
-                                                .corner_radius(CornerRadius::same(6)),
+                                                .font_size(10.5)
+                                                .fill_override(tokens.bg_input)
+                                                .corner_radius(6)
+                                                .padding(egui::vec2(7.0, 4.0)),
                                             )
+                                            .on_hover_text("Move agent to an earlier wave")
+                                            .on_disabled_hover_text("Already at Wave 1")
                                             .clicked()
                                         {
                                             tpl.steps[idx].wave = (tpl.steps[idx].wave - 1).max(1);
@@ -430,35 +440,37 @@ pub fn render_simple_templates(
 
                                 let step = &mut tpl.steps[idx];
                                 ui.columns(2, |cols| {
-                                    cols[0].label(
+                                    let agent_name_lbl = cols[0].label(
                                         RichText::new("Agent Name")
                                             .size(11.5)
                                             .strong()
                                             .color(tokens.text_secondary),
                                     );
-                                    if cols[0]
+                                    let agent_name_resp = cols[0]
                                         .add(
                                             egui::TextEdit::singleline(&mut step.name)
                                                 .desired_width(f32::INFINITY),
                                         )
-                                        .changed()
-                                    {
+                                        .labelled_by(agent_name_lbl.id);
+                                    enhance_standard_focus(&cols[0], &agent_name_resp, 6, tokens);
+                                    if agent_name_resp.changed() {
                                         actions.dirty = true;
                                     }
 
-                                    cols[1].label(
+                                    let role_lbl = cols[1].label(
                                         RichText::new("Role")
                                             .size(11.5)
                                             .strong()
                                             .color(tokens.text_secondary),
                                     );
-                                    if cols[1]
+                                    let role_resp = cols[1]
                                         .add(
                                             egui::TextEdit::singleline(&mut step.role)
                                                 .desired_width(f32::INFINITY),
                                         )
-                                        .changed()
-                                    {
+                                        .labelled_by(role_lbl.id);
+                                    enhance_standard_focus(&cols[1], &role_resp, 6, tokens);
+                                    if role_resp.changed() {
                                         actions.dirty = true;
                                     }
                                 });
@@ -493,15 +505,15 @@ pub fn render_simple_templates(
                                 let adv_arrow = if state.advanced_step_open { "^" } else { "v" };
                                 if ui
                                     .add(
-                                        egui::Button::new(
-                                            RichText::new(format!(
-                                                "Advanced step settings {adv_arrow}"
-                                            ))
-                                            .size(11.5)
-                                            .color(tokens.text_secondary),
+                                        StyledButton::new(
+                                            tokens,
+                                            format!("Advanced step settings {adv_arrow}"),
+                                            ButtonTone::Ghost,
                                         )
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
+                                        .font_size(11.5)
+                                        .selected(state.advanced_step_open)
+                                        .corner_radius(6)
+                                        .padding(egui::vec2(8.0, 4.0)),
                                     )
                                     .clicked()
                                 {
@@ -511,74 +523,87 @@ pub fn render_simple_templates(
                                 if state.advanced_step_open {
                                     ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(
+                                        let stage_lbl = ui.label(
                                             RichText::new("Stage:")
                                                 .size(11.5)
                                                 .color(tokens.text_secondary),
                                         );
-                                        egui::ComboBox::from_id_salt(("tpl_step_stage", step.id))
-                                            .selected_text(step.stage_kind.label())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for kind in StageKind::all() {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut step.stage_kind,
-                                                            *kind,
-                                                            kind.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        actions.dirty = true;
-                                                    }
+                                        let stage_resp = egui::ComboBox::from_id_salt((
+                                            "tpl_step_stage",
+                                            step.id,
+                                        ))
+                                        .selected_text(step.stage_kind.label())
+                                        .width(120.0)
+                                        .show_ui(ui, |ui| {
+                                            for kind in StageKind::all() {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut step.stage_kind,
+                                                        *kind,
+                                                        kind.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    actions.dirty = true;
                                                 }
-                                            });
+                                            }
+                                        })
+                                        .response
+                                        .labelled_by(stage_lbl.id);
+                                        enhance_standard_focus(ui, &stage_resp, 6, tokens);
 
-                                        ui.label(
+                                        let model_lbl = ui.label(
                                             RichText::new("Model:")
                                                 .size(11.5)
                                                 .color(tokens.text_secondary),
                                         );
-                                        egui::ComboBox::from_id_salt(("tpl_step_model", step.id))
-                                            .selected_text(step.model_hint.label())
-                                            .width(115.0)
-                                            .show_ui(ui, |ui| {
-                                                for hint in ModelHint::all() {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut step.model_hint,
-                                                            *hint,
-                                                            hint.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        actions.dirty = true;
-                                                    }
+                                        let model_resp = egui::ComboBox::from_id_salt((
+                                            "tpl_step_model",
+                                            step.id,
+                                        ))
+                                        .selected_text(step.model_hint.label())
+                                        .width(115.0)
+                                        .show_ui(ui, |ui| {
+                                            for hint in ModelHint::all() {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut step.model_hint,
+                                                        *hint,
+                                                        hint.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    actions.dirty = true;
                                                 }
-                                            });
+                                            }
+                                        })
+                                        .response
+                                        .labelled_by(model_lbl.id);
+                                        enhance_standard_focus(ui, &model_resp, 6, tokens);
 
-                                        if ui
-                                            .checkbox(&mut step.can_edit_files, "Can edit files")
-                                            .changed()
-                                        {
+                                        let edit_cb = ui
+                                            .checkbox(&mut step.can_edit_files, "Can edit files");
+                                        enhance_standard_focus(ui, &edit_cb, 4, tokens);
+                                        if edit_cb.changed() {
                                             actions.dirty = true;
                                         }
                                     });
 
                                     ui.add_space(6.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(
+                                        let badge_lbl = ui.label(
                                             RichText::new("Badge:")
                                                 .size(11.5)
                                                 .color(tokens.text_secondary),
                                         );
-                                        if ui
+                                        let badge_resp = ui
                                             .add(
                                                 egui::TextEdit::singleline(&mut step.badge_code)
                                                     .desired_width(56.0),
                                             )
-                                            .changed()
-                                        {
+                                            .labelled_by(badge_lbl.id);
+                                        enhance_standard_focus(ui, &badge_resp, 6, tokens);
+                                        if badge_resp.changed() {
                                             step.badge_code =
                                                 step.badge_code.chars().take(4).collect();
                                             actions.dirty = true;
@@ -594,20 +619,10 @@ pub fn render_simple_templates(
                                                 .unwrap_or(tokens.accent_primary);
                                             let selected =
                                                 step.accent_hex.eq_ignore_ascii_case(hex);
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(RichText::new(" ").size(10.0))
-                                                        .fill(col)
-                                                        .stroke(if selected {
-                                                            Stroke::new(2.0, tokens.text_primary)
-                                                        } else {
-                                                            Stroke::new(1.0, tokens.border_subtle)
-                                                        })
-                                                        .corner_radius(CornerRadius::same(9))
-                                                        .min_size(egui::vec2(18.0, 18.0)),
-                                                )
-                                                .on_hover_text(*label)
-                                                .clicked()
+                                            if color_swatch_button(
+                                                ui, tokens, label, col, selected,
+                                            )
+                                            .clicked()
                                             {
                                                 step.accent_hex = (*hex).to_string();
                                                 actions.dirty = true;
@@ -665,12 +680,14 @@ pub fn render_simple_templates(
                                     ui.horizontal(|ui| {
                                         if ui
                                             .add(
-                                                egui::Button::new(
-                                                    RichText::new("Duplicate Agent").size(11.5),
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Duplicate Agent",
+                                                    ButtonTone::Secondary,
                                                 )
-                                                .fill(tokens.bg_surface)
-                                                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                                .corner_radius(CornerRadius::same(6)),
+                                                .font_size(11.5)
+                                                .fill_override(tokens.bg_surface)
+                                                .corner_radius(6),
                                             )
                                             .clicked()
                                         {
@@ -679,17 +696,13 @@ pub fn render_simple_templates(
 
                                         if ui
                                             .add(
-                                                egui::Button::new(
-                                                    RichText::new("Delete Agent")
-                                                        .size(11.5)
-                                                        .color(tokens.accent_coral),
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Delete Agent",
+                                                    ButtonTone::SoftAccent(tokens.accent_coral),
                                                 )
-                                                .fill(color_with_alpha(tokens.accent_coral, 20))
-                                                .stroke(Stroke::new(
-                                                    1.0,
-                                                    color_with_alpha(tokens.accent_coral, 95),
-                                                ))
-                                                .corner_radius(CornerRadius::same(6)),
+                                                .font_size(11.5)
+                                                .corner_radius(6),
                                             )
                                             .clicked()
                                         {
@@ -727,57 +740,59 @@ pub fn render_simple_templates(
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
 
-                    ui.menu_button(
-                        RichText::new("+ Add Preset Agent v")
-                            .size(12.0)
-                            .strong()
-                            .color(tokens.accent_primary),
-                        |ui| {
-                            for bp in &blueprints_snapshot {
-                                let label =
-                                    format!("[{}] {} — {}", bp.badge_code, bp.name, bp.role);
-                                if ui.button(label).clicked() {
-                                    let new_step = SubagentStep {
-                                        id: Uuid::new_v4(),
-                                        blueprint_id: Some(bp.id),
-                                        name: bp.name.clone(),
-                                        role: bp.role.clone(),
-                                        badge_code: bp.badge_code.clone(),
-                                        accent_hex: bp.accent_hex.clone(),
-                                        wave: next_wave.clamp(1, 9),
-                                        stage_kind: bp.default_stage_kind,
-                                        model_hint: bp.default_model_hint,
-                                        objective: bp.objective.clone(),
-                                        output_contract: bp.output_contract.clone(),
-                                        guardrails: bp.guardrails.clone(),
-                                        can_edit_files: bp.can_edit_files,
-                                        max_iterations: if bp.default_stage_kind
-                                            == StageKind::VerifierLoop
-                                        {
-                                            2
-                                        } else {
-                                            1
-                                        },
-                                    };
-                                    state.expanded_step_id = Some(new_step.id);
-                                    tpl.steps.push(new_step);
-                                    actions.dirty = true;
-                                    actions.toast = Some((
-                                        format!("Added {}", bp.name),
-                                        tokens.accent_sky,
-                                    ));
-                                    ui.close();
+                    let menu_resp = ui
+                        .menu_button(
+                            RichText::new("+ Add Preset Agent v")
+                                .size(12.0)
+                                .strong()
+                                .color(tokens.accent_primary),
+                            |ui| {
+                                for bp in &blueprints_snapshot {
+                                    let label =
+                                        format!("[{}] {} — {}", bp.badge_code, bp.name, bp.role);
+                                    if ui.button(label).clicked() {
+                                        let new_step = SubagentStep {
+                                            id: Uuid::new_v4(),
+                                            blueprint_id: Some(bp.id),
+                                            name: bp.name.clone(),
+                                            role: bp.role.clone(),
+                                            badge_code: bp.badge_code.clone(),
+                                            accent_hex: bp.accent_hex.clone(),
+                                            wave: next_wave.clamp(1, 9),
+                                            stage_kind: bp.default_stage_kind,
+                                            model_hint: bp.default_model_hint,
+                                            objective: bp.objective.clone(),
+                                            output_contract: bp.output_contract.clone(),
+                                            guardrails: bp.guardrails.clone(),
+                                            can_edit_files: bp.can_edit_files,
+                                            max_iterations: if bp.default_stage_kind
+                                                == StageKind::VerifierLoop
+                                            {
+                                                2
+                                            } else {
+                                                1
+                                            },
+                                        };
+                                        state.expanded_step_id = Some(new_step.id);
+                                        tpl.steps.push(new_step);
+                                        actions.dirty = true;
+                                        actions.toast = Some((
+                                            format!("Added {}", bp.name),
+                                            tokens.accent_sky,
+                                        ));
+                                        ui.close();
+                                    }
                                 }
-                            }
-                        },
-                    );
+                            },
+                        )
+                        .response;
+                    enhance_standard_focus(ui, &menu_resp, 6, tokens);
 
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("+ Add Custom Agent").size(12.0))
-                                .fill(tokens.bg_surface_elevated)
-                                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                .corner_radius(CornerRadius::same(7)),
+                            StyledButton::new(tokens, "+ Add Custom Agent", ButtonTone::Secondary)
+                                .font_size(12.0)
+                                .corner_radius(7),
                         )
                         .clicked()
                     {
@@ -809,36 +824,39 @@ pub fn render_simple_templates(
                         if state.confirm_delete_template {
                             if ui
                                 .add(
-                                    egui::Button::new(
-                                        RichText::new("Confirm Delete")
-                                            .size(11.5)
-                                            .strong()
-                                            .color(Color32::WHITE),
+                                    StyledButton::new(
+                                        tokens,
+                                        "Confirm Delete",
+                                        ButtonTone::SolidAccent(tokens.accent_coral),
                                     )
-                                    .fill(tokens.accent_coral)
-                                    .corner_radius(CornerRadius::same(7)),
+                                    .font_size(11.5)
+                                    .strong()
+                                    .corner_radius(7),
                                 )
                                 .clicked()
                             {
                                 delete_tpl_now = true;
                             }
-                            if ui.small_button("Cancel").clicked() {
+                            if ui
+                                .add(
+                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                        .font_size(11.5)
+                                        .corner_radius(7),
+                                )
+                                .clicked()
+                            {
                                 state.confirm_delete_template = false;
                             }
                         } else if ui
                             .add_enabled(
                                 can_delete_tpl,
-                                egui::Button::new(
-                                    RichText::new("Delete Template")
-                                        .size(11.5)
-                                        .color(tokens.accent_coral),
+                                StyledButton::new(
+                                    tokens,
+                                    "Delete Template",
+                                    ButtonTone::SoftAccent(tokens.accent_coral),
                                 )
-                                .fill(color_with_alpha(tokens.accent_coral, 20))
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    color_with_alpha(tokens.accent_coral, 95),
-                                ))
-                                .corner_radius(CornerRadius::same(7)),
+                                .font_size(11.5)
+                                .corner_radius(7),
                             )
                             .on_disabled_hover_text("At least one template is required.")
                             .clicked()
@@ -866,4 +884,50 @@ pub fn render_simple_templates(
     }
 
     actions
+}
+
+fn color_swatch_button(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    label: &str,
+    color: Color32,
+    selected: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+    let enabled = ui.is_enabled();
+    let acc_label = format!("Color: {label}");
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, &acc_label));
+
+    let radius = CornerRadius::same(10);
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && resp.hovered();
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let fill = if pressed {
+            darken_color(color, 0.18)
+        } else if hovered {
+            lighten_color(color, 0.12)
+        } else {
+            color
+        };
+        let paint_rect = if pressed {
+            rect.shrink(1.5)
+        } else if hovered {
+            rect.expand(0.5)
+        } else {
+            rect
+        };
+        let stroke = if selected {
+            Stroke::new(2.0, tokens.text_primary)
+        } else if hovered || pressed {
+            Stroke::new(1.5, tokens.text_primary)
+        } else {
+            Stroke::new(1.0, tokens.border_subtle)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(paint_rect, radius, fill);
+        painter.rect_stroke(paint_rect, radius, stroke, egui::StrokeKind::Inside);
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, true);
+    resp.on_hover_text(label)
 }

@@ -146,6 +146,36 @@ impl ThemeTokens {
             accent_coral: Color32::from_rgb(0xE1, 0x1D, 0x48),
         }
     }
+
+    pub fn hover_surface(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(0x27, 0x2F, 0x3F)
+        } else {
+            Color32::from_rgb(0xE4, 0xE8, 0xF2)
+        }
+    }
+
+    pub fn pressed_surface(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(0x2E, 0x37, 0x4A)
+        } else {
+            Color32::from_rgb(0xD7, 0xDD, 0xEC)
+        }
+    }
+
+    /// High-contrast keyboard focus ring color.
+    /// Uses a contrasting ring when drawn around solid accent-filled buttons so focus stays unmistakable.
+    pub fn focus_ring_color(&self, on_filled_accent: bool) -> Color32 {
+        if on_filled_accent {
+            if self.is_dark {
+                Color32::from_rgb(0xE0, 0xE7, 0xFF)
+            } else {
+                Color32::from_rgb(0x1E, 0x1B, 0x4B)
+            }
+        } else {
+            self.border_focus
+        }
+    }
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
@@ -196,8 +226,9 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
     visuals.code_bg_color = t.bg_input;
     visuals.override_text_color = Some(t.text_primary);
     visuals.hyperlink_color = t.accent_sky;
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     visuals.selection.bg_fill = color_with_alpha(t.accent_primary, 75);
-    visuals.selection.stroke = Stroke::new(1.0, t.accent_primary);
+    visuals.selection.stroke = Stroke::new(1.5, t.border_focus);
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.window_stroke = Stroke::new(1.0, t.border_subtle);
     visuals.menu_corner_radius = CornerRadius::same(8);
@@ -221,25 +252,24 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, t.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
-    visuals.widgets.hovered.bg_fill = if t.is_dark {
-        Color32::from_rgb(0x27, 0x2F, 0x3F)
-    } else {
-        Color32::from_rgb(0xE4, 0xE8, 0xF2)
-    };
+    visuals.widgets.hovered.bg_fill = t.hover_surface();
     visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.accent_primary);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2, t.accent_primary);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, t.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
 
-    visuals.widgets.active.bg_fill = color_with_alpha(t.accent_primary, 45);
+    visuals.widgets.active.bg_fill = color_with_alpha(
+        t.accent_primary,
+        if t.is_dark { 62 } else { 48 },
+    );
     visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, t.border_focus);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.8, t.border_focus);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, t.text_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
-    visuals.widgets.open.bg_fill = t.bg_surface_elevated;
-    visuals.widgets.open.weak_bg_fill = t.bg_surface_elevated;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, t.border_focus);
+    visuals.widgets.open.bg_fill = t.hover_surface();
+    visuals.widgets.open.weak_bg_fill = t.hover_surface();
+    visuals.widgets.open.bg_stroke = Stroke::new(1.3, t.border_focus);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, t.text_primary);
     visuals.widgets.open.corner_radius = CornerRadius::same(6);
 
@@ -261,4 +291,24 @@ pub fn parse_hex_color(hex: &str) -> Option<Color32> {
 
 pub fn color_with_alpha(c: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+pub fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let r = (f32::from(a.r()) * inv + f32::from(b.r()) * t).round() as u8;
+    let g = (f32::from(a.g()) * inv + f32::from(b.g()) * t).round() as u8;
+    let bl = (f32::from(a.b()) * inv + f32::from(b.b()) * t).round() as u8;
+    let al = (f32::from(a.a()) * inv + f32::from(b.a()) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(r, g, bl, al)
+}
+
+pub fn lighten_color(c: Color32, amount: f32) -> Color32 {
+    let mixed = blend_color(c, Color32::WHITE, amount);
+    Color32::from_rgba_unmultiplied(mixed.r(), mixed.g(), mixed.b(), c.a())
+}
+
+pub fn darken_color(c: Color32, amount: f32) -> Color32 {
+    let mixed = blend_color(c, Color32::BLACK, amount);
+    Color32::from_rgba_unmultiplied(mixed.r(), mixed.g(), mixed.b(), c.a())
 }
