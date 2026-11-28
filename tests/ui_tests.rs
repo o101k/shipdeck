@@ -580,6 +580,17 @@ fn keyboard_navigation_focus_activation_and_step_shortcuts() {
         AutonomyLevel::Autonomous
     );
 
+    // 3b. Focusing a stepper card and pressing Enter navigates to that wizard step
+    harness.get_by_label("1. Repo").focus();
+    harness.run();
+    assert!(harness.get_by_label("1. Repo").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
     // 4. Cmd/Ctrl+1/2/3 jump cleanly between Wizard steps
     harness
         .ctx

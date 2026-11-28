@@ -257,7 +257,9 @@ pub fn render_command_palette(
                             }
                         });
 
-                        let row_resp = prepared.allocate_space(ui).interact(Sense::CLICK);
+                        let outer_rect =
+                            prepared.frame.outer_rect(prepared.content_ui.min_rect());
+                        let row_resp = ui.allocate_rect(outer_rect, Sense::CLICK);
                         let hovered = row_resp.hovered();
                         let pressed = row_resp.is_pointer_button_down_on();
 

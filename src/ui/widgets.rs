@@ -567,7 +567,10 @@ fn interactive_card_with_label_id(
     }
     let label_id = add_contents(&mut prepared.content_ui);
 
-    let resp = prepared.allocate_space(ui).interact(Sense::click());
+    // Allocate directly with Sense::click() in one call (avoiding Frame::allocate_space's
+    // Sense::hover(), which would call ignore_focus and clear keyboard focus each frame).
+    let outer_rect = prepared.frame.outer_rect(prepared.content_ui.min_rect());
+    let resp = ui.allocate_rect(outer_rect, Sense::click());
     let enabled = ui.is_enabled();
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();
@@ -718,7 +721,8 @@ pub fn selectable_accent_card(
         .set_min_width(prepared.content_ui.available_width());
     add_contents(&mut prepared.content_ui);
 
-    let resp = prepared.allocate_space(ui).interact(Sense::click());
+    let outer_rect = prepared.frame.outer_rect(prepared.content_ui.min_rect());
+    let resp = ui.allocate_rect(outer_rect, Sense::click());
     let hovered = resp.enabled() && resp.hovered();
     let pressed = resp.enabled() && resp.is_pointer_button_down_on();
 

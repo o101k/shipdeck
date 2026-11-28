@@ -283,7 +283,9 @@ pub fn render_left_rail(
                                     );
                                 });
 
-                                let card_resp = prepared.allocate_space(ui).interact(Sense::click());
+                                let outer_rect =
+                                    prepared.frame.outer_rect(prepared.content_ui.min_rect());
+                                let card_resp = ui.allocate_rect(outer_rect, Sense::click());
                                 let hovered = card_resp.enabled() && card_resp.hovered();
                                 let pressed =
                                     card_resp.enabled() && card_resp.is_pointer_button_down_on();
