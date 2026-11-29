@@ -243,10 +243,13 @@ pub fn render_ports_config(
                                 actions.kill_port = Some(port);
                             }
                             Err(err) => {
-                                state.validation_error = Some(err.clone());
+                                state.validation_error = Some(err);
                                 state.error_trigger = state.error_trigger.wrapping_add(1).max(1);
                                 request_focus_slot(ui.ctx(), FOCUS_SLOT_PORTS_INPUT);
-                                actions.toast = Some((err, tokens.accent_coral));
+                                actions.toast = Some((
+                                    "Invalid port — enter a number from 1 to 65535.".to_string(),
+                                    tokens.accent_coral,
+                                ));
                             }
                         }
                     }
