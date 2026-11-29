@@ -216,9 +216,9 @@ pub fn right_aligned_horizontal<R>(
 ) -> R {
     let id = ui.make_persistent_id(id_salt);
     let last_w = ui.ctx().data(|d| d.get_temp::<f32>(id));
-    let avail = ui.available_width();
+    let avail = ui.available_size_before_wrap().x;
     if let Some(w) = last_w {
-        let pad = (avail - w).max(0.0);
+        let pad = (avail - w - 1.0).max(0.0);
         if pad > 0.0 {
             ui.add_space(pad);
         }
