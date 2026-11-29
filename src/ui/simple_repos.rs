@@ -9,8 +9,16 @@ use crate::presets;
 use crate::storage::AppData;
 
 use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
-use super::theme::{ThemeTokens, color_with_alpha};
-use super::widgets::{badge_pill, pill_chip, section_card};
+use super::theme::ThemeTokens;
+use super::widgets::{
+    ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
+    consume_escape_in_workspace, enhance_standard_focus, pill_chip, request_focus_slot,
+    request_form_entry_focus, right_aligned_horizontal, section_card,
+};
+
+const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
+const FOCUS_SLOT_DELETE_REPO: &str = "repos_delete_btn";
+const FOCUS_SLOT_DELETE_REPO_CANCEL: &str = "repos_delete_cancel_btn";
 
 #[derive(Default)]
 pub struct SimpleReposState {
@@ -60,6 +68,11 @@ pub fn render_simple_repos(
         state.confirm_delete = false;
     }
 
+    if state.confirm_delete && consume_escape_in_workspace(ui) {
+        state.confirm_delete = false;
+        request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
+    }
+
     // Header: My Repos + + Add Repo + <- Back to PR
     ui.horizontal(|ui| {
         ui.label(
@@ -68,37 +81,16 @@ pub fn render_simple_repos(
                 .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        right_aligned_horizontal(ui, "repos_header_actions", |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
 
             if ui
                 .add(
-                    egui::Button::new(
-                        RichText::new("<- Back to PR")
-                            .size(12.0)
-                            .color(tokens.text_secondary),
-                    )
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(110.0, 32.0)),
-                )
-                .clicked()
-            {
-                actions.back_to_pr = true;
-            }
-
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("+ Add Repo")
-                            .size(12.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(tokens.accent_primary)
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(105.0, 32.0)),
+                    StyledButton::new(tokens, "+ Add Repo", ButtonTone::Primary)
+                        .font_size(12.0)
+                        .strong()
+                        .corner_radius(8)
+                        .min_size(egui::vec2(105.0, 32.0)),
                 )
                 .clicked()
             {
@@ -113,8 +105,21 @@ pub fn render_simple_repos(
                 });
                 state.selected_repo_id = Some(id);
                 state.confirm_delete = false;
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
                 actions.dirty = true;
                 actions.toast = Some(("Added new repo".to_string(), tokens.accent_mint));
+            }
+
+            if ui
+                .add(
+                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                        .font_size(12.0)
+                        .corner_radius(8)
+                        .min_size(egui::vec2(110.0, 32.0)),
+                )
+                .clicked()
+            {
+                actions.back_to_pr = true;
             }
         });
     });
@@ -127,31 +132,13 @@ pub fn render_simple_repos(
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 7.0);
             for repo in &data.repos {
                 let active = state.selected_repo_id == Some(repo.id);
-                let fill = if active {
-                    color_with_alpha(tokens.accent_primary, 38)
-                } else {
-                    tokens.bg_surface_elevated
-                };
-                let stroke = if active {
-                    Stroke::new(1.3, tokens.accent_primary)
-                } else {
-                    Stroke::new(1.0, tokens.border_subtle)
-                };
                 if ui
                     .add(
-                        egui::Button::new(
-                            RichText::new(&repo.name)
-                                .size(12.5)
-                                .strong()
-                                .color(if active {
-                                    tokens.text_primary
-                                } else {
-                                    tokens.text_secondary
-                                }),
-                        )
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(16)),
+                        StyledButton::new(tokens, &repo.name, ButtonTone::Secondary)
+                            .font_size(12.5)
+                            .strong()
+                            .selected(active)
+                            .corner_radius(16),
                     )
                     .clicked()
                 {
@@ -198,25 +185,28 @@ pub fn render_simple_repos(
 
                 // Row 1: Repo Name + Default Template
                 ui.columns(2, |cols| {
-                    cols[0].label(
+                    let name_lbl = cols[0].label(
                         RichText::new("Repo Name")
                             .size(12.0)
                             .strong()
                             .color(tokens.text_secondary),
                     );
                     cols[0].add_space(3.0);
-                    if cols[0]
+                    let name_resp = cols[0]
                         .add(
                             egui::TextEdit::singleline(&mut repo.name)
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(10, 7)),
                         )
-                        .changed()
-                    {
+                        .labelled_by(name_lbl.id);
+                    enhance_standard_focus(&cols[0], &name_resp, 6, tokens);
+                    claim_form_entry_focus(&cols[0], &name_resp);
+                    claim_focus_slot(&cols[0], &name_resp, FOCUS_SLOT_REPO_NAME);
+                    if name_resp.changed() {
                         actions.dirty = true;
                     }
 
-                    cols[1].label(
+                    let tpl_lbl = cols[1].label(
                         RichText::new("Default Template")
                             .size(12.0)
                             .strong()
@@ -228,7 +218,7 @@ pub fn render_simple_repos(
                         .and_then(|id| templates_snapshot.iter().find(|t| t.id == id))
                         .map(|t| t.name.as_str())
                         .unwrap_or("None");
-                    egui::ComboBox::from_id_salt("simple_repo_default_tpl")
+                    let combo_resp = egui::ComboBox::from_id_salt("simple_repo_default_tpl")
                         .selected_text(tpl_name)
                         .width(cols[1].available_width().max(180.0))
                         .show_ui(&mut cols[1], |ui| {
@@ -250,7 +240,10 @@ pub fn render_simple_repos(
                                     actions.dirty = true;
                                 }
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(tpl_lbl.id);
+                    enhance_standard_focus(&cols[1], &combo_resp, 6, tokens);
                 });
 
                 ui.add_space(14.0);
@@ -355,14 +348,16 @@ pub fn render_simple_repos(
                 let arrow = if state.advanced_open { "^" } else { "v" };
                 if ui
                     .add(
-                        egui::Button::new(
-                            RichText::new(format!("Advanced Options & Export AGENTS.md {arrow}"))
-                                .size(12.0)
-                                .strong()
-                                .color(tokens.text_secondary),
+                        StyledButton::new(
+                            tokens,
+                            format!("Advanced Options & Export AGENTS.md {arrow}"),
+                            ButtonTone::Ghost,
                         )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE),
+                        .font_size(12.0)
+                        .strong()
+                        .selected(state.advanced_open)
+                        .corner_radius(6)
+                        .padding(egui::vec2(8.0, 4.0)),
                     )
                     .clicked()
                 {
@@ -373,7 +368,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Local Folder (optional — for Save AGENTS.md...)
-                    ui.label(
+                    let folder_lbl = ui.label(
                         RichText::new(
                             "Local Folder (optional — lets \"Save AGENTS.md...\" write straight into the repo)",
                         )
@@ -387,15 +382,16 @@ pub fn render_simple_repos(
                             .as_ref()
                             .map(|p| p.display().to_string())
                             .unwrap_or_default();
-                        if ui
+                        let path_edit = ui
                             .add(
                                 egui::TextEdit::singleline(&mut path_str)
                                     .hint_text("/path/to/local/checkout")
                                     .desired_width((ui.available_width() - 96.0).max(180.0))
                                     .margin(Margin::symmetric(10, 6)),
                             )
-                            .changed()
-                        {
+                            .labelled_by(folder_lbl.id);
+                        enhance_standard_focus(ui, &path_edit, 6, tokens);
+                        if path_edit.changed() {
                             let t = path_str.trim();
                             repo.local_path = if t.is_empty() {
                                 None
@@ -406,7 +402,9 @@ pub fn render_simple_repos(
                         }
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("Browse...").size(12.0))
+                                StyledButton::new(tokens, "Browse...", ButtonTone::Secondary)
+                                    .font_size(12.0)
+                                    .corner_radius(6)
                                     .min_size(egui::vec2(86.0, 28.0)),
                             )
                             .clicked()
@@ -421,33 +419,35 @@ pub fn render_simple_repos(
 
                     // Remote URL & Slug
                     ui.columns(2, |cols| {
-                        cols[0].label(
+                        let url_lbl = cols[0].label(
                             RichText::new("Remote URL")
                                 .size(11.5)
                                 .color(tokens.text_secondary),
                         );
-                        if cols[0]
+                        let url_resp = cols[0]
                             .add(
                                 egui::TextEdit::singleline(&mut repo.remote_url)
                                     .desired_width(f32::INFINITY),
                             )
-                            .changed()
-                        {
+                            .labelled_by(url_lbl.id);
+                        enhance_standard_focus(&cols[0], &url_resp, 6, tokens);
+                        if url_resp.changed() {
                             actions.dirty = true;
                         }
 
-                        cols[1].label(
+                        let slug_lbl = cols[1].label(
                             RichText::new("Slug")
                                 .size(11.5)
                                 .color(tokens.text_secondary),
                         );
-                        if cols[1]
+                        let slug_resp = cols[1]
                             .add(
                                 egui::TextEdit::singleline(&mut repo.slug)
                                     .desired_width(f32::INFINITY),
                             )
-                            .changed()
-                        {
+                            .labelled_by(slug_lbl.id);
+                        enhance_standard_focus(&cols[1], &slug_resp, 6, tokens);
+                        if slug_resp.changed() {
                             actions.dirty = true;
                         }
                     });
@@ -455,7 +455,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Tech Stack Tags
-                    ui.label(
+                    let tags_lbl = ui.label(
                         RichText::new("Tech Stack Tags")
                             .size(11.5)
                             .color(tokens.text_secondary),
@@ -472,7 +472,22 @@ pub fn render_simple_repos(
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(tag).size(11.5));
-                                        if ui.small_button("×").clicked() {
+                                        if ui
+                                            .add(
+                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .selected_accent(tokens.accent_coral)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(18.0, 18.0))
+                                                    .padding(egui::vec2(3.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Remove tag {tag}"
+                                                    )),
+                                            )
+                                            .on_hover_text(format!("Remove tag {tag}"))
+                                            .clicked()
+                                        {
                                             remove_tag = Some(idx);
                                         }
                                     });
@@ -482,11 +497,14 @@ pub fn render_simple_repos(
                             repo.tech_stack.remove(idx);
                             actions.dirty = true;
                         }
-                        let tag_resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.new_stack_tag)
-                                .hint_text("+ Add tag [Enter]")
-                                .desired_width(130.0),
-                        );
+                        let tag_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.new_stack_tag)
+                                    .hint_text("+ Add tag [Enter]")
+                                    .desired_width(130.0),
+                            )
+                            .labelled_by(tags_lbl.id);
+                        enhance_standard_focus(ui, &tag_resp, 6, tokens);
                         if tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             let t = state.new_stack_tag.trim().to_string();
                             if !t.is_empty() {
@@ -525,7 +543,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Sensitive Paths
-                    ui.label(
+                    let paths_lbl = ui.label(
                         RichText::new("Sensitive Paths")
                             .size(11.5)
                             .color(tokens.text_secondary),
@@ -533,7 +551,20 @@ pub fn render_simple_repos(
                     let mut rem_path = None;
                     for (idx, p) in repo.sensitive_paths.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            if ui.small_button("×").clicked() {
+                            if ui
+                                .add(
+                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                        .font_size(11.0)
+                                        .text_color(tokens.text_muted)
+                                        .selected_accent(tokens.accent_coral)
+                                        .corner_radius(6)
+                                        .min_size(egui::vec2(20.0, 20.0))
+                                        .padding(egui::vec2(4.0, 1.0))
+                                        .accessible_label(format!("Remove sensitive path {p}")),
+                                )
+                                .on_hover_text(format!("Remove sensitive path {p}"))
+                                .clicked()
+                            {
                                 rem_path = Some(idx);
                             }
                             ui.label(RichText::new(p).monospace().size(12.0));
@@ -544,14 +575,25 @@ pub fn render_simple_repos(
                         actions.dirty = true;
                     }
                     ui.horizontal(|ui| {
-                        let path_resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.new_sensitive_path)
-                                .hint_text("e.g. crates/api/src/auth/ [Enter]")
-                                .desired_width(240.0),
-                        );
+                        let path_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.new_sensitive_path)
+                                    .hint_text("e.g. crates/api/src/auth/ [Enter]")
+                                    .desired_width(240.0),
+                            )
+                            .labelled_by(paths_lbl.id);
+                        enhance_standard_focus(ui, &path_resp, 6, tokens);
                         let enter_path = path_resp.lost_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("+ Add path").clicked() || enter_path {
+                        if ui
+                            .add(
+                                StyledButton::new(tokens, "+ Add path", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(6),
+                            )
+                            .clicked()
+                            || enter_path
+                        {
                             let p = state.new_sensitive_path.trim().to_string();
                             if !p.is_empty() {
                                 repo.sensitive_paths.push(p);
@@ -572,7 +614,20 @@ pub fn render_simple_repos(
                     let mut rem_var = None;
                     for (idx, v) in repo.custom_vars.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            if ui.small_button("×").clicked() {
+                            if ui
+                                .add(
+                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                        .font_size(11.0)
+                                        .text_color(tokens.text_muted)
+                                        .selected_accent(tokens.accent_coral)
+                                        .corner_radius(6)
+                                        .min_size(egui::vec2(20.0, 20.0))
+                                        .padding(egui::vec2(4.0, 1.0))
+                                        .accessible_label(format!("Remove variable {}", v.key)),
+                                )
+                                .on_hover_text(format!("Remove variable {}", v.key))
+                                .clicked()
+                            {
                                 rem_var = Some(idx);
                             }
                             ui.label(
@@ -587,20 +642,30 @@ pub fn render_simple_repos(
                         actions.dirty = true;
                     }
                     ui.horizontal(|ui| {
-                        ui.add(
+                        let key_resp = ui.add(
                             egui::TextEdit::singleline(&mut state.new_var_key)
                                 .hint_text("KEY")
                                 .desired_width(120.0),
                         );
+                        enhance_standard_focus(ui, &key_resp, 6, tokens);
                         ui.label("=");
                         let val_resp = ui.add(
                             egui::TextEdit::singleline(&mut state.new_var_value)
                                 .hint_text("VALUE [Enter]")
                                 .desired_width(180.0),
                         );
+                        enhance_standard_focus(ui, &val_resp, 6, tokens);
                         let enter_var =
                             val_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("+ Add var").clicked() || enter_var {
+                        if ui
+                            .add(
+                                StyledButton::new(tokens, "+ Add var", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(6),
+                            )
+                            .clicked()
+                            || enter_var
+                        {
                             let k = state.new_var_key.trim().to_string();
                             let v = state.new_var_value.trim().to_string();
                             if !k.is_empty() {
@@ -624,14 +689,10 @@ pub fn render_simple_repos(
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                         let copy_btn = ui.add(
-                            egui::Button::new(
-                                RichText::new("Copy AGENTS.md")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(tokens.accent_primary)
-                            .corner_radius(CornerRadius::same(7)),
+                            StyledButton::new(tokens, "Copy AGENTS.md", ButtonTone::Primary)
+                                .font_size(12.0)
+                                .strong()
+                                .corner_radius(7),
                         );
                         if copy_btn.clicked() {
                             let md = render_agents_md(repo, tpl);
@@ -648,10 +709,13 @@ pub fn render_simple_repos(
 
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("Save AGENTS.md...").size(12.0))
-                                    .fill(tokens.bg_surface_elevated)
-                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                    .corner_radius(CornerRadius::same(7)),
+                                StyledButton::new(
+                                    tokens,
+                                    "Save AGENTS.md...",
+                                    ButtonTone::Secondary,
+                                )
+                                .font_size(12.0)
+                                .corner_radius(7),
                             )
                             .clicked()
                         {
@@ -685,55 +749,60 @@ pub fn render_simple_repos(
 
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("Restore Samples").size(12.0))
-                                    .fill(tokens.bg_surface_elevated)
-                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                                    .corner_radius(CornerRadius::same(7)),
+                                StyledButton::new(tokens, "Restore Samples", ButtonTone::Secondary)
+                                    .font_size(12.0)
+                                    .corner_radius(7),
                             )
                             .clicked()
                         {
                             restore_samples_now = true;
                         }
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        right_aligned_horizontal(ui, "repos_delete_actions", |ui| {
                             if state.confirm_delete {
+                                let cancel_resp = ui.add(
+                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                        .font_size(11.5)
+                                        .corner_radius(7),
+                                );
+                                claim_focus_slot(ui, &cancel_resp, FOCUS_SLOT_DELETE_REPO_CANCEL);
+                                if cancel_resp.clicked() {
+                                    state.confirm_delete = false;
+                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
+                                }
                                 if ui
                                     .add(
-                                        egui::Button::new(
-                                            RichText::new("Confirm Delete")
-                                                .size(11.5)
-                                                .strong()
-                                                .color(Color32::WHITE),
+                                        StyledButton::new(
+                                            tokens,
+                                            "Confirm Delete",
+                                            ButtonTone::SolidAccent(tokens.accent_coral),
                                         )
-                                        .fill(tokens.accent_coral)
-                                        .corner_radius(CornerRadius::same(7)),
+                                        .font_size(11.5)
+                                        .strong()
+                                        .corner_radius(7),
                                     )
                                     .clicked()
                                 {
                                     delete_now = true;
                                 }
-                                if ui.small_button("Cancel").clicked() {
-                                    state.confirm_delete = false;
-                                }
-                            } else if ui
-                                .add_enabled(
-                                    can_delete_repo,
-                                    egui::Button::new(
-                                        RichText::new("Delete Repo")
-                                            .size(11.5)
-                                            .color(tokens.accent_coral),
+                            } else {
+                                let del_resp = ui
+                                    .add_enabled(
+                                        can_delete_repo,
+                                        StyledButton::new(
+                                            tokens,
+                                            "Delete Repo",
+                                            ButtonTone::SoftAccent(tokens.accent_coral),
+                                        )
+                                        .font_size(11.5)
+                                        .corner_radius(7),
                                     )
-                                    .fill(color_with_alpha(tokens.accent_coral, 20))
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        color_with_alpha(tokens.accent_coral, 95),
-                                    ))
-                                    .corner_radius(CornerRadius::same(7)),
-                                )
-                                .on_disabled_hover_text("At least one repo is required.")
-                                .clicked()
-                            {
-                                state.confirm_delete = true;
+                                    .on_disabled_hover_text("At least one repo is required.");
+                                claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
+                                if del_resp.clicked() {
+                                    state.confirm_delete = true;
+                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO_CANCEL);
+                                }
                             }
                         });
                     });
@@ -759,6 +828,7 @@ pub fn render_simple_repos(
         }
         state.selected_repo_id = data.repos.first().map(|r| r.id);
         state.confirm_delete = false;
+        request_form_entry_focus(ui.ctx());
         actions.dirty = true;
         actions.toast = Some(("Deleted repo".to_string(), tokens.accent_coral));
     }

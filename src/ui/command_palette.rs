@@ -1,6 +1,6 @@
 use egui::{
-    CornerRadius, FontId, Frame, Margin, Order, RichText, ScrollArea, Sense, Stroke, TextFormat,
-    text::LayoutJob,
+    CornerRadius, FontId, Frame, Margin, Modifiers, Order, RichText, ScrollArea, Sense, Stroke,
+    TextFormat, text::LayoutJob,
 };
 use uuid::Uuid;
 
@@ -8,7 +8,7 @@ use crate::fuzzy::fuzzy_match;
 use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha};
-use super::widgets::{badge_pill, keycap, shortcut_label};
+use super::widgets::{ButtonTone, StyledButton, badge_pill, restore_focus_id, shortcut_label};
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
@@ -19,6 +19,7 @@ pub enum PaletteAction {
     ToggleTheme,
     CycleAgentAutonomy,
     ToggleSprint,
+    CycleWorkspaceFocus,
     ExportAgentsMd,
     RestoreSamplePresets,
     GoToRepos,
@@ -44,14 +45,20 @@ pub struct CommandPaletteState {
     pub query: String,
     pub selected_index: usize,
     just_opened: bool,
+    restore_focus_id: Option<egui::Id>,
 }
 
 impl CommandPaletteState {
     pub fn open(&mut self) {
+        self.open_with_restore(None);
+    }
+
+    pub fn open_with_restore(&mut self, prev_focus: Option<egui::Id>) {
         self.is_open = true;
         self.query.clear();
         self.selected_index = 0;
         self.just_opened = true;
+        self.restore_focus_id = prev_focus;
     }
 
     pub fn close(&mut self) {
@@ -59,6 +66,10 @@ impl CommandPaletteState {
         self.query.clear();
         self.selected_index = 0;
         self.just_opened = false;
+    }
+
+    pub fn take_restore_focus(&mut self) -> Option<egui::Id> {
+        self.restore_focus_id.take()
     }
 }
 
@@ -102,26 +113,53 @@ pub fn render_command_palette(
     let mut close_requested = false;
     let mut selection_moved = false;
 
-    ctx.input(|i| {
-        if i.key_pressed(egui::Key::Escape) {
+    ctx.input_mut(|i| {
+        if i.consume_key(Modifiers::NONE, egui::Key::Escape) {
             close_requested = true;
-        } else if i.key_pressed(egui::Key::ArrowDown) && !matched.is_empty() {
-            state.selected_index = (state.selected_index + 1) % matched.len();
-            selection_moved = true;
-        } else if i.key_pressed(egui::Key::ArrowUp) && !matched.is_empty() {
+        } else if !matched.is_empty()
+            && (i.consume_key(Modifiers::NONE, egui::Key::ArrowUp)
+                || i.consume_key(Modifiers::SHIFT, egui::Key::Tab))
+        {
             state.selected_index = if state.selected_index == 0 {
                 matched.len() - 1
             } else {
                 state.selected_index - 1
             };
             selection_moved = true;
-        } else if i.key_pressed(egui::Key::Enter) && !matched.is_empty() {
+        } else if !matched.is_empty()
+            && (i.consume_key(Modifiers::NONE, egui::Key::ArrowDown)
+                || i.consume_key(Modifiers::NONE, egui::Key::Tab))
+        {
+            state.selected_index = (state.selected_index + 1) % matched.len();
+            selection_moved = true;
+        } else if !matched.is_empty() && i.consume_key(Modifiers::NONE, egui::Key::PageDown) {
+            state.selected_index = (state.selected_index + 5).min(matched.len() - 1);
+            selection_moved = true;
+        } else if !matched.is_empty() && i.consume_key(Modifiers::NONE, egui::Key::PageUp) {
+            state.selected_index = state.selected_index.saturating_sub(5);
+            selection_moved = true;
+        } else if !matched.is_empty()
+            && state.query.is_empty()
+            && i.consume_key(Modifiers::NONE, egui::Key::Home)
+        {
+            state.selected_index = 0;
+            selection_moved = true;
+        } else if !matched.is_empty()
+            && state.query.is_empty()
+            && i.consume_key(Modifiers::NONE, egui::Key::End)
+        {
+            state.selected_index = matched.len() - 1;
+            selection_moved = true;
+        } else if !matched.is_empty() && i.consume_key(Modifiers::NONE, egui::Key::Enter) {
             triggered_action = Some(matched[state.selected_index].0.action.clone());
         }
     });
 
     if close_requested {
         state.close();
+        if let Some(prev) = state.take_restore_focus() {
+            restore_focus_id(ctx, prev);
+        }
         return None;
     }
     if let Some(act) = triggered_action {
@@ -129,156 +167,201 @@ pub fn render_command_palette(
         return Some(act);
     }
 
-    // Dimmed backdrop
-    let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("command_palette_backdrop"))
-        .order(Order::Middle)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter()
-                .rect_filled(rect, CornerRadius::ZERO, color_with_alpha(egui::Color32::BLACK, 145));
-            if resp.clicked() {
-                close_requested = true;
-            }
-        });
-
-    if close_requested {
-        state.close();
-        return None;
-    }
-
     let mut clicked_action = None;
-    egui::Area::new(egui::Id::unique("command_palette_modal"))
-        .order(Order::Foreground)
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 92.0))
-        .show(ctx, |ui| {
+    let modal_id = egui::Id::unique("command_palette_modal");
+    let modal_resp = egui::Modal::new(modal_id)
+        .area(
+            egui::Area::new(modal_id)
+                .kind(egui::UiKind::Modal)
+                .order(Order::Foreground)
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 92.0)),
+        )
+        .backdrop_color(color_with_alpha(egui::Color32::BLACK, 145))
+        .frame(
             Frame::new()
                 .fill(tokens.bg_surface)
                 .stroke(Stroke::new(1.5, tokens.border_focus))
                 .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
+                .inner_margin(Margin::same(12)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(600.0);
+
+            // Search input + clickable ESC button
+            ui.horizontal(|ui| {
+                let edit = egui::TextEdit::singleline(&mut state.query)
+                    .hint_text("Jump to a PR, repo, template, or action...")
+                    .desired_width(515.0)
+                    .margin(Margin::symmetric(10, 8))
+                    .lock_focus(true);
+                let resp = ui.add(edit);
+                if state.just_opened || !resp.has_focus() {
+                    resp.request_focus();
+                    state.just_opened = false;
+                }
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "ESC", ButtonTone::Secondary)
+                            .font_size(10.5)
+                            .monospace()
+                            .fill_override(tokens.bg_input)
+                            .corner_radius(5)
+                            .padding(egui::vec2(6.0, 3.0))
+                            .accessible_label("Close command palette"),
+                    )
+                    .on_hover_text("Close command palette (Esc)")
+                    .clicked()
+                {
+                    close_requested = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            ScrollArea::vertical()
+                .id_salt("command_palette_results")
+                .max_height(360.0)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.set_width(600.0);
-
-                    // Search input
-                    ui.horizontal(|ui| {
-                        let edit = egui::TextEdit::singleline(&mut state.query)
-                            .hint_text("Jump to a PR, repo, template, or action...")
-                            .desired_width(515.0)
-                            .margin(Margin::symmetric(10, 8));
-                        let resp = ui.add(edit);
-                        if state.just_opened {
-                            resp.request_focus();
-                            state.just_opened = false;
-                        }
-                        keycap(ui, tokens, "ESC");
-                    });
-
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-
-                    ScrollArea::vertical()
-                        .id_salt("command_palette_results")
-                        .max_height(360.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            if matched.is_empty() {
-                                ui.add_space(12.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new("No matching commands or items.")
-                                            .size(12.5)
-                                            .color(tokens.text_muted),
-                                    );
-                                });
-                                ui.add_space(12.0);
-                                return;
-                            }
-
-                            for (idx, (entry, indices, _score)) in matched.iter().enumerate() {
-                                let selected = idx == state.selected_index;
-                                let fill = if selected {
-                                    color_with_alpha(tokens.accent_primary, 40)
-                                } else {
-                                    tokens.bg_surface
-                                };
-                                let stroke = if selected {
-                                    Stroke::new(1.0, tokens.accent_primary)
-                                } else {
-                                    Stroke::NONE
-                                };
-
-                                let row = Frame::new()
-                                    .fill(fill)
-                                    .stroke(stroke)
-                                    .corner_radius(CornerRadius::same(7))
-                                    .inner_margin(Margin::symmetric(10, 6))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let cat_color = match entry.category {
-                                                "ACTION" => tokens.accent_primary,
-                                                "PR" => tokens.accent_sky,
-                                                "REPO" => tokens.accent_mint,
-                                                "TEMPLATE" => tokens.accent_amber,
-                                                _ => tokens.text_secondary,
-                                            };
-                                            badge_pill(ui, entry.category, cat_color);
-
-                                            let job = highlighted_layout_job(
-                                                &entry.title,
-                                                indices,
-                                                tokens,
-                                            );
-                                            ui.label(job);
-
-                                            if !entry.subtitle.is_empty() {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(&entry.subtitle)
-                                                                .size(11.0)
-                                                                .color(tokens.text_muted),
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                        });
-                                    });
-
-                                if selected && selection_moved {
-                                    row.response.scroll_to_me(Some(egui::Align::Center));
-                                }
-
-                                if row.response.interact(Sense::click()).clicked() {
-                                    clicked_action = Some(entry.action.clone());
-                                }
-                            }
-                        });
-
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Up/Down navigate   |   Enter run   |   Esc close")
-                                .size(11.0)
-                                .color(tokens.text_muted),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if matched.is_empty() {
+                        ui.add_space(12.0);
+                        ui.vertical_centered(|ui| {
                             ui.label(
-                                RichText::new(format!("{} result(s)", matched.len()))
-                                    .size(11.0)
+                                RichText::new("No matching commands or items.")
+                                    .size(12.5)
                                     .color(tokens.text_muted),
                             );
                         });
-                    });
+                        ui.add_space(12.0);
+                        return;
+                    }
+
+                    for (idx, (entry, indices, _score)) in matched.iter().enumerate() {
+                        let selected = idx == state.selected_index;
+                        let radius = CornerRadius::same(7);
+                        let mut prepared = Frame::new()
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(Stroke::new(1.0, egui::Color32::TRANSPARENT))
+                            .corner_radius(radius)
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .begin(ui);
+
+                        prepared
+                            .content_ui
+                            .set_min_width(prepared.content_ui.available_width());
+                        let mut title_label_id = None;
+                        prepared.content_ui.horizontal(|ui| {
+                            let cat_color = match entry.category {
+                                "ACTION" => tokens.accent_primary,
+                                "PR" => tokens.accent_sky,
+                                "REPO" => tokens.accent_mint,
+                                "TEMPLATE" => tokens.accent_amber,
+                                _ => tokens.text_secondary,
+                            };
+                            badge_pill(ui, entry.category, cat_color);
+
+                            let job = highlighted_layout_job(&entry.title, indices, tokens);
+                            title_label_id =
+                                Some(ui.add(egui::Label::new(job).selectable(false)).id);
+
+                            if !entry.subtitle.is_empty() {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.subtitle)
+                                                    .size(11.0)
+                                                    .color(tokens.text_muted),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+
+                        let outer_rect =
+                            prepared.frame.outer_rect(prepared.content_ui.min_rect());
+                        let row_resp = ui.allocate_rect(outer_rect, Sense::CLICK);
+                        let hovered = row_resp.hovered();
+                        let pressed = row_resp.is_pointer_button_down_on();
+
+                        prepared.frame.fill = if pressed {
+                            color_with_alpha(
+                                tokens.accent_primary,
+                                if tokens.is_dark { 62 } else { 48 },
+                            )
+                        } else if selected {
+                            color_with_alpha(
+                                tokens.accent_primary,
+                                if hovered { 50 } else { 40 },
+                            )
+                        } else if hovered {
+                            tokens.hover_surface()
+                        } else {
+                            tokens.bg_surface
+                        };
+                        prepared.frame.stroke = if pressed || selected {
+                            Stroke::new(1.1, tokens.accent_primary)
+                        } else if hovered {
+                            Stroke::new(1.0, color_with_alpha(tokens.accent_primary, 130))
+                        } else {
+                            Stroke::NONE
+                        };
+                        prepared.paint(ui);
+
+                        row_resp.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::Role::Button, true, selected, "")
+                        });
+                        let row_resp = if let Some(lbl_id) = title_label_id {
+                            row_resp.labelled_by(lbl_id)
+                        } else {
+                            row_resp
+                        };
+
+                        if hovered {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+
+                        if selected && selection_moved {
+                            row_resp.scroll_to_me(Some(egui::Align::Center));
+                        }
+
+                        if row_resp.clicked() {
+                            clicked_action = Some(entry.action.clone());
+                        }
+                    }
                 });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Up/Down or Tab navigate   |   Enter run   |   Esc close")
+                        .size(11.0)
+                        .color(tokens.text_muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} result(s)", matched.len()))
+                            .size(11.0)
+                            .color(tokens.text_muted),
+                    );
+                });
+            });
         });
+
+    if modal_resp.should_close() || close_requested {
+        state.close();
+        if let Some(prev) = state.take_restore_focus() {
+            restore_focus_id(ctx, prev);
+        }
+        return None;
+    }
 
     if let Some(act) = clicked_action {
         state.close();
@@ -349,6 +432,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             title: "Start / Pause Focus Sprint".to_string(),
             subtitle: "Timer".to_string(),
             action: PaletteAction::ToggleSprint,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Switch Workspace Focus (Top Bar / Sidebar / Main Form)".to_string(),
+            subtitle: "F6".to_string(),
+            action: PaletteAction::CycleWorkspaceFocus,
         },
         PaletteEntry {
             category: "ACTION",

@@ -37,7 +37,7 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
     let app = SquadDeckApp::new(storage);
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
-        .with_accessibility_check(false)
+        .with_accessibility_check(true)
         .build_ui_state(
             |ui, app| {
                 app.render_in_ui(ui);
@@ -520,5 +520,641 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
         harness.query_all_by_label("Guardrails").count() >= 2,
         "expected both Guardrails label and rich TextInput"
     );
+}
+
+#[test]
+fn keyboard_navigation_focus_activation_and_step_shortcuts() {
+    let tmp = TempDir::new("keyboard_nav_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // 1. Tab & Shift+Tab advance and reverse keyboard focus across interactive controls
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    let first_focused = harness.ctx.memory(|m| m.focused());
+    assert!(
+        first_focused.is_some(),
+        "pressing Tab should focus the first interactive widget"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    let second_focused = harness.ctx.memory(|m| m.focused());
+    assert!(
+        second_focused.is_some() && second_focused != first_focused,
+        "pressing Tab again should advance focus to the next interactive widget"
+    );
+
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    harness.run();
+    let back_focused = harness.ctx.memory(|m| m.focused());
+    assert_eq!(
+        back_focused, first_focused,
+        "Shift+Tab should move focus back to the previous widget"
+    );
+
+    // 2. Focusing a button and pressing Enter activates it (Theme toggle Dark -> Light)
+    assert_eq!(harness.state().data.settings.theme, ThemeMode::Dark);
+    harness.get_by_label("Dark").focus();
+    harness.run();
+    assert!(harness.get_by_label("Dark").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().data.settings.theme, ThemeMode::Light);
+
+    // 3. Focusing an interactive card (Autonomy) and pressing Space activates it
+    harness.get_by_label("Autonomous").focus();
+    harness.run();
+    assert!(harness.get_by_label("Autonomous").is_focused());
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    let sel_id = harness.state().selected_mission_id.expect("selected mission");
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == sel_id)
+            .unwrap()
+            .autonomy,
+        AutonomyLevel::Autonomous
+    );
+
+    // 3b. Focusing a stepper card and pressing Enter navigates to that wizard step
+    harness.get_by_label("1. Repo").focus();
+    harness.run();
+    assert!(harness.get_by_label("1. Repo").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    // 4. Cmd/Ctrl+1/2/3 jump cleanly between Wizard steps
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::Num1);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::Num2);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::Num3);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+
+    // 5. Command palette keyboard navigation with Tab / Shift+Tab / Enter
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    assert!(harness.state().command_palette.is_open);
+    assert_eq!(harness.state().command_palette.selected_index, 0);
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().command_palette.selected_index, 1);
+
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().command_palette.selected_index, 0);
+
+    // Filter to "Open My Repos" and activate via Enter
+    harness.state_mut().command_palette.query = "Open My Repos".to_string();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(!harness.state().command_palette.is_open);
+    assert_eq!(harness.state().main_view, MainView::Repos);
+
+    // 6. Escape cancels guarded Delete Repo confirmation
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    harness.get_by_label("Delete Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Repo").click();
+    harness.run();
+    assert!(harness.state().repos_state.confirm_delete);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().repos_state.confirm_delete);
+}
+
+#[test]
+fn accessibility_audit_passes_across_all_views_and_hover_states() {
+    let tmp = TempDir::new("a11y_audit_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // Step 3 (Dark) + hover on primary CTA & Daily Momentum pill
+    harness.check_accessibility();
+    harness.get_by_label("Dark").hover();
+    harness.step();
+    harness.check_accessibility();
+
+    // Step 1 + Add Repo form with multi-block checklist in rich editor
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.check_accessibility();
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+    harness.state_mut().wizard_state.new_repo_guidance =
+        "## Checks\n- [ ] Verify auth\n- [x] Run tests".to_string();
+    harness.run();
+    harness.check_accessibility();
+
+    // Step 2 + Subagents expanded + Focus chips
+    harness.get_by_label("Select Repo: acme-api-rust").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .click();
+    harness.run();
+    harness.check_accessibility();
+
+    // My Repos + Advanced Options
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    harness.check_accessibility();
+
+    // My Templates + Expanded Agent + Advanced Step Settings (incl. Color swatches)
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("Edit button")
+        .click();
+    harness.run();
+    harness.get_by_label("Advanced step settings v").click();
+    harness.run();
+    assert!(harness.query_by_label("Color: Violet").is_some());
+    harness.check_accessibility();
+
+    // MCP Server view
+    harness.get_by_label("MCP Server").click();
+    harness.run();
+    harness.check_accessibility();
+
+    // Command Palette open
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    harness.check_accessibility();
+}
+
+fn click_at(harness: &mut Harness<'_, SquadDeckApp>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+}
+
+#[test]
+fn tab_order_follows_visual_order_and_continues_from_clicks() {
+    let tmp = TempDir::new("tab_order_and_click_anchor");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. Fresh Tab traversal starts in visual left-to-right order across the Top Bar,
+    //    then moves top-to-bottom into the Left Rail.
+    // Also verify left-rail layout integrity: PR cards never overlap and bottom nav fits inside viewport.
+    let pr_cards: Vec<egui::Rect> = harness
+        .query_all_by_label_contains("PR Review: ")
+        .map(|n| n.rect())
+        .collect();
+    assert!(pr_cards.len() >= 2, "expected at least two seeded PR cards");
+    assert!(
+        pr_cards[0].bottom() <= pr_cards[1].top(),
+        "Selected PR card ({:?}) must not overlap the next PR card ({:?})",
+        pr_cards[0],
+        pr_cards[1]
+    );
+    let mcp_btn_rect = harness.get_by_label("MCP Server").rect();
+    assert!(
+        mcp_btn_rect.bottom() <= harness.ctx.content_rect().bottom(),
+        "MCP Server nav button ({:?}) must stay within viewport bottom ({})",
+        mcp_btn_rect,
+        harness.ctx.content_rect().bottom()
+    );
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Daily PR review goal: 0 of 5")
+            .is_focused(),
+        "First Tab stop should be the leftmost top-bar pill (Daily Momentum)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Focus 15:00").is_focused(),
+        "Second Tab stop should be Focus timer"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("15m").is_focused(),
+        "Third Tab stop should be sprint duration"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Dark").is_focused(),
+        "Fourth Tab stop should be the rightmost top-bar pill (Theme toggle)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("+ New PR Review").is_focused(),
+        "Next Tab stop after top bar should be + New PR Review at top of left rail"
+    );
+
+    // 2. Clicking an interactive control focuses it, and Tab continues to the next visual control.
+    harness.get_by_label("Autonomous").click();
+    harness.run();
+    assert!(
+        harness.get_by_label("Autonomous").is_focused(),
+        "Clicking Autonomous card should focus it"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Guided").is_focused(),
+        "Tab after clicking Autonomous should focus Guided (not restart at top)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Strict").is_focused(),
+        "Tab after Guided should focus Strict"
+    );
+
+    // 3. Clicking non-interactive space anchors Tab to the nearest control after the click.
+    let heading_rect = harness
+        .get_by_label("How much freedom should the agent have?")
+        .rect();
+    click_at(&mut harness, heading_rect.center());
+    harness.run();
+    assert!(
+        harness.ctx.memory(|m| m.focused()).is_none(),
+        "Clicking a non-interactive heading should clear direct widget focus"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Autonomous").is_focused(),
+        "Tab after clicking the autonomy heading should start at Autonomous, not the top bar"
+    );
+
+    // 4. Left rail bottom navigation tabs strictly top-to-bottom: My Repos -> My Templates -> MCP Server.
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    assert!(harness.get_by_label("My Repos (3)").is_focused());
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("My Templates (5)").is_focused(),
+        "Tab after My Repos should move down to My Templates"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("MCP Server").is_focused(),
+        "Tab after My Templates should move down to MCP Server"
+    );
+
+    // 5. Right-aligned page header actions tab left-to-right: + New Template -> Duplicate -> <- Back to PR.
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    harness.get_by_label("+ New Template").click();
+    harness.run();
+    assert!(harness.get_by_label("+ New Template").is_focused());
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Duplicate").is_focused(),
+        "Tab after + New Template should move right to Duplicate"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("<- Back to PR").is_focused(),
+        "Tab after Duplicate should move right to <- Back to PR"
+    );
+}
+
+#[test]
+fn workspace_form_focus_transitions_and_f6_navigation() {
+    let tmp = TempDir::new("workspace_focus_transitions");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. Clicking + New PR Review jumps focus directly to the first item of Step 1's form
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+    assert!(
+        harness
+            .get_by_label("Select Repo: acme-api-rust")
+            .is_focused(),
+        "Starting a new PR review should immediately focus the first repo card in Step 1"
+    );
+
+    // 2. Clicking "Next: What to Check ->" focuses the first item of Step 2's form (not the top bar!)
+    harness
+        .get_by_label("Next: What to Check ->")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: What to Check ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(
+        harness
+            .get_by_label("Select Template: Deep PR Review Squad")
+            .is_focused(),
+        "Clicking Next from Step 1 should immediately focus the first template card in Step 2"
+    );
+
+    // Tab continues sequentially inside Step 2's form
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Select Template: Bugfix & Regression Hunter")
+            .is_focused(),
+        "Tab from first template card should advance to the second template card"
+    );
+
+    // 3. Clicking "Next: Generate Prompt ->" focuses the first item of Step 3's form (Autonomous)
+    harness
+        .get_by_label("Next: Generate Prompt ->")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    assert!(
+        harness.get_by_label("Autonomous").is_focused(),
+        "Clicking Next from Step 2 should immediately focus Autonomous in Step 3"
+    );
+
+    // ArrowRight / Home / End navigate across the Autonomy composite group
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(
+        harness.get_by_label("Guided").is_focused(),
+        "ArrowRight on Autonomous should move focus to Guided"
+    );
+    harness.key_press(egui::Key::End);
+    harness.run();
+    assert!(
+        harness.get_by_label("Strict").is_focused(),
+        "End on Autonomy group should move focus to Strict"
+    );
+    harness.key_press(egui::Key::Home);
+    harness.run();
+    assert!(
+        harness.get_by_label("Autonomous").is_focused(),
+        "Home on Autonomy group should move focus back to Autonomous"
+    );
+
+    // 4. Clicking "<- Back to Edit" focuses Step 2's first form item; "<- Back" focuses Step 1's
+    harness.get_by_label("<- Back to Edit").scroll_to_me();
+    harness.run();
+    harness.get_by_label("<- Back to Edit").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Select Template: Deep PR Review Squad")
+            .is_focused(),
+        "Back to Edit from Step 3 should focus Step 2's first template card"
+    );
+
+    harness.get_by_label("<- Back").scroll_to_me();
+    harness.run();
+    harness.get_by_label("<- Back").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Select Repo: acme-api-rust")
+            .is_focused(),
+        "Back from Step 2 should focus Step 1's first repo card"
+    );
+
+    // 5. Inline disclosure: + Add a New Repo focuses "1. Repo Name", Escape closes & restores toggle
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+    assert!(
+        harness.get_by_label("1. Repo Name").is_focused(),
+        "Opening + Add a New Repo should immediately focus the Repo Name field"
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().wizard_state.add_repo_open);
+    assert!(
+        harness.get_by_label("+ Add a New Repo").is_focused(),
+        "Pressing Escape in Add Repo form should close it and restore focus to + Add a New Repo"
+    );
+
+    // 6. F6 / Shift+F6 cycles between MainForm -> TopBar -> Sidebar -> MainForm (remembering focus)
+    harness.key_press(egui::Key::F6);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Daily PR review goal: 0 of 5")
+            .is_focused(),
+        "F6 from MainForm should jump to TopBar workspace"
+    );
+
+    harness.key_press(egui::Key::F6);
+    harness.run();
+    assert!(
+        harness.get_by_label("+ New PR Review").is_focused(),
+        "F6 from TopBar should jump to Sidebar workspace"
+    );
+
+    harness.key_press(egui::Key::F6);
+    harness.run();
+    assert!(
+        harness.get_by_label("+ Add a New Repo").is_focused(),
+        "F6 from Sidebar should return to remembered control in MainForm workspace"
+    );
+
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F6);
+    harness.run();
+    assert!(
+        harness.get_by_label("+ New PR Review").is_focused(),
+        "Shift+F6 from MainForm should move back to Sidebar workspace"
+    );
+}
+
+#[test]
+fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
+    let tmp = TempDir::new("roving_toolbar_and_restore");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. WYSIWYG toolbar uses roving tabindex (1 single Tab stop + Arrow/Home/End navigation)
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+    assert!(harness.get_by_label("1. Repo Name").is_focused());
+
+    // Tab once from "1. Repo Name" lands on the single toolbar Tab stop ("B")
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("B").is_focused(),
+        "First Tab stop into WYSIWYG toolbar should focus the active roving tool (B)"
+    );
+
+    // ArrowRight / End / Home move within the toolbar
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(
+        harness.get_by_label("I").is_focused(),
+        "ArrowRight in toolbar should move roving focus from B to I"
+    );
+    harness.key_press(egui::Key::End);
+    harness.run();
+    assert!(
+        harness.get_by_label("{ }").is_focused(),
+        "End in toolbar should move roving focus to the last tool ({{ }})"
+    );
+    harness.key_press(egui::Key::Home);
+    harness.run();
+    assert!(
+        harness.get_by_label("B").is_focused(),
+        "Home in toolbar should move roving focus back to the first tool (B)"
+    );
+
+    // Tab once exits the entire 9-button toolbar directly into the text input canvas
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("New Repo Verification Guidance")
+            .is_focused(),
+        "Single Tab from toolbar should skip sibling tools and enter the rich text editor"
+    );
+
+    // 2. Command Palette restores previous focus on Escape
+    harness.get_by_label("Dark").focus();
+    harness.run();
+    assert!(harness.get_by_label("Dark").is_focused());
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    assert!(harness.state().command_palette.is_open);
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().command_palette.is_open);
+    assert!(
+        harness.get_by_label("Dark").is_focused(),
+        "Closing Command Palette with Escape should restore focus to the previously focused widget"
+    );
+
+    // 3. Guarded Delete Repo focuses safe default ("Cancel") and Escape restores "Delete Repo"
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    harness.get_by_label("Delete Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Repo").click();
+    harness.run();
+    assert!(harness.state().repos_state.confirm_delete);
+    assert!(
+        harness.get_by_label("Cancel").is_focused(),
+        "Opening destructive Delete Repo confirmation should focus the safe Cancel button"
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().repos_state.confirm_delete);
+    assert!(
+        harness.get_by_label("Delete Repo").is_focused(),
+        "Pressing Escape to cancel Delete Repo should restore focus to Delete Repo"
+    );
+
+    // 4. Invalid MCP port validation shows inline error and returns focus to Localhost Port
+    harness.get_by_label("MCP Server").click();
+    harness.run();
+    harness.state_mut().mcp_view_state.port_input = "80".to_string();
+    harness.run();
+    harness.get_by_label("Save & Restart").click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("Enter a valid port between 1024 and 65535.")
+            .is_some(),
+        "Invalid port should render an inline validation error"
+    );
+    assert!(
+        harness.get_by_label("Localhost Port").is_focused(),
+        "Invalid port submission should return keyboard focus to Localhost Port"
+    );
+
+    harness.check_accessibility();
 }
 

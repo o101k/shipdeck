@@ -3,7 +3,10 @@ use egui::{CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Stro
 use crate::model::ThemeMode;
 
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
-use super::widgets::animated_progress_bar;
+use super::widgets::{
+    ButtonTone, InteractiveCardStyle, StyledButton, animated_progress_bar, interactive_card,
+    right_aligned_horizontal, set_focus_region_bounds,
+};
 
 pub struct TopBarActions {
     pub toggle_theme: bool,
@@ -34,7 +37,7 @@ pub fn render_top_bar(
         reset_sprint: false,
     };
 
-    Panel::top("squaddeck_top_bar")
+    let panel_resp = Panel::top("squaddeck_top_bar")
         .exact_size(48.0)
         .frame(
             Frame::new()
@@ -61,33 +64,62 @@ pub fn render_top_bar(
                         .color(tokens.text_muted),
                 );
 
-                // Right cluster: ONLY 3 clean pills
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Right cluster in natural left-to-right visual & Tab order:
+                // 1. Daily Momentum Pill  ->  2. Focus Sprint Timer  ->  3. Theme Toggle
+                right_aligned_horizontal(ui, "top_bar_right_cluster", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // 1. Theme Toggle pill
-                    let theme_label = match theme_mode {
-                        ThemeMode::Dark => "Dark",
-                        ThemeMode::Light => "Light",
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(theme_label)
-                                    .size(12.0)
-                                    .color(tokens.text_secondary),
-                            )
-                            .fill(tokens.bg_surface_elevated)
-                            .stroke(Stroke::new(1.0, tokens.border_subtle))
-                            .corner_radius(CornerRadius::same(16)),
-                        )
-                        .on_hover_text("Switch between Dark and Light theme")
-                        .clicked()
-                    {
-                        actions.toggle_theme = true;
+                    // 1. Daily Momentum Pill
+                    let goal_display = daily_goal.max(1);
+                    let momentum_label =
+                        format!("Daily PR review goal: {cleared_today} of {goal_display}");
+                    let momentum_resp = interactive_card(
+                        ui,
+                        tokens,
+                        InteractiveCardStyle::new(tokens.accent_mint)
+                            .corner_radius(16)
+                            .inner_margin(Margin::symmetric(10, 4))
+                            .fill_width(false),
+                        &momentum_label,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                if streak_days > 0 {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("{streak_days}d streak"))
+                                                .size(11.0)
+                                                .color(tokens.accent_amber),
+                                        )
+                                        .selectable(false),
+                                    );
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{cleared_today}/{goal_display}"))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(tokens.text_primary),
+                                    )
+                                    .selectable(false),
+                                );
+                                animated_progress_bar(
+                                    ui,
+                                    tokens,
+                                    displayed_daily_progress,
+                                    tokens.accent_mint,
+                                    52.0,
+                                    7.0,
+                                );
+                            });
+                        },
+                    )
+                    .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
+                    if momentum_resp.clicked() {
+                        actions.cycle_daily_goal = true;
                     }
 
-                    // 2. Focus Sprint Timer Pill
+                    // 2. Focus Sprint Timer Pill (Focus/Pause -> Duration -> Reset)
                     let mins = sprint_remaining_secs / 60;
                     let secs = sprint_remaining_secs % 60;
                     let timer_text = format!("{mins:02}:{secs:02}");
@@ -108,34 +140,40 @@ pub fn render_top_bar(
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
-                                let total_secs = u64::from(sprint_minutes) * 60;
-                                if (sprint_running || sprint_remaining_secs != total_secs)
-                                    && ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Reset")
-                                                    .size(10.5)
-                                                    .color(tokens.text_muted),
-                                            )
-                                            .fill(egui::Color32::TRANSPARENT)
-                                            .stroke(Stroke::NONE),
+
+                                let play_label = if sprint_running { "Pause" } else { "Focus" };
+                                if ui
+                                    .add(
+                                        StyledButton::new(
+                                            tokens,
+                                            format!("{play_label} {timer_text}"),
+                                            ButtonTone::Ghost,
                                         )
-                                        .on_hover_text("Reset sprint timer")
-                                        .clicked()
+                                        .font_size(11.5)
+                                        .monospace()
+                                        .text_color(sprint_accent)
+                                        .selected_accent(sprint_accent)
+                                        .corner_radius(10)
+                                        .padding(egui::vec2(6.0, 3.0)),
+                                    )
+                                    .on_hover_text("Start / pause focus sprint timer")
+                                    .clicked()
                                 {
-                                    actions.reset_sprint = true;
+                                    actions.toggle_sprint = true;
                                 }
 
                                 if ui
                                     .add(
-                                        egui::Button::new(
-                                            RichText::new(format!("{sprint_minutes}m"))
-                                                .size(10.5)
-                                                .color(tokens.text_secondary),
+                                        StyledButton::new(
+                                            tokens,
+                                            format!("{sprint_minutes}m"),
+                                            ButtonTone::Secondary,
                                         )
-                                        .fill(tokens.bg_input)
-                                        .stroke(Stroke::new(0.8, tokens.border_subtle))
-                                        .corner_radius(CornerRadius::same(10)),
+                                        .font_size(10.5)
+                                        .fill_override(tokens.bg_input)
+                                        .selected_accent(sprint_accent)
+                                        .corner_radius(10)
+                                        .padding(egui::vec2(7.0, 3.0)),
                                     )
                                     .on_hover_text("Cycle sprint length (5m / 15m / 25m)")
                                     .clicked()
@@ -143,69 +181,47 @@ pub fn render_top_bar(
                                     actions.cycle_sprint_duration = true;
                                 }
 
-                                let play_label = if sprint_running { "Pause" } else { "Focus" };
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!("{play_label} {timer_text}"))
-                                                .size(11.5)
-                                                .strong()
-                                                .monospace()
-                                                .color(sprint_accent),
+                                let total_secs = u64::from(sprint_minutes) * 60;
+                                if (sprint_running || sprint_remaining_secs != total_secs)
+                                    && ui
+                                        .add(
+                                            StyledButton::new(tokens, "Reset", ButtonTone::Ghost)
+                                                .font_size(10.5)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(sprint_accent)
+                                                .corner_radius(10)
+                                                .padding(egui::vec2(6.0, 3.0)),
                                         )
-                                        .fill(egui::Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
-                                    )
-                                    .on_hover_text("Start / pause focus sprint timer")
-                                    .clicked()
+                                        .on_hover_text("Reset sprint timer")
+                                        .clicked()
                                 {
-                                    actions.toggle_sprint = true;
+                                    actions.reset_sprint = true;
                                 }
                             });
                         });
 
-                    // 3. Daily Momentum Pill
-                    let goal_display = daily_goal.max(1);
-                    let momentum_resp = Frame::new()
-                        .fill(tokens.bg_surface_elevated)
-                        .stroke(Stroke::new(1.0, tokens.border_subtle))
-                        .corner_radius(CornerRadius::same(16))
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                if streak_days > 0 {
-                                    ui.label(
-                                        RichText::new(format!("{streak_days}d streak"))
-                                            .size(11.0)
-                                            .color(tokens.accent_amber),
-                                    );
-                                }
-                                ui.label(
-                                    RichText::new(format!("{cleared_today}/{goal_display}"))
-                                        .size(11.5)
-                                        .strong()
-                                        .color(tokens.text_primary),
-                                );
-                                animated_progress_bar(
-                                    ui,
-                                    tokens,
-                                    displayed_daily_progress,
-                                    tokens.accent_mint,
-                                    52.0,
-                                    7.0,
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
-                    if momentum_resp.clicked() {
-                        actions.cycle_daily_goal = true;
+                    // 3. Theme Toggle pill
+                    let theme_label = match theme_mode {
+                        ThemeMode::Dark => "Dark",
+                        ThemeMode::Light => "Light",
+                    };
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, theme_label, ButtonTone::Secondary)
+                                .font_size(12.0)
+                                .corner_radius(16)
+                                .padding(egui::vec2(12.0, 5.0)),
+                        )
+                        .on_hover_text("Switch between Dark and Light theme")
+                        .clicked()
+                    {
+                        actions.toggle_theme = true;
                     }
                 });
             });
         });
+
+    set_focus_region_bounds(ui.ctx(), Some(panel_resp.response.rect.bottom()), None);
 
     actions
 }

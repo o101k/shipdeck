@@ -9,6 +9,9 @@ use egui::{
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
+use super::widgets::{
+    ButtonTone, StyledButton, enhance_checkbox_focus, paint_focus_ring, register_focusable,
+};
 
 /// Configuration for [`rich_text_editor`].
 #[derive(Debug, Clone, Copy)]
@@ -557,6 +560,8 @@ struct RichEditorUiState {
     typing_style: InlineStyle,
     /// When set, forces focus + cursor selection onto `(block_idx, start, end)` on the next paint.
     pending_focus: Option<(usize, usize, usize)>,
+    /// Roving tabindex position (0..9) across the formatting toolbar (WAI-ARIA APG Toolbar pattern).
+    toolbar_roving_idx: usize,
 }
 
 /// Renders an always-formatted WYSIWYG rich-text editor (like Word / Notion / Google Docs)
@@ -647,7 +652,7 @@ pub fn rich_text_editor(
         Color32::from_rgb(0xE9, 0xEC, 0xF4)
     };
 
-    Frame::new()
+    let frame_resp = Frame::new()
         .fill(tokens.bg_input)
         .stroke(Stroke::new(border_width, border_color))
         .corner_radius(CornerRadius::same(9))
@@ -656,7 +661,46 @@ pub fn rich_text_editor(
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            // Compact WYSIWYG formatting toolbar with active state indicators
+            // Compact WYSIWYG formatting toolbar with active state indicators and WAI-ARIA APG
+            // roving tabindex (1 single Tab stop across the entire toolbar; ArrowLeft/Right/Home/End
+            // navigate between tools).
+            let in_code_block = matches!(active_block_kind, BlockKind::CodeBlock { .. });
+            let is_tool_enabled = |idx: usize| !in_code_block || idx >= 3;
+            let mut roving_idx = ui_state.toolbar_roving_idx.min(8);
+            if !is_tool_enabled(roving_idx) {
+                roving_idx = 3;
+            }
+            if let Some(cur) =
+                (0..9).find(|&i| ui.ctx().memory(|m| m.has_focus(toolbar_btn_id(base_id, i))))
+            {
+                roving_idx = cur;
+                let next_tool = ui.input_mut(|i| {
+                    if i.consume_key(Modifiers::NONE, egui::Key::ArrowRight) {
+                        Some(step_enabled_tool(cur, 1, is_tool_enabled))
+                    } else if i.consume_key(Modifiers::NONE, egui::Key::ArrowLeft) {
+                        Some(step_enabled_tool(cur, -1, is_tool_enabled))
+                    } else if i.consume_key(Modifiers::NONE, egui::Key::Home) {
+                        Some(if in_code_block { 3 } else { 0 })
+                    } else if i.consume_key(Modifiers::NONE, egui::Key::End) {
+                        Some(8)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(target) = next_tool
+                    && target != cur
+                {
+                    roving_idx = target;
+                    let target_id = toolbar_btn_id(base_id, target);
+                    ui.memory_mut(|m| {
+                        m.request_focus(target_id);
+                        m.move_focus(egui::FocusDirection::None);
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+            ui_state.toolbar_roving_idx = roving_idx;
+
             Frame::new()
                 .fill(toolbar_bg)
                 .corner_radius(CornerRadius {
@@ -672,11 +716,12 @@ pub fn rich_text_editor(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        let in_code_block = matches!(active_block_kind, BlockKind::CodeBlock { .. });
                         ui.add_enabled_ui(!in_code_block, |ui| {
                             if toolbar_btn(
                                 ui,
                                 tokens,
+                                toolbar_btn_id(base_id, 0),
+                                roving_idx == 0,
                                 "B",
                                 ToolbarGlyphStyle::Bold,
                                 effective_inline.bold,
@@ -684,11 +729,14 @@ pub fn rich_text_editor(
                             )
                             .clicked()
                             {
+                                ui_state.toolbar_roving_idx = 0;
                                 pending_action = Some(FormatAction::Bold);
                             }
                             if toolbar_btn(
                                 ui,
                                 tokens,
+                                toolbar_btn_id(base_id, 1),
+                                roving_idx == 1,
                                 "I",
                                 ToolbarGlyphStyle::Italic,
                                 effective_inline.italic,
@@ -696,11 +744,14 @@ pub fn rich_text_editor(
                             )
                             .clicked()
                             {
+                                ui_state.toolbar_roving_idx = 1;
                                 pending_action = Some(FormatAction::Italic);
                             }
                             if toolbar_btn(
                                 ui,
                                 tokens,
+                                toolbar_btn_id(base_id, 2),
+                                roving_idx == 2,
                                 "</>",
                                 ToolbarGlyphStyle::Mono,
                                 effective_inline.code,
@@ -708,6 +759,7 @@ pub fn rich_text_editor(
                             )
                             .clicked()
                             {
+                                ui_state.toolbar_roving_idx = 2;
                                 pending_action = Some(FormatAction::InlineCode);
                             }
                         });
@@ -717,6 +769,8 @@ pub fn rich_text_editor(
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 3),
+                            roving_idx == 3,
                             "H",
                             ToolbarGlyphStyle::Bold,
                             matches!(active_block_kind, BlockKind::Heading(_)),
@@ -724,11 +778,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 3;
                             pending_action = Some(FormatAction::Heading);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 4),
+                            roving_idx == 4,
                             "•",
                             ToolbarGlyphStyle::Regular,
                             active_block_kind == BlockKind::BulletItem,
@@ -736,11 +793,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 4;
                             pending_action = Some(FormatAction::BulletList);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 5),
+                            roving_idx == 5,
                             "1.",
                             ToolbarGlyphStyle::Mono,
                             active_block_kind == BlockKind::NumberedItem,
@@ -748,11 +808,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 5;
                             pending_action = Some(FormatAction::NumberList);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 6),
+                            roving_idx == 6,
                             "[ ]",
                             ToolbarGlyphStyle::Mono,
                             matches!(active_block_kind, BlockKind::CheckItem { .. }),
@@ -760,11 +823,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 6;
                             pending_action = Some(FormatAction::Checklist);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 7),
+                            roving_idx == 7,
                             ">",
                             ToolbarGlyphStyle::Mono,
                             active_block_kind == BlockKind::Quote,
@@ -772,11 +838,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 7;
                             pending_action = Some(FormatAction::Quote);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 8),
+                            roving_idx == 8,
                             "{ }",
                             ToolbarGlyphStyle::Mono,
                             matches!(active_block_kind, BlockKind::CodeBlock { .. }),
@@ -784,6 +853,7 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 8;
                             pending_action = Some(FormatAction::CodeBlock);
                         }
                     });
@@ -997,10 +1067,13 @@ pub fn rich_text_editor(
                             }
                         };
 
-                        let acc_label = if idx == 0 {
-                            config.accessible_label
+                        let acc_label_owned: Option<String> = if idx == 0 {
+                            config.accessible_label.map(str::to_string)
                         } else {
-                            None
+                            Some(match config.accessible_label {
+                                Some(label) => format!("{label} (block {})", idx + 1),
+                                None => format!("Rich text block {}", idx + 1),
+                            })
                         };
 
                         let (edit_resp, new_cursor, checkbox_toggled) = render_wysiwyg_block(
@@ -1010,8 +1083,13 @@ pub fn rich_text_editor(
                             block_id,
                             numbered_counter,
                             block_hint,
-                            acc_label,
+                            acc_label_owned.as_deref(),
                         );
+
+                        register_focusable(ui, &edit_resp);
+                        if edit_resp.gained_focus() {
+                            edit_resp.scroll_to_me(None);
+                        }
 
                         if checkbox_toggled {
                             doc_mutated = true;
@@ -1086,12 +1164,13 @@ pub fn rich_text_editor(
 
                     // Fill remaining min height with clickable canvas space that focuses the end
                     // of the last block (just like clicking empty paper in a .docx editor).
+                    // Use Sense::CLICK (non-focusable) so keyboard Tab skips the empty filler rect.
                     let used_h = (ui.cursor().top() - body_start_y).max(0.0);
                     let remaining_h = (min_body_h - used_h).max(0.0);
                     if remaining_h > 2.0 {
                         let (_, filler_resp) = ui.allocate_exact_size(
                             egui::vec2(ui.available_width(), remaining_h),
-                            Sense::click(),
+                            Sense::CLICK,
                         );
                         if filler_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -1104,6 +1183,10 @@ pub fn rich_text_editor(
                     }
                 });
         });
+
+    if is_focused {
+        paint_focus_ring(ui, frame_resp.response.rect, CornerRadius::same(9), tokens, false);
+    }
 
     // Apply any pending focus/cursor transfer AFTER all TextEdits have rendered on this
     // frame so toolbar clicks (which trigger `clicked_elsewhere()` on the TextEdit) never
@@ -1299,7 +1382,11 @@ fn render_wysiwyg_block(
                 .horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.add_space(2.0);
-                    if ui.checkbox(&mut val, "").changed() {
+                    let cb_resp = ui
+                        .checkbox(&mut val, "")
+                        .on_hover_text("Toggle checklist item");
+                    enhance_checkbox_focus(ui, &cb_resp, tokens);
+                    if cb_resp.changed() {
                         checkbox_toggled = true;
                     }
                     render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
@@ -1517,6 +1604,25 @@ fn shared_commonmark_cache(ctx: &egui::Context) -> Arc<Mutex<CommonMarkCache>> {
     })
 }
 
+fn toolbar_btn_id(base_id: Id, idx: usize) -> Id {
+    base_id.with(("wysiwyg_toolbar_btn", idx))
+}
+
+fn step_enabled_tool(cur: usize, delta: isize, is_enabled: impl Fn(usize) -> bool) -> usize {
+    const COUNT: usize = 9;
+    for step in 1..=COUNT {
+        let next = if delta >= 0 {
+            (cur + step) % COUNT
+        } else {
+            (cur + COUNT - step) % COUNT
+        };
+        if is_enabled(next) {
+            return next;
+        }
+    }
+    cur
+}
+
 #[derive(Clone, Copy)]
 enum ToolbarGlyphStyle {
     Bold,
@@ -1525,9 +1631,12 @@ enum ToolbarGlyphStyle {
     Regular,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toolbar_btn(
     ui: &mut Ui,
     tokens: &ThemeTokens,
+    id: Id,
+    focusable: bool,
     label: &str,
     style: ToolbarGlyphStyle,
     active: bool,
@@ -1540,44 +1649,24 @@ fn toolbar_btn(
     } else {
         tokens.text_secondary
     };
-    let rt = match style {
-        ToolbarGlyphStyle::Bold => RichText::new(label)
-            .size(12.0)
-            .family(semibold_family())
-            .color(icon_color),
-        ToolbarGlyphStyle::Italic => RichText::new(label)
-            .size(12.0)
-            .italics()
-            .color(icon_color),
-        ToolbarGlyphStyle::Mono => RichText::new(label)
-            .size(11.0)
-            .monospace()
-            .color(icon_color),
-        ToolbarGlyphStyle::Regular => RichText::new(label).size(13.0).color(icon_color),
+    let mut btn = StyledButton::new(tokens, label, ButtonTone::Ghost)
+        .id(id)
+        .focusable(focusable)
+        .selected(active)
+        .text_color(icon_color)
+        .corner_radius(5)
+        .min_size(egui::vec2(26.0, 24.0))
+        .padding(egui::vec2(5.0, 3.0))
+        .focus_on_click(false);
+
+    btn = match style {
+        ToolbarGlyphStyle::Bold => btn.font_size(12.0).strong(),
+        ToolbarGlyphStyle::Italic => btn.font_size(12.0).italics(),
+        ToolbarGlyphStyle::Mono => btn.font_size(11.0).monospace(),
+        ToolbarGlyphStyle::Regular => btn.font_size(13.0),
     };
-    let fill = if active {
-        color_with_alpha(tokens.accent_primary, 52)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let stroke = if active {
-        Stroke::new(1.0, color_with_alpha(tokens.accent_primary, 150))
-    } else {
-        Stroke::NONE
-    };
-    let resp = ui
-        .add(
-            egui::Button::new(rt)
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(CornerRadius::same(5))
-                .min_size(egui::vec2(26.0, 24.0)),
-        )
-        .on_hover_text(tooltip);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
+
+    ui.add(btn).on_hover_text(tooltip)
 }
 
 fn toolbar_sep(ui: &mut Ui, tokens: &ThemeTokens) {
