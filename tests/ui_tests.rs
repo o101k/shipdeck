@@ -129,6 +129,8 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     harness.get_by_label("+ Edge Cases").click();
     harness.run();
 
+    harness.get_by_label("Add Extra Check").scroll_to_me();
+    harness.run();
     harness.get_by_label("Add Extra Check").click();
     harness.run();
     harness.state_mut().wizard_state.new_extra_check =
@@ -139,7 +141,17 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     // Expand subagent customization and turn one agent Off
     harness
         .get_by_label("Customize subagents for this PR v")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
         .click();
+    harness.run();
+    harness
+        .get_all_by_label("On")
+        .next()
+        .expect("On button for first subagent")
+        .scroll_to_me();
     harness.run();
     harness
         .get_all_by_label("On")
