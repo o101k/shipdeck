@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -5,6 +6,41 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{AutonomyLevel, DispatchStyle, MissionStatus, OrchestrationTemplate, ThemeMode};
+
+/// PR-specific customization layered on top of a reusable `OrchestrationTemplate`.
+///
+/// Stored per `(Mission, template_id)` so each PR can tailor any template — and
+/// individual subagent steps inside it — without mutating the shared template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TemplateCustomization {
+    /// PR-specific instructions appended right after the template's generic description.
+    pub custom_instructions: String,
+    /// Per-subagent PR-specific instructions (keyed by `SubagentStep.id`),
+    /// appended right after that subagent's generic objective.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub step_instructions: BTreeMap<Uuid, String>,
+}
+
+impl TemplateCustomization {
+    pub fn is_empty(&self) -> bool {
+        self.custom_instructions.trim().is_empty()
+            && self.step_instructions.values().all(|v| v.trim().is_empty())
+    }
+
+    pub fn custom_instructions_trimmed(&self) -> Option<&str> {
+        let s = self.custom_instructions.trim();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
+    pub fn step_instructions_for(&self, step_id: Uuid) -> Option<&str> {
+        self.step_instructions
+            .get(&step_id)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -42,6 +78,9 @@ pub struct Mission {
     /// Review reports pushed back by agents through the MCP server (oldest first).
     #[serde(default)]
     pub reports: Vec<AgentReport>,
+    /// Per-PR customizations for individual templates (keyed by `OrchestrationTemplate.id`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub template_customizations: BTreeMap<Uuid, TemplateCustomization>,
 }
 
 impl Default for Mission {
@@ -67,11 +106,97 @@ impl Default for Mission {
             dispatched_at: None,
             completed_at: None,
             reports: Vec::new(),
+            template_customizations: BTreeMap::new(),
         }
     }
 }
 
 impl Mission {
+    /// Returns the PR-specific instructions for `template_id`, if non-empty.
+    pub fn template_custom_instructions(&self, template_id: Uuid) -> Option<&str> {
+        self.template_customizations
+            .get(&template_id)
+            .and_then(TemplateCustomization::custom_instructions_trimmed)
+    }
+
+    /// Returns the PR-specific instructions for `step_id` inside `template_id`, if non-empty.
+    pub fn step_custom_instructions(&self, template_id: Uuid, step_id: Uuid) -> Option<&str> {
+        self.template_customizations
+            .get(&template_id)
+            .and_then(|c| c.step_instructions_for(step_id))
+    }
+
+    /// Counts how many active steps in `template` have non-empty PR-specific instructions.
+    pub fn customized_step_count(&self, template: &OrchestrationTemplate) -> usize {
+        let Some(c) = self.template_customizations.get(&template.id) else {
+            return 0;
+        };
+        template
+            .steps
+            .iter()
+            .filter(|s| c.step_instructions_for(s.id).is_some())
+            .count()
+    }
+
+    /// Returns true if `template` has any non-empty PR-specific instructions
+    /// (either template-level or on any of its steps).
+    pub fn has_template_customization_for(&self, template: &OrchestrationTemplate) -> bool {
+        self.template_custom_instructions(template.id).is_some()
+            || self.customized_step_count(template) > 0
+    }
+
+    /// Sets the PR-specific instructions for `template_id` (preserves live editing text;
+    /// prunes the map entry when cleared to empty and no step notes remain).
+    pub fn set_template_custom_instructions(&mut self, template_id: Uuid, value: String) {
+        if value.is_empty() {
+            if let Some(entry) = self.template_customizations.get_mut(&template_id) {
+                entry.custom_instructions.clear();
+                if entry.is_empty() {
+                    self.template_customizations.remove(&template_id);
+                }
+            }
+        } else {
+            self.template_customizations
+                .entry(template_id)
+                .or_default()
+                .custom_instructions = value;
+        }
+    }
+
+    /// Sets the PR-specific instructions for `step_id` within `template_id`.
+    pub fn set_step_custom_instructions(
+        &mut self,
+        template_id: Uuid,
+        step_id: Uuid,
+        value: String,
+    ) {
+        if value.is_empty() {
+            if let Some(entry) = self.template_customizations.get_mut(&template_id) {
+                entry.step_instructions.remove(&step_id);
+                if entry.is_empty() {
+                    self.template_customizations.remove(&template_id);
+                }
+            }
+        } else {
+            self.template_customizations
+                .entry(template_id)
+                .or_default()
+                .step_instructions
+                .insert(step_id, value);
+        }
+    }
+
+    /// Clears only the template-level PR-specific instructions for `template_id`,
+    /// preserving any per-subagent notes (or removing the entry if none remain).
+    pub fn clear_template_custom_instructions(&mut self, template_id: Uuid) {
+        self.set_template_custom_instructions(template_id, String::new());
+    }
+
+    /// Clears a single subagent's PR-specific instructions inside `template_id`.
+    pub fn clear_step_custom_instructions(&mut self, template_id: Uuid, step_id: Uuid) {
+        self.set_step_custom_instructions(template_id, step_id, String::new());
+    }
+
     /// Human-readable label for sidebars, command palette, toasts, and MCP responses.
     pub fn display_label(&self, templates: &[OrchestrationTemplate], fallback: &str) -> String {
         if !self.title.trim().is_empty() {

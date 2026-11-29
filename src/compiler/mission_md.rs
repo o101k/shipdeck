@@ -58,6 +58,21 @@ pub fn render_mission_markdown(
             out.push_str(&format!("- **Squad Directive:** {directive}\n"));
         }
         out.push_str(&format!("- **Squad Template:** {} ({})\n", tpl.name, tpl.category));
+        let desc = substitute_vars(tpl.description.trim(), mission, repo);
+        if !desc.trim().is_empty() {
+            out.push_str(&format!(
+                "- **Template Description:**{}\n",
+                format_labeled_value(desc.trim(), "  ")
+            ));
+        }
+        if let Some(custom) = mission.template_custom_instructions(tpl.id) {
+            let resolved = substitute_vars(custom, mission, repo);
+            out.push_str(&format!(
+                "- **PR-Specific Instructions for {}:**{}\n",
+                tpl.name,
+                format_labeled_value(resolved.trim(), "  ")
+            ));
+        }
     }
     out.push('\n');
 
@@ -241,6 +256,13 @@ pub fn render_mission_markdown(
                         step.role,
                         substitute_vars(&step.objective, mission, repo)
                     ));
+                    if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
+                        let resolved = substitute_vars(step_custom, mission, repo);
+                        out.push_str(&format!(
+                            "  - **PR-Specific Focus:**{}\n",
+                            format_labeled_value(resolved.trim(), "    ")
+                        ));
+                    }
                 }
             }
             out.push('\n');
@@ -305,6 +327,13 @@ pub fn render_mission_markdown(
                             "  "
                         )
                     ));
+                    if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
+                        let resolved = substitute_vars(step_custom, mission, repo);
+                        out.push_str(&format!(
+                            "- **PR-Specific Instructions:**{}\n",
+                            format_labeled_value(resolved.trim(), "  ")
+                        ));
+                    }
                     out.push_str(&format!(
                         "- **Output Contract:**{}\n",
                         format_labeled_value(

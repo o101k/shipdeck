@@ -60,6 +60,11 @@ pub fn render_one_liner(
     if !mission.extra_checks.is_empty() {
         extras.push(format!("Extra checks: {}", mission.extra_checks.len()));
     }
+    if let Some(tpl) = template
+        && mission.has_template_customization_for(tpl)
+    {
+        extras.push("PR template notes".to_string());
+    }
 
     let extras_clause = if extras.is_empty() {
         String::new()
