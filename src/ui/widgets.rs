@@ -1,8 +1,6 @@
-use std::hash::Hash;
-
 use egui::{
-    Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, Response, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, Widget,
+    AsIdSalt, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, Widget,
 };
 
 use crate::model::{MissionStatus, StageKind};
@@ -213,7 +211,7 @@ fn pick_focus_target_from_click(
 /// visual order so keyboard Tab traversal matches reading order instead of going backwards.
 pub fn right_aligned_horizontal<R>(
     ui: &mut Ui,
-    id_salt: impl Hash,
+    id_salt: impl AsIdSalt,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let id = ui.make_persistent_id(id_salt);
