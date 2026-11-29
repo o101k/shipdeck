@@ -20,10 +20,11 @@ use super::rich_editor::{
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
-    claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
+    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, calm_status_label,
+    claim_focus_slot, claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
     handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by, pill_chip,
     request_focus_slot, right_aligned_horizontal, section_card, shortcut_label, stage_color,
+    status_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -156,9 +157,24 @@ pub fn render_wizard(
         return actions;
     };
 
-    // 3-step clickable stepper bar at top
-    render_stepper_bar(ui, tokens, step, &mut actions);
-    ui.add_space(14.0);
+    let active_pr_title = data.missions[m_idx].display_label(&data.templates, "New PR Review");
+    let active_pr_repo = data.missions[m_idx]
+        .repo_id
+        .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
+        .map(|r| r.name.clone());
+    let active_pr_status = data.missions[m_idx].status;
+
+    // Current PR context header + 3-step clickable stepper bar at top
+    render_stepper_bar(
+        ui,
+        tokens,
+        step,
+        &active_pr_title,
+        active_pr_repo.as_deref(),
+        active_pr_status,
+        &mut actions,
+    );
+    ui.add_space(12.0);
 
     let prev_step = state.last_rendered_step;
     let prev_mission = state.last_rendered_mission;
@@ -228,10 +244,15 @@ fn render_stepper_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     current: WizardStep,
+    pr_title: &str,
+    repo_name: Option<&str>,
+    status: MissionStatus,
     actions: &mut WizardActions,
 ) {
     let steps = WizardStep::all();
     let current_num = current.number();
+    let s_color = status_color(tokens, status);
+    let is_live = matches!(status, MissionStatus::Dispatched | MissionStatus::Reviewing);
 
     Frame::new()
         .fill(tokens.bg_surface)
@@ -240,6 +261,57 @@ fn render_stepper_bar(
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+
+            // Active PR identity strip so the current PR is always clear at a glance
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(8.0, 14.0), Sense::hover());
+                paint_pulsing_status_dot(ui, dot_rect.center(), 3.6, s_color, is_live);
+
+                ui.label(
+                    RichText::new("ACTIVE PR")
+                        .size(10.0)
+                        .strong()
+                        .color(tokens.accent_primary),
+                );
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    badge_pill(ui, calm_status_label(status), s_color);
+                    if let Some(repo) = repo_name {
+                        Frame::new()
+                            .fill(tokens.bg_input)
+                            .stroke(Stroke::new(1.0, tokens.border_subtle))
+                            .corner_radius(CornerRadius::same(5))
+                            .inner_margin(Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(repo)
+                                        .size(10.5)
+                                        .color(tokens.text_secondary),
+                                );
+                            });
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(pr_title)
+                                    .size(13.0)
+                                    .family(super::theme::semibold_family())
+                                    .color(tokens.text_primary),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(pr_title);
+                    });
+                });
+            });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let mut stepper_items = Vec::with_capacity(steps.len());

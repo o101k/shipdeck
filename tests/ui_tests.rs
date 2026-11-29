@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use uuid::Uuid;
 
 use squaddeck::SquadDeckApp;
@@ -12,6 +12,7 @@ use squaddeck::model::{
     ReportVerdict, ThemeMode,
 };
 use squaddeck::storage::StorageManager;
+use squaddeck::ui::left_rail::SidebarFilter;
 use squaddeck::ui::wizard::WizardStep;
 
 struct TempDir {
@@ -1307,5 +1308,194 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     );
 
     harness.check_accessibility();
+}
+
+#[test]
+fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
+    let tmp = TempDir::new("persist_sidebar_selection");
+    let pr1_label = "PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Sent)";
+    let pr2_label = "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, To Do)";
+    let pr2_done_label =
+        "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, Done)";
+
+    let second_id = {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+
+        let second_id = harness.state().data.missions[1].id;
+
+        // Initial seeded selection: PR #1 is selected and active PR banner is visible.
+        assert_eq!(
+            harness
+                .get_by_label(pr1_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "First PR should initially be selected in the sidebar"
+        );
+        assert!(harness.query_by_label("ACTIVE PR").is_some());
+
+        // Select PR #2 in the sidebar -> updates state and persists to settings.
+        harness.get_by_label(pr2_label).click();
+        harness.run();
+        assert_eq!(harness.state().selected_mission_id, Some(second_id));
+        assert_eq!(
+            harness.state().data.settings.selected_mission_id,
+            Some(second_id)
+        );
+        assert_eq!(
+            harness
+                .get_by_label(pr2_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True),
+        );
+        assert_eq!(
+            harness
+                .get_by_label(pr1_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::False),
+        );
+
+        // Move focus elsewhere (top bar theme toggle, then wizard template card):
+        // PR #2 is no longer focused, yet remains selected in the sidebar.
+        harness.get_by_label("Dark").click();
+        harness.run();
+        let pr2_after_topbar = harness.get_by_label(pr2_label);
+        assert!(!pr2_after_topbar.is_focused());
+        assert_eq!(
+            pr2_after_topbar.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "PR #2 must stay selected in the sidebar when focus moves to the top bar"
+        );
+
+        harness
+            .get_by_label("Select Template: Deep PR Review Squad")
+            .click();
+        harness.run();
+        let pr2_after_wizard = harness.get_by_label(pr2_label);
+        assert!(!pr2_after_wizard.is_focused());
+        assert_eq!(
+            pr2_after_wizard.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "PR #2 must stay selected in the sidebar when focus moves into the wizard form"
+        );
+
+        // Switch to My Repos, My Templates, and MCP Server:
+        // Both the active sidebar nav button AND the selected PR card stay selected simultaneously.
+        for (nav_label, expected_view) in [
+            ("My Repos (3)", MainView::Repos),
+            ("My Templates (5)", MainView::Templates),
+            ("MCP Server", MainView::McpServer),
+        ] {
+            harness.get_by_label(nav_label).click();
+            harness.run();
+            assert_eq!(harness.state().main_view, expected_view);
+            assert_eq!(
+                harness
+                    .get_by_label(nav_label)
+                    .accesskit_node()
+                    .toggled(),
+                Some(egui::accesskit::Toggled::True),
+                "{nav_label} should be marked selected"
+            );
+            assert_eq!(
+                harness
+                    .get_by_label(pr2_label)
+                    .accesskit_node()
+                    .toggled(),
+                Some(egui::accesskit::Toggled::True),
+                "Selected PR must remain selected in sidebar while viewing {nav_label}"
+            );
+        }
+
+        // Clicking the selected PR card from MCP Server returns directly to its wizard.
+        harness.get_by_label(pr2_label).click();
+        harness.run();
+        assert_eq!(
+            harness.state().main_view,
+            MainView::Wizard(WizardStep::Step2Checks)
+        );
+
+        // Switching sidebar filter to Done hides PR #2 from the filtered list,
+        // but pins a clickable Current PR indicator at the top of the sidebar.
+        harness.get_by_label("Done 0").click();
+        harness.run();
+        let pinned_label =
+            "Current PR (hidden by filter): Accessible auth modal & keyboard focus trap";
+        let pinned = harness.get_by_label(pinned_label);
+        assert_eq!(
+            pinned.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True),
+        );
+        pinned.click();
+        harness.run();
+        assert_eq!(harness.state().sidebar_filter, SidebarFilter::Active);
+        assert_eq!(
+            harness
+                .get_by_label(pr2_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True),
+        );
+
+        harness.check_accessibility();
+        second_id
+    };
+
+    // Restart #1: fresh SquadDeckApp restores the persisted selected PR from settings.toml.
+    {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+        assert_eq!(harness.state().selected_mission_id, Some(second_id));
+        assert_eq!(
+            harness
+                .get_by_label(pr2_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "Persisted PR selection must be restored and shown selected after restart"
+        );
+
+        // Navigate to Step 3 and mark PR #2 Done, then persist.
+        harness.get_by_label("3. Copy & Send").click();
+        harness.run();
+        let done_label = format!(
+            "Mark PR Done  ({})",
+            squaddeck::ui::widgets::shortcut_label("D")
+        );
+        harness.get_by_label(done_label.as_str()).click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness
+                .state()
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == second_id)
+                .unwrap()
+                .status,
+            MissionStatus::Done
+        );
+    }
+
+    // Restart #2: restoring a persisted Done PR automatically selects the Done sidebar filter
+    // so the active PR is immediately visible and selected.
+    {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+        assert_eq!(harness.state().selected_mission_id, Some(second_id));
+        assert_eq!(harness.state().sidebar_filter, SidebarFilter::Done);
+        assert_eq!(
+            harness
+                .get_by_label(pr2_done_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "Persisted Done PR should be visible and selected on restart"
+        );
+        harness.check_accessibility();
+    }
 }
 

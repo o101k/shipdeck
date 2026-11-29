@@ -1044,12 +1044,21 @@ impl Widget for StyledButton<'_> {
                 }
                 ButtonTone::Secondary => {
                     let idle_fill = self.fill_override.unwrap_or(tokens.bg_surface_elevated);
-                    let sel_idle =
-                        color_with_alpha(sel_accent, if tokens.is_dark { 38 } else { 28 });
-                    let sel_hov =
-                        color_with_alpha(sel_accent, if tokens.is_dark { 52 } else { 38 });
-                    let sel_prs =
-                        color_with_alpha(sel_accent, if tokens.is_dark { 66 } else { 50 });
+                    let sel_idle = blend_color(
+                        idle_fill,
+                        sel_accent,
+                        if tokens.is_dark { 0.22 } else { 0.14 },
+                    );
+                    let sel_hov = blend_color(
+                        idle_fill,
+                        sel_accent,
+                        if tokens.is_dark { 0.29 } else { 0.20 },
+                    );
+                    let sel_prs = blend_color(
+                        idle_fill,
+                        sel_accent,
+                        if tokens.is_dark { 0.36 } else { 0.26 },
+                    );
 
                     let unsel_fill = blend_color(
                         blend_color(idle_fill, tokens.hover_surface(), hover_t),
@@ -1064,7 +1073,7 @@ impl Widget for StyledButton<'_> {
                     let fill = blend_color(unsel_fill, sel_fill, sel_t);
 
                     let active_t = sel_t.max(hover_t).max(press_t);
-                    let stroke_w = 1.0 + 0.25 * sel_t.max(hover_t) + 0.15 * press_t;
+                    let stroke_w = 1.0 + 0.45 * sel_t.max(press_t) + 0.2 * hover_t * (1.0 - sel_t);
                     let stroke_col = blend_color(tokens.border_subtle, sel_accent, active_t);
                     let text_col = blend_color(tokens.text_secondary, tokens.text_primary, active_t);
                     (fill, Stroke::new(stroke_w, stroke_col), text_col, None)
@@ -1702,6 +1711,15 @@ pub fn status_color(tokens: &ThemeTokens, status: MissionStatus) -> Color32 {
         MissionStatus::Dispatched => tokens.accent_primary,
         MissionStatus::Reviewing => tokens.accent_amber,
         MissionStatus::Done => tokens.accent_mint,
+    }
+}
+
+pub fn calm_status_label(status: MissionStatus) -> &'static str {
+    match status {
+        MissionStatus::Queued => "To Do",
+        MissionStatus::Dispatched => "Sent",
+        MissionStatus::Reviewing => "Reviewing",
+        MissionStatus::Done => "Done",
     }
 }
 

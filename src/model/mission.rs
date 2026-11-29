@@ -269,6 +269,9 @@ pub struct AppSettings {
     /// Localhost port for the background MCP server's Streamable HTTP endpoint.
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
+    /// Persisted ID of the currently selected PR review (mission) in the sidebar.
+    #[serde(default)]
+    pub selected_mission_id: Option<Uuid>,
 }
 
 fn default_true() -> bool {
@@ -292,6 +295,7 @@ impl Default for AppSettings {
             missions_dir_override: None,
             mcp_autostart: true,
             mcp_port: crate::mcp::DEFAULT_PORT,
+            selected_mission_id: None,
         }
     }
 }
