@@ -8,10 +8,10 @@ use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::theme::{ThemeTokens, color_with_alpha, darken_color, lighten_color, parse_hex_color};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
-    claim_form_entry_focus, enhance_checkbox_focus, enhance_standard_focus,
-    finalize_interactive_response, handle_horizontal_group_arrows, interactive_card,
-    request_focus_slot, request_form_entry_focus, restore_focus_id, right_aligned_horizontal,
-    section_card, stage_color,
+    claim_form_entry_focus, consume_escape_in_workspace, enhance_checkbox_focus,
+    enhance_standard_focus, finalize_interactive_response, handle_horizontal_group_arrows,
+    interactive_card, request_focus_slot, request_form_entry_focus, restore_focus_id,
+    right_aligned_horizontal, section_card, stage_color,
 };
 
 const FOCUS_SLOT_AGENT_NAME: &str = "templates_agent_name_input";
@@ -73,13 +73,11 @@ pub fn render_simple_templates(
         state.confirm_delete_template = false;
     }
 
-    if state.confirm_delete_template
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
+    if state.confirm_delete_template && consume_escape_in_workspace(ui) {
         state.confirm_delete_template = false;
         request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
     } else if let Some(exp_id) = state.expanded_step_id
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        && consume_escape_in_workspace(ui)
     {
         state.expanded_step_id = None;
         restore_focus_id(ui.ctx(), agent_edit_btn_id(exp_id));

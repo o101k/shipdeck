@@ -922,7 +922,7 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     );
     assert!(
         harness
-            .get_by_label("Select Template: Full PR Squad")
+            .get_by_label("Select Template: Deep PR Review Squad")
             .is_focused(),
         "Clicking Next from Step 1 should immediately focus the first template card in Step 2"
     );
@@ -932,7 +932,7 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     harness.run();
     assert!(
         harness
-            .get_by_label("Select Template: Quick Sanity Check")
+            .get_by_label("Select Template: Bugfix & Regression Hunter")
             .is_focused(),
         "Tab from first template card should advance to the second template card"
     );
@@ -980,7 +980,7 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     harness.run();
     assert!(
         harness
-            .get_by_label("Select Template: Full PR Squad")
+            .get_by_label("Select Template: Deep PR Review Squad")
             .is_focused(),
         "Back to Edit from Step 3 should focus Step 2's first template card"
     );

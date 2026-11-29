@@ -49,6 +49,7 @@ struct FocusAnchorState {
     last_focused_in_region: [Option<egui::Id>; 3],
     pending_focus: Option<PendingFocus>,
     pending_focus_ttl: u8,
+    modal_open: bool,
     last_click_pos: Option<Pos2>,
     top_bar_bottom: f32,
     left_rail_right: f32,
@@ -87,16 +88,23 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
         .data(|d| d.get_temp::<FocusAnchorState>(id))
         .unwrap_or_default();
 
-    if !state.curr_order.is_empty() {
-        state.prev_order = std::mem::take(&mut state.curr_order);
-    }
-    state.prev_form_entry_id = state.curr_form_entry_id.take();
+    state.modal_open = command_palette_open;
 
-    if state.pending_focus_ttl > 0 {
-        state.pending_focus_ttl -= 1;
-        if state.pending_focus_ttl == 0 {
-            state.pending_focus = None;
+    if ctx.current_pass_index() == 0 {
+        if !state.curr_order.is_empty() {
+            state.prev_order = std::mem::take(&mut state.curr_order);
         }
+        state.prev_form_entry_id = state.curr_form_entry_id.take();
+
+        if state.pending_focus_ttl > 0 {
+            state.pending_focus_ttl -= 1;
+            if state.pending_focus_ttl == 0 {
+                state.pending_focus = None;
+            }
+        }
+    } else {
+        state.curr_order.clear();
+        state.curr_form_entry_id = None;
     }
 
     let top_b = effective_top_bar_bottom(&state);
@@ -109,7 +117,7 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
         state.last_focused_in_region[region.index()] = Some(focused_id);
     }
 
-    if !command_palette_open {
+    if !command_palette_open && ctx.current_pass_index() == 0 {
         let f6_dir = ctx.input_mut(|i| {
             if i.consume_key(egui::Modifiers::SHIFT, egui::Key::F6) {
                 Some(false)
@@ -360,10 +368,30 @@ pub fn claim_focus_slot(ui: &Ui, resp: &Response, slot: &'static str) {
     }
 }
 
+/// Consumes plain `Escape` for an inline disclosure or confirmation only when no foreground modal
+/// (such as the Command Palette) is active, so background workspaces never steal `Escape` from modals.
+pub fn consume_escape_in_workspace(ui: &Ui) -> bool {
+    let modal_open = ui
+        .ctx()
+        .data(|d| d.get_temp::<FocusAnchorState>(focus_anchor_id()))
+        .is_some_and(|s| s.modal_open);
+    if modal_open || !ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id())) {
+        return false;
+    }
+    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
 /// Adds WAI-ARIA APG `ArrowLeft` / `ArrowRight` / `Home` / `End` keyboard navigation across a
 /// horizontal group of focusable controls (e.g., stepper pills, segmented tabs, option cards,
 /// filter chips, or color swatches), wrapping cleanly across enabled items.
 pub fn handle_horizontal_group_arrows(ui: &Ui, items: &[(egui::Id, bool)]) {
+    let modal_open = ui
+        .ctx()
+        .data(|d| d.get_temp::<FocusAnchorState>(focus_anchor_id()))
+        .is_some_and(|s| s.modal_open);
+    if modal_open || !ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id())) {
+        return;
+    }
     let Some(cur_idx) = items
         .iter()
         .position(|&(id, enabled)| enabled && ui.ctx().memory(|m| m.has_focus(id)))

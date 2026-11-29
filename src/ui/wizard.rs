@@ -14,9 +14,9 @@ use super::rich_editor::{
 use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
-    claim_form_entry_focus, enhance_standard_focus, handle_horizontal_group_arrows, interactive_card,
-    interactive_card_labelled_by, pill_chip, request_focus_slot, right_aligned_horizontal,
-    section_card, shortcut_label, stage_color,
+    claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
+    handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by, pill_chip,
+    request_focus_slot, right_aligned_horizontal, section_card, shortcut_label, stage_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -431,9 +431,7 @@ fn render_step1_repo(
 
         ui.add_space(6.0);
 
-        if state.add_repo_open
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
+        if state.add_repo_open && consume_escape_in_workspace(ui) {
             state.add_repo_open = false;
             request_focus_slot(ui.ctx(), FOCUS_SLOT_ADD_REPO_TOGGLE);
         }
@@ -741,9 +739,7 @@ fn render_step2_checks(
             .template_id
             .and_then(|tid| templates_snapshot.iter().find(|t| t.id == tid))
         {
-            if state.customize_subagents_open
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            {
+            if state.customize_subagents_open && consume_escape_in_workspace(ui) {
                 state.customize_subagents_open = false;
                 request_focus_slot(ui.ctx(), FOCUS_SLOT_SUBAGENTS_TOGGLE);
             }

@@ -12,8 +12,8 @@ use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
-    enhance_standard_focus, pill_chip, request_focus_slot, request_form_entry_focus,
-    right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_standard_focus, pill_chip, request_focus_slot,
+    request_form_entry_focus, right_aligned_horizontal, section_card,
 };
 
 const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
@@ -68,9 +68,7 @@ pub fn render_simple_repos(
         state.confirm_delete = false;
     }
 
-    if state.confirm_delete
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
+    if state.confirm_delete && consume_escape_in_workspace(ui) {
         state.confirm_delete = false;
         request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
     }
