@@ -131,7 +131,7 @@ impl FeedbackEngine {
         self.last_frame_at = now;
         let animate = motion_enabled(ctx);
         // Use egui's simulated dt when animations are active and wall_dt is tiny (e.g. unit tests)
-        let dt = if animate && wall_dt < 0.001 {
+        let dt = if animate && wall_dt < 0.004 {
             ctx.input(|i| i.stable_dt).clamp(0.0, 0.05)
         } else {
             wall_dt

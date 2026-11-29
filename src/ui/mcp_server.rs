@@ -464,7 +464,9 @@ fn render_settings_card(
                         },
                     );
                 } else {
-                    ui.label(RichText::new(err).size(11.5).color(tokens.accent_coral));
+                    ui.scope(|ui| {
+                        ui.label(RichText::new(err).size(11.5).color(tokens.accent_coral));
+                    });
                 }
             });
         }

@@ -416,6 +416,8 @@ pub fn pulse_wave(ctx: &egui::Context, period_secs: f32) -> f32 {
 }
 
 /// Renders an animated slide + opacity entrance without affecting hit-testing or AccessKit rects.
+/// Always uses a consistent child `Ui` scope so widget IDs and keyboard focus never shift
+/// when the transition finishes.
 pub fn with_slide_fade<R>(
     ui: &mut Ui,
     progress: f32,
@@ -424,20 +426,20 @@ pub fn with_slide_fade<R>(
 ) -> R {
     let p = progress.clamp(0.0, 1.0);
     if p >= 0.999 {
-        return add_contents(ui);
+        return ui.scope(add_contents).inner;
     }
-    ui.scope(|ui| {
+    let delta = offset * (1.0 - p);
+    ui.with_visual_transform(TSTransform::from_translation(delta), |ui| {
         ui.multiply_opacity(p.clamp(0.04, 1.0));
-        let delta = offset * (1.0 - p);
-        ui.with_visual_transform(TSTransform::from_translation(delta), add_contents)
-            .inner
+        add_contents(ui)
     })
     .inner
 }
 
 /// Smoothly expands/collapses a disclosure section using egui's `CollapsingState` height clip
 /// paired with opacity fade and a subtle upward settle. Disables inner widgets while collapsing
-/// so keyboard focus and pointer events never land on closing controls.
+/// so keyboard focus and pointer events never land on closing controls, and keeps the child `Ui`
+/// scope depth invariant across opening and settled states so keyboard focus never drops.
 pub fn animated_disclosure(
     ui: &mut Ui,
     id_salt: impl AsIdSalt,
@@ -456,16 +458,16 @@ pub fn animated_disclosure(
 
     state.show_body_unindented(ui, |ui| {
         if openness < 0.999 {
-            ui.multiply_opacity(openness.clamp(0.05, 1.0));
-            if !open {
-                ui.disable();
-            }
             let dy = (1.0 - openness) * -6.0;
             ui.with_visual_transform(TSTransform::from_translation(Vec2::new(0.0, dy)), |ui| {
+                ui.multiply_opacity(openness.clamp(0.05, 1.0));
+                if !open {
+                    ui.disable();
+                }
                 add_contents(ui);
             });
         } else {
-            add_contents(ui);
+            ui.scope(add_contents);
         }
     });
 }

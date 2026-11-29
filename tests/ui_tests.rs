@@ -1253,6 +1253,7 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
         mid_progress > 0.0 && mid_progress <= 0.21,
         "Daily progress bar should ease smoothly toward 0.2, got {mid_progress}"
     );
+    harness.run();
 
     // 4. Command palette smooth entrance & gliding selection highlight.
     harness
