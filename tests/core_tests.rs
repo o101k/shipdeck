@@ -1077,4 +1077,35 @@ fn rich_markdown_in_verification_and_checks_compiles_cleanly() {
     assert!(agents.contains("- Run `cargo test`\n- Check **auth/** migrations"));
 }
 
+#[test]
+fn selected_mission_id_round_trips_in_settings_toml_and_stays_backwards_compat() {
+    let tmp = TempDir::new("selected_mission_persist");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let (mut data, warnings) = manager.load_or_seed().expect("initial seed");
+    assert!(warnings.is_empty());
+    assert_eq!(data.settings.selected_mission_id, None);
+
+    let target_id = data.missions[1].id;
+    data.settings.selected_mission_id = Some(target_id);
+    manager.save_all(&data).expect("save settings");
+
+    let (reloaded, warnings2) = manager.load_or_seed().expect("reload");
+    assert!(warnings2.is_empty());
+    assert_eq!(reloaded.settings.selected_mission_id, Some(target_id));
+
+    // Legacy settings.toml without selected_mission_id deserializes cleanly to None.
+    let legacy_settings_toml = r#"
+theme = "Light"
+default_dispatch_style = "Concise"
+auto_copy_on_dispatch = true
+auto_mark_dispatched_on_copy = true
+default_sprint_minutes = 15
+hide_done_in_queue = false
+"#;
+    let parsed: squaddeck::model::AppSettings =
+        toml::from_str(legacy_settings_toml).expect("parse legacy settings");
+    assert_eq!(parsed.selected_mission_id, None);
+}
+
 

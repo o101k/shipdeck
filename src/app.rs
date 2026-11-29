@@ -94,16 +94,30 @@ impl SquadDeckApp {
         data.stats.refresh_for_date(today);
 
         let selected_mission_id = data
-            .missions
-            .iter()
-            .find(|m| m.status != MissionStatus::Done)
-            .or_else(|| data.missions.first())
-            .map(|m| m.id);
+            .settings
+            .selected_mission_id
+            .filter(|saved_id| data.missions.iter().any(|m| m.id == *saved_id))
+            .or_else(|| {
+                data.missions
+                    .iter()
+                    .find(|m| m.status != MissionStatus::Done)
+                    .or_else(|| data.missions.first())
+                    .map(|m| m.id)
+            });
+        data.settings.selected_mission_id = selected_mission_id;
 
         let initial_step = selected_mission_id
             .and_then(|id| data.missions.iter().find(|m| m.id == id))
             .map(default_step_for_mission)
             .unwrap_or(WizardStep::Step1Repo);
+
+        let initial_sidebar_filter = match selected_mission_id
+            .and_then(|id| data.missions.iter().find(|m| m.id == id))
+            .map(|m| m.status)
+        {
+            Some(MissionStatus::Done) => SidebarFilter::Done,
+            _ => SidebarFilter::Active,
+        };
 
         let sprint_mins = data.settings.default_sprint_minutes.max(1);
         let mut feedback = FeedbackEngine::default();
@@ -127,7 +141,7 @@ impl SquadDeckApp {
             main_view: MainView::Wizard(initial_step),
             output_tab: OutputTab::OneLiner,
             selected_mission_id,
-            sidebar_filter: SidebarFilter::Active,
+            sidebar_filter: initial_sidebar_filter,
             wizard_state: WizardState::default(),
             repos_state,
             templates_state,
@@ -525,6 +539,24 @@ impl SquadDeckApp {
         }
     }
 
+    fn set_selected_mission(&mut self, id: Option<Uuid>) {
+        self.selected_mission_id = id;
+        if self.data.settings.selected_mission_id != id {
+            self.data.settings.selected_mission_id = id;
+            self.dirty = true;
+        }
+    }
+
+    fn sync_sidebar_filter_for_mission(&mut self, id: Uuid) {
+        if let Some(m) = self.data.missions.iter().find(|m| m.id == id) {
+            match (self.sidebar_filter, m.status == MissionStatus::Done) {
+                (SidebarFilter::Active, true) => self.sidebar_filter = SidebarFilter::Done,
+                (SidebarFilter::Done, false) => self.sidebar_filter = SidebarFilter::Active,
+                _ => {}
+            }
+        }
+    }
+
     fn return_to_active_pr_wizard(&mut self) {
         let step = self
             .selected_mission_id
@@ -590,20 +622,31 @@ impl SquadDeckApp {
             request_form_entry_focus(ctx);
         }
         if let Some(id) = actions.select_mission {
-            self.selected_mission_id = Some(id);
-            let step = self
-                .data
-                .missions
-                .iter()
-                .find(|m| m.id == id)
-                .map(default_step_for_mission)
-                .unwrap_or(WizardStep::Step1Repo);
-            self.main_view = MainView::Wizard(step);
+            let same_mission_in_wizard = self.selected_mission_id == Some(id)
+                && matches!(self.main_view, MainView::Wizard(_));
+            self.set_selected_mission(Some(id));
+            if !same_mission_in_wizard {
+                let step = self
+                    .data
+                    .missions
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(default_step_for_mission)
+                    .unwrap_or(WizardStep::Step1Repo);
+                self.main_view = MainView::Wizard(step);
+            }
         }
         if let Some(id) = actions.delete_mission {
             self.data.missions.retain(|m| m.id != id);
             if self.selected_mission_id == Some(id) {
-                self.selected_mission_id = self.data.missions.first().map(|m| m.id);
+                let fallback = self
+                    .data
+                    .missions
+                    .iter()
+                    .find(|m| m.status != MissionStatus::Done)
+                    .or_else(|| self.data.missions.first())
+                    .map(|m| m.id);
+                self.set_selected_mission(fallback);
             }
             if self.data.missions.is_empty() {
                 request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
@@ -638,7 +681,7 @@ impl SquadDeckApp {
         };
         let new_id = mission.id;
         self.data.missions.insert(0, mission);
-        self.selected_mission_id = Some(new_id);
+        self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
@@ -901,7 +944,8 @@ impl SquadDeckApp {
                 }
             }
             PaletteAction::SelectMission(id) => {
-                self.selected_mission_id = Some(id);
+                self.set_selected_mission(Some(id));
+                self.sync_sidebar_filter_for_mission(id);
                 let step = self
                     .data
                     .missions
@@ -1075,6 +1119,19 @@ impl SquadDeckApp {
 
         self.data.missions = new_missions;
         self.data.stats = new_stats;
+        if self
+            .selected_mission_id
+            .is_none_or(|id| !self.data.missions.iter().any(|m| m.id == id))
+        {
+            let fallback = self
+                .data
+                .missions
+                .iter()
+                .find(|m| m.status != MissionStatus::Done)
+                .or_else(|| self.data.missions.first())
+                .map(|m| m.id);
+            self.set_selected_mission(fallback);
+        }
 
         if let Some(title) = new_report_title {
             self.feedback.push_toast(

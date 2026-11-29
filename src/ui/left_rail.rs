@@ -14,7 +14,7 @@ use super::motion::{
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, claim_focus_slot, finalize_interactive_response,
+    ButtonTone, StyledButton, calm_status_label, claim_focus_slot, finalize_interactive_response,
     handle_horizontal_group_arrows, set_focus_region_bounds, shortcut_label, status_color,
 };
 
@@ -214,6 +214,130 @@ pub fn render_left_rail(
                                 })
                                 .collect();
 
+                            let hidden_selected = selected_mission_id.and_then(|sel_id| {
+                                if filtered.iter().any(|m| m.id == sel_id) {
+                                    None
+                                } else {
+                                    missions.iter().find(|m| m.id == sel_id)
+                                }
+                            });
+                            if let Some(sel_mission) = hidden_selected {
+                                let title_text =
+                                    sel_mission.display_label(templates, "New PR Review");
+                                let s_color = status_color(tokens, sel_mission.status);
+                                let is_live = matches!(
+                                    sel_mission.status,
+                                    MissionStatus::Dispatched | MissionStatus::Reviewing
+                                );
+                                let radius = CornerRadius::same(8);
+                                let mut prepared = Frame::new()
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.5, Color32::TRANSPARENT))
+                                    .corner_radius(radius)
+                                    .inner_margin(Margin {
+                                        left: 13,
+                                        right: 9,
+                                        top: 6,
+                                        bottom: 6,
+                                    })
+                                    .begin(ui);
+                                prepared
+                                    .content_ui
+                                    .set_min_width(prepared.content_ui.available_width());
+                                prepared.content_ui.horizontal(|ui| {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(8.0, 14.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_pulsing_status_dot(
+                                        ui,
+                                        dot_rect.center(),
+                                        3.4,
+                                        s_color,
+                                        is_live,
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new("Show")
+                                                        .size(10.5)
+                                                        .strong()
+                                                        .color(tokens.accent_primary),
+                                                )
+                                                .selectable(false),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&title_text)
+                                                                .size(11.5)
+                                                                .strong()
+                                                                .color(tokens.text_primary),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                });
+                                let outer_rect =
+                                    prepared.frame.outer_rect(prepared.content_ui.min_rect());
+                                let pin_resp = ui.allocate_rect(outer_rect, Sense::click());
+                                let hovered = pin_resp.enabled() && pin_resp.hovered();
+                                let pressed =
+                                    pin_resp.enabled() && pin_resp.is_pointer_button_down_on();
+                                let pin_tint = match (pressed, hovered, tokens.is_dark) {
+                                    (true, _, true) => 0.34,
+                                    (true, _, false) => 0.24,
+                                    (false, true, true) => 0.28,
+                                    (false, true, false) => 0.19,
+                                    (false, false, true) => 0.20,
+                                    (false, false, false) => 0.13,
+                                };
+                                prepared.frame.fill = blend_color(
+                                    tokens.bg_surface_elevated,
+                                    tokens.accent_primary,
+                                    pin_tint,
+                                );
+                                prepared.frame.stroke = Stroke::new(1.5, tokens.accent_primary);
+                                prepared.paint(ui);
+                                paint_left_accent_bar(
+                                    ui.painter(),
+                                    pin_resp.rect,
+                                    tokens.accent_primary,
+                                    1.0,
+                                );
+                                let pin_acc_label =
+                                    format!("Current PR (hidden by filter): {title_text}");
+                                pin_resp.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::Role::Button,
+                                        ui.is_enabled(),
+                                        true,
+                                        &pin_acc_label,
+                                    )
+                                });
+                                finalize_interactive_response(ui, &pin_resp, radius, tokens, false);
+                                let pin_resp = pin_resp.on_hover_text(
+                                    "Currently selected PR is hidden by this filter — click to show it",
+                                );
+                                if pin_resp.clicked() {
+                                    *filter = if sel_mission.status == MissionStatus::Done {
+                                        SidebarFilter::Done
+                                    } else {
+                                        SidebarFilter::Active
+                                    };
+                                    actions.select_mission = Some(sel_mission.id);
+                                }
+                                ui.add_space(6.0);
+                            }
+
                             if filtered.is_empty() {
                                 ui.add_space(20.0);
                                 ui.vertical_centered(|ui| {
@@ -233,10 +357,9 @@ pub fn render_left_rail(
                             }
 
                             for (card_idx, mission) in filtered.into_iter().enumerate() {
-                                let is_selected = !in_repos_view
-                                    && !in_templates_view
-                                    && !in_mcp_view
-                                    && selected_mission_id == Some(mission.id);
+                                // Keep the selected PR visibly selected even when focus moves
+                                // elsewhere or when viewing Repos / Templates / MCP Server.
+                                let is_selected = selected_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
                                 let is_live_status = matches!(
                                     mission.status,
@@ -250,16 +373,26 @@ pub fn render_left_rail(
                                     .map(|r| r.name.as_str())
                                     .unwrap_or("Pick repo");
                                 let status_text = calm_status_label(mission.status);
+                                let title_color = if is_selected {
+                                    tokens.text_primary
+                                } else {
+                                    blend_color(tokens.text_secondary, tokens.text_primary, 0.5)
+                                };
 
                                 let radius = CornerRadius::same(9);
                                 let mut prepared = Frame::new()
                                     .fill(Color32::TRANSPARENT)
                                     .stroke(Stroke::new(
-                                        if is_selected { 1.3 } else { 1.0 },
+                                        if is_selected { 1.6 } else { 1.0 },
                                         Color32::TRANSPARENT,
                                     ))
                                     .corner_radius(radius)
-                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .inner_margin(Margin {
+                                        left: 13,
+                                        right: 10,
+                                        top: 8,
+                                        bottom: 8,
+                                    })
                                     .begin(ui);
 
                                 prepared
@@ -302,7 +435,7 @@ pub fn render_left_rail(
                                                                 RichText::new(&title_text)
                                                                     .size(12.5)
                                                                     .strong()
-                                                                    .color(tokens.text_primary),
+                                                                    .color(title_color),
                                                             )
                                                             .truncate()
                                                             .selectable(false),
@@ -317,7 +450,7 @@ pub fn render_left_rail(
                                                 RichText::new(&title_text)
                                                     .size(12.5)
                                                     .strong()
-                                                    .color(tokens.text_primary),
+                                                    .color(title_color),
                                             )
                                             .truncate()
                                             .selectable(false),
@@ -329,8 +462,20 @@ pub fn render_left_rail(
 
                                 // Line 2: repo name pill + calm status label (To Do / Sent / Done)
                                 prepared.content_ui.horizontal(|ui| {
+                                    let pill_stroke = if is_selected {
+                                        Stroke::new(
+                                            0.8,
+                                            color_with_alpha(
+                                                tokens.accent_primary,
+                                                if tokens.is_dark { 95 } else { 75 },
+                                            ),
+                                        )
+                                    } else {
+                                        Stroke::NONE
+                                    };
                                     Frame::new()
                                         .fill(tokens.bg_input)
+                                        .stroke(pill_stroke)
                                         .corner_radius(CornerRadius::same(5))
                                         .inner_margin(Margin::symmetric(6, 2))
                                         .show(ui, |ui| {
@@ -394,14 +539,21 @@ pub fn render_left_rail(
 
                                 let unsel_fill =
                                     blend_color(tokens.bg_surface, tokens.hover_surface(), hover_t);
-                                let sel_fill = blend_color(
-                                    color_with_alpha(tokens.accent_primary, 26),
-                                    color_with_alpha(tokens.accent_primary, 38),
-                                    hover_t,
-                                );
-                                let press_fill = color_with_alpha(
+                                let sel_base = blend_color(
+                                    tokens.bg_surface_elevated,
                                     tokens.accent_primary,
-                                    if tokens.is_dark { 50 } else { 38 },
+                                    if tokens.is_dark { 0.22 } else { 0.14 },
+                                );
+                                let sel_hover = blend_color(
+                                    tokens.bg_surface_elevated,
+                                    tokens.accent_primary,
+                                    if tokens.is_dark { 0.30 } else { 0.20 },
+                                );
+                                let sel_fill = blend_color(sel_base, sel_hover, hover_t);
+                                let press_fill = blend_color(
+                                    tokens.bg_surface_elevated,
+                                    tokens.accent_primary,
+                                    if tokens.is_dark { 0.36 } else { 0.25 },
                                 );
                                 prepared.frame.fill = blend_color(
                                     blend_color(unsel_fill, sel_fill, sel_t),
@@ -409,14 +561,19 @@ pub fn render_left_rail(
                                     press_t,
                                 );
                                 let active_t = sel_t.max(hover_t).max(press_t);
-                                let stroke_w = 1.0 + 0.35 * sel_t.max(press_t) + 0.15 * hover_t * (1.0 - sel_t);
+                                let stroke_w =
+                                    1.0 + 0.6 * sel_t.max(press_t) + 0.2 * hover_t * (1.0 - sel_t);
                                 prepared.frame.stroke = Stroke::new(
                                     stroke_w,
-                                    blend_color(tokens.border_subtle, tokens.accent_primary, active_t),
+                                    blend_color(
+                                        tokens.border_subtle,
+                                        tokens.accent_primary,
+                                        active_t,
+                                    ),
                                 );
                                 if sel_t > 0.05 || hover_t > 0.05 {
-                                    let glow_alpha = ((if tokens.is_dark { 34.0 } else { 20.0 })
-                                        * (sel_t * 0.55 + hover_t * 0.45).min(1.0))
+                                    let glow_alpha = ((if tokens.is_dark { 46.0 } else { 28.0 })
+                                        * (sel_t * 0.65 + hover_t * 0.35).min(1.0))
                                         .round() as u8;
                                     prepared.frame.shadow = Shadow {
                                         offset: [0, 2],
@@ -548,15 +705,6 @@ pub fn render_left_rail(
     set_focus_region_bounds(ui.ctx(), None, Some(panel_resp.response.rect.right()));
 
     actions
-}
-
-fn calm_status_label(status: MissionStatus) -> &'static str {
-    match status {
-        MissionStatus::Queued => "To Do",
-        MissionStatus::Dispatched => "Sent",
-        MissionStatus::Reviewing => "Reviewing",
-        MissionStatus::Done => "Done",
-    }
 }
 
 fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> egui::Response {

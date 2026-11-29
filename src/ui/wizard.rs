@@ -20,10 +20,11 @@ use super::rich_editor::{
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
-    claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
+    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, calm_status_label,
+    claim_focus_slot, claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
     handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by, pill_chip,
     request_focus_slot, right_aligned_horizontal, section_card, shortcut_label, stage_color,
+    status_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -156,8 +157,23 @@ pub fn render_wizard(
         return actions;
     };
 
-    // 3-step clickable stepper bar at top
-    render_stepper_bar(ui, tokens, step, &mut actions);
+    let active_pr_title = data.missions[m_idx].display_label(&data.templates, "New PR Review");
+    let active_pr_repo = data.missions[m_idx]
+        .repo_id
+        .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
+        .map(|r| r.name.clone());
+    let active_pr_status = data.missions[m_idx].status;
+
+    // 3-step clickable stepper bar + active PR indicator on the right
+    render_stepper_bar(
+        ui,
+        tokens,
+        step,
+        &active_pr_title,
+        active_pr_repo.as_deref(),
+        active_pr_status,
+        &mut actions,
+    );
     ui.add_space(14.0);
 
     let prev_step = state.last_rendered_step;
@@ -228,10 +244,15 @@ fn render_stepper_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     current: WizardStep,
+    pr_title: &str,
+    repo_name: Option<&str>,
+    status: MissionStatus,
     actions: &mut WizardActions,
 ) {
     let steps = WizardStep::all();
     let current_num = current.number();
+    let s_color = status_color(tokens, status);
+    let is_live = matches!(status, MissionStatus::Dispatched | MissionStatus::Reviewing);
 
     Frame::new()
         .fill(tokens.bg_surface)
@@ -342,7 +363,7 @@ fn render_stepper_bar(
                         let avail = ((ui.available_width()
                             - (steps.len() - 1 - idx) as f32 * 135.0)
                             / (steps.len() - 1 - idx) as f32)
-                            .clamp(12.0, 42.0);
+                            .clamp(10.0, 24.0);
                         let (line_rect, _) =
                             ui.allocate_exact_size(egui::vec2(avail, 16.0), Sense::hover());
                         let y = line_rect.center().y;
@@ -368,6 +389,64 @@ fn render_stepper_bar(
                     }
                 }
                 handle_horizontal_group_arrows(ui, &stepper_items);
+
+                // Compact right-aligned active PR pill on the same row (adds zero vertical height)
+                let rem_w = ui.available_width();
+                if rem_w >= 88.0 {
+                    let tooltip = format!(
+                        "Active PR: {pr_title} · {} · {}",
+                        repo_name.unwrap_or("No repo"),
+                        calm_status_label(status)
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let pill_resp = Frame::new()
+                            .fill(blend_color(
+                                tokens.bg_surface_elevated,
+                                tokens.accent_primary,
+                                if tokens.is_dark { 0.16 } else { 0.10 },
+                            ))
+                            .stroke(Stroke::new(
+                                1.0,
+                                color_with_alpha(
+                                    tokens.accent_primary,
+                                    if tokens.is_dark { 130 } else { 110 },
+                                ),
+                            ))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(9, 4))
+                            .show(ui, |ui| {
+                                let max_text_w = (rem_w - 38.0).clamp(48.0, 230.0);
+                                ui.set_max_width(max_text_w + 18.0);
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(7.0, 12.0),
+                                            Sense::hover(),
+                                        );
+                                        paint_pulsing_status_dot(
+                                            ui,
+                                            dot_rect.center(),
+                                            3.2,
+                                            s_color,
+                                            is_live,
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(pr_title)
+                                                    .size(11.5)
+                                                    .family(super::theme::semibold_family())
+                                                    .color(tokens.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            });
+                        pill_resp.response.on_hover_text(tooltip);
+                    });
+                }
             });
         });
 }
