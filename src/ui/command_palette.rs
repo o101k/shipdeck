@@ -8,7 +8,7 @@ use crate::fuzzy::fuzzy_match;
 use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha};
-use super::widgets::{ButtonTone, StyledButton, badge_pill, shortcut_label};
+use super::widgets::{ButtonTone, StyledButton, badge_pill, restore_focus_id, shortcut_label};
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
@@ -19,6 +19,7 @@ pub enum PaletteAction {
     ToggleTheme,
     CycleAgentAutonomy,
     ToggleSprint,
+    CycleWorkspaceFocus,
     ExportAgentsMd,
     RestoreSamplePresets,
     GoToRepos,
@@ -44,14 +45,20 @@ pub struct CommandPaletteState {
     pub query: String,
     pub selected_index: usize,
     just_opened: bool,
+    restore_focus_id: Option<egui::Id>,
 }
 
 impl CommandPaletteState {
     pub fn open(&mut self) {
+        self.open_with_restore(None);
+    }
+
+    pub fn open_with_restore(&mut self, prev_focus: Option<egui::Id>) {
         self.is_open = true;
         self.query.clear();
         self.selected_index = 0;
         self.just_opened = true;
+        self.restore_focus_id = prev_focus;
     }
 
     pub fn close(&mut self) {
@@ -59,6 +66,10 @@ impl CommandPaletteState {
         self.query.clear();
         self.selected_index = 0;
         self.just_opened = false;
+    }
+
+    pub fn take_restore_focus(&mut self) -> Option<egui::Id> {
+        self.restore_focus_id.take()
     }
 }
 
@@ -127,6 +138,18 @@ pub fn render_command_palette(
         } else if !matched.is_empty() && i.consume_key(Modifiers::NONE, egui::Key::PageUp) {
             state.selected_index = state.selected_index.saturating_sub(5);
             selection_moved = true;
+        } else if !matched.is_empty()
+            && state.query.is_empty()
+            && i.consume_key(Modifiers::NONE, egui::Key::Home)
+        {
+            state.selected_index = 0;
+            selection_moved = true;
+        } else if !matched.is_empty()
+            && state.query.is_empty()
+            && i.consume_key(Modifiers::NONE, egui::Key::End)
+        {
+            state.selected_index = matched.len() - 1;
+            selection_moved = true;
         } else if !matched.is_empty() && i.consume_key(Modifiers::NONE, egui::Key::Enter) {
             triggered_action = Some(matched[state.selected_index].0.action.clone());
         }
@@ -134,6 +157,9 @@ pub fn render_command_palette(
 
     if close_requested {
         state.close();
+        if let Some(prev) = state.take_restore_focus() {
+            restore_focus_id(ctx, prev);
+        }
         return None;
     }
     if let Some(act) = triggered_action {
@@ -331,6 +357,9 @@ pub fn render_command_palette(
 
     if modal_resp.should_close() || close_requested {
         state.close();
+        if let Some(prev) = state.take_restore_focus() {
+            restore_focus_id(ctx, prev);
+        }
         return None;
     }
 
@@ -403,6 +432,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             title: "Start / Pause Focus Sprint".to_string(),
             subtitle: "Timer".to_string(),
             action: PaletteAction::ToggleSprint,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Switch Workspace Focus (Top Bar / Sidebar / Main Form)".to_string(),
+            subtitle: "F6".to_string(),
+            action: PaletteAction::CycleWorkspaceFocus,
         },
         PaletteEntry {
             category: "ACTION",

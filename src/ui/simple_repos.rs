@@ -11,9 +11,14 @@ use crate::storage::AppData;
 use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
 use super::theme::ThemeTokens;
 use super::widgets::{
-    ButtonTone, StyledButton, badge_pill, enhance_standard_focus, pill_chip,
+    ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
+    enhance_standard_focus, pill_chip, request_focus_slot, request_form_entry_focus,
     right_aligned_horizontal, section_card,
 };
+
+const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
+const FOCUS_SLOT_DELETE_REPO: &str = "repos_delete_btn";
+const FOCUS_SLOT_DELETE_REPO_CANCEL: &str = "repos_delete_cancel_btn";
 
 #[derive(Default)]
 pub struct SimpleReposState {
@@ -67,6 +72,7 @@ pub fn render_simple_repos(
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         state.confirm_delete = false;
+        request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
     }
 
     // Header: My Repos + + Add Repo + <- Back to PR
@@ -101,6 +107,7 @@ pub fn render_simple_repos(
                 });
                 state.selected_repo_id = Some(id);
                 state.confirm_delete = false;
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
                 actions.dirty = true;
                 actions.toast = Some(("Added new repo".to_string(), tokens.accent_mint));
             }
@@ -195,6 +202,8 @@ pub fn render_simple_repos(
                         )
                         .labelled_by(name_lbl.id);
                     enhance_standard_focus(&cols[0], &name_resp, 6, tokens);
+                    claim_form_entry_focus(&cols[0], &name_resp);
+                    claim_focus_slot(&cols[0], &name_resp, FOCUS_SLOT_REPO_NAME);
                     if name_resp.changed() {
                         actions.dirty = true;
                     }
@@ -448,7 +457,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Tech Stack Tags
-                    ui.label(
+                    let tags_lbl = ui.label(
                         RichText::new("Tech Stack Tags")
                             .size(11.5)
                             .color(tokens.text_secondary),
@@ -490,11 +499,13 @@ pub fn render_simple_repos(
                             repo.tech_stack.remove(idx);
                             actions.dirty = true;
                         }
-                        let tag_resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.new_stack_tag)
-                                .hint_text("+ Add tag [Enter]")
-                                .desired_width(130.0),
-                        );
+                        let tag_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.new_stack_tag)
+                                    .hint_text("+ Add tag [Enter]")
+                                    .desired_width(130.0),
+                            )
+                            .labelled_by(tags_lbl.id);
                         enhance_standard_focus(ui, &tag_resp, 6, tokens);
                         if tag_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             let t = state.new_stack_tag.trim().to_string();
@@ -534,7 +545,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Sensitive Paths
-                    ui.label(
+                    let paths_lbl = ui.label(
                         RichText::new("Sensitive Paths")
                             .size(11.5)
                             .color(tokens.text_secondary),
@@ -566,11 +577,13 @@ pub fn render_simple_repos(
                         actions.dirty = true;
                     }
                     ui.horizontal(|ui| {
-                        let path_resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.new_sensitive_path)
-                                .hint_text("e.g. crates/api/src/auth/ [Enter]")
-                                .desired_width(240.0),
-                        );
+                        let path_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.new_sensitive_path)
+                                    .hint_text("e.g. crates/api/src/auth/ [Enter]")
+                                    .desired_width(240.0),
+                            )
+                            .labelled_by(paths_lbl.id);
                         enhance_standard_focus(ui, &path_resp, 6, tokens);
                         let enter_path = path_resp.lost_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -749,15 +762,15 @@ pub fn render_simple_repos(
 
                         right_aligned_horizontal(ui, "repos_delete_actions", |ui| {
                             if state.confirm_delete {
-                                if ui
-                                    .add(
-                                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
-                                            .font_size(11.5)
-                                            .corner_radius(7),
-                                    )
-                                    .clicked()
-                                {
+                                let cancel_resp = ui.add(
+                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                        .font_size(11.5)
+                                        .corner_radius(7),
+                                );
+                                claim_focus_slot(ui, &cancel_resp, FOCUS_SLOT_DELETE_REPO_CANCEL);
+                                if cancel_resp.clicked() {
                                     state.confirm_delete = false;
+                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
                                 }
                                 if ui
                                     .add(
@@ -774,21 +787,24 @@ pub fn render_simple_repos(
                                 {
                                     delete_now = true;
                                 }
-                            } else if ui
-                                .add_enabled(
-                                    can_delete_repo,
-                                    StyledButton::new(
-                                        tokens,
-                                        "Delete Repo",
-                                        ButtonTone::SoftAccent(tokens.accent_coral),
+                            } else {
+                                let del_resp = ui
+                                    .add_enabled(
+                                        can_delete_repo,
+                                        StyledButton::new(
+                                            tokens,
+                                            "Delete Repo",
+                                            ButtonTone::SoftAccent(tokens.accent_coral),
+                                        )
+                                        .font_size(11.5)
+                                        .corner_radius(7),
                                     )
-                                    .font_size(11.5)
-                                    .corner_radius(7),
-                                )
-                                .on_disabled_hover_text("At least one repo is required.")
-                                .clicked()
-                            {
-                                state.confirm_delete = true;
+                                    .on_disabled_hover_text("At least one repo is required.");
+                                claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
+                                if del_resp.clicked() {
+                                    state.confirm_delete = true;
+                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO_CANCEL);
+                                }
                             }
                         });
                     });
@@ -814,6 +830,7 @@ pub fn render_simple_repos(
         }
         state.selected_repo_id = data.repos.first().map(|r| r.id);
         state.confirm_delete = false;
+        request_form_entry_focus(ui.ctx());
         actions.dirty = true;
         actions.toast = Some(("Deleted repo".to_string(), tokens.accent_coral));
     }

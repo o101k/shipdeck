@@ -8,12 +8,17 @@ use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, badge_pill, enhance_checkbox_focus, enhance_standard_focus,
-    right_aligned_horizontal, section_card,
+    ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
+    enhance_checkbox_focus, enhance_standard_focus, request_focus_slot, right_aligned_horizontal,
+    section_card,
 };
+
+const FOCUS_SLOT_MCP_PORT: &str = "mcp_port_input";
+const FOCUS_SLOT_MCP_LOG_FILTER: &str = "mcp_log_filter_input";
 
 pub struct McpServerViewState {
     pub port_input: String,
+    pub port_error: Option<String>,
     pub auto_scroll: bool,
     pub log_filter: String,
     synced_port: u16,
@@ -23,6 +28,7 @@ impl Default for McpServerViewState {
     fn default() -> Self {
         Self {
             port_input: String::new(),
+            port_error: None,
             auto_scroll: true,
             log_filter: String::new(),
             synced_port: 0,
@@ -266,42 +272,41 @@ fn render_status_card(
 
             if !is_running {
                 let start_label = snapshot.busy.as_deref().unwrap_or("Start Server");
-                if ui
-                    .add_enabled(
-                        !is_busy,
-                        StyledButton::new(
-                            tokens,
-                            start_label,
-                            ButtonTone::SolidAccent(tokens.accent_mint),
-                        )
-                        .font_size(12.5)
-                        .strong()
-                        .corner_radius(8)
-                        .min_size(egui::vec2(115.0, 32.0)),
+                let start_resp = ui.add_enabled(
+                    !is_busy,
+                    StyledButton::new(
+                        tokens,
+                        start_label,
+                        ButtonTone::SolidAccent(tokens.accent_mint),
                     )
-                    .clicked()
-                {
+                    .font_size(12.5)
+                    .strong()
+                    .corner_radius(8)
+                    .min_size(egui::vec2(115.0, 32.0)),
+                );
+                claim_form_entry_focus(ui, &start_resp);
+                if start_resp.clicked() {
                     actions.start = true;
                 }
             }
 
-            if is_running
-                && ui
-                    .add_enabled(
-                        !is_busy,
-                        StyledButton::new(
-                            tokens,
-                            "Stop",
-                            ButtonTone::SoftAccent(tokens.accent_coral),
-                        )
-                        .font_size(12.5)
-                        .strong()
-                        .corner_radius(8)
-                        .min_size(egui::vec2(82.0, 32.0)),
+            if is_running {
+                let stop_resp = ui.add_enabled(
+                    !is_busy,
+                    StyledButton::new(
+                        tokens,
+                        "Stop",
+                        ButtonTone::SoftAccent(tokens.accent_coral),
                     )
-                    .clicked()
-            {
-                actions.stop = true;
+                    .font_size(12.5)
+                    .strong()
+                    .corner_radius(8)
+                    .min_size(egui::vec2(82.0, 32.0)),
+                );
+                claim_form_entry_focus(ui, &stop_resp);
+                if stop_resp.clicked() {
+                    actions.stop = true;
+                }
             }
 
             let restart_label = if is_busy {
@@ -374,6 +379,10 @@ fn render_settings_card(
                 )
                 .labelled_by(port_lbl.id);
             enhance_standard_focus(ui, &port_resp, 6, tokens);
+            claim_focus_slot(ui, &port_resp, FOCUS_SLOT_MCP_PORT);
+            if port_resp.changed() {
+                state.port_error = None;
+            }
             let submit_port = !is_busy
                 && port_resp.lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -392,9 +401,13 @@ fn render_settings_card(
             if save_clicked || submit_port {
                 match state.port_input.trim().parse::<u16>() {
                     Ok(p) if p >= 1024 => {
+                        state.port_error = None;
                         actions.apply_port = Some(p);
                     }
                     _ => {
+                        state.port_error =
+                            Some("Enter a valid port between 1024 and 65535.".to_string());
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_MCP_PORT);
                         actions.toast = Some((
                             "Port must be a number between 1024 and 65535.".to_string(),
                             tokens.accent_coral,
@@ -408,6 +421,10 @@ fn render_settings_card(
                     .color(tokens.text_muted),
             );
         });
+        if let Some(err) = &state.port_error {
+            ui.add_space(6.0);
+            ui.label(RichText::new(err).size(11.5).color(tokens.accent_coral));
+        }
     });
 }
 
@@ -577,6 +594,7 @@ fn render_logs_card(
                     .margin(Margin::symmetric(8, 4)),
             );
             enhance_standard_focus(ui, &filter_resp, 6, tokens);
+            claim_focus_slot(ui, &filter_resp, FOCUS_SLOT_MCP_LOG_FILTER);
             if !state.log_filter.is_empty()
                 && ui
                     .add(
@@ -593,6 +611,7 @@ fn render_logs_card(
                     .clicked()
             {
                 state.log_filter.clear();
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_MCP_LOG_FILTER);
             }
         });
 

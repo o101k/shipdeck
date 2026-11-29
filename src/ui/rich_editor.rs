@@ -560,6 +560,8 @@ struct RichEditorUiState {
     typing_style: InlineStyle,
     /// When set, forces focus + cursor selection onto `(block_idx, start, end)` on the next paint.
     pending_focus: Option<(usize, usize, usize)>,
+    /// Roving tabindex position (0..9) across the formatting toolbar (WAI-ARIA APG Toolbar pattern).
+    toolbar_roving_idx: usize,
 }
 
 /// Renders an always-formatted WYSIWYG rich-text editor (like Word / Notion / Google Docs)
@@ -659,7 +661,46 @@ pub fn rich_text_editor(
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            // Compact WYSIWYG formatting toolbar with active state indicators
+            // Compact WYSIWYG formatting toolbar with active state indicators and WAI-ARIA APG
+            // roving tabindex (1 single Tab stop across the entire toolbar; ArrowLeft/Right/Home/End
+            // navigate between tools).
+            let in_code_block = matches!(active_block_kind, BlockKind::CodeBlock { .. });
+            let is_tool_enabled = |idx: usize| !in_code_block || idx >= 3;
+            let mut roving_idx = ui_state.toolbar_roving_idx.min(8);
+            if !is_tool_enabled(roving_idx) {
+                roving_idx = 3;
+            }
+            if let Some(cur) =
+                (0..9).find(|&i| ui.ctx().memory(|m| m.has_focus(toolbar_btn_id(base_id, i))))
+            {
+                roving_idx = cur;
+                let next_tool = ui.input_mut(|i| {
+                    if i.consume_key(Modifiers::NONE, egui::Key::ArrowRight) {
+                        Some(step_enabled_tool(cur, 1, is_tool_enabled))
+                    } else if i.consume_key(Modifiers::NONE, egui::Key::ArrowLeft) {
+                        Some(step_enabled_tool(cur, -1, is_tool_enabled))
+                    } else if i.consume_key(Modifiers::NONE, egui::Key::Home) {
+                        Some(if in_code_block { 3 } else { 0 })
+                    } else if i.consume_key(Modifiers::NONE, egui::Key::End) {
+                        Some(8)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(target) = next_tool
+                    && target != cur
+                {
+                    roving_idx = target;
+                    let target_id = toolbar_btn_id(base_id, target);
+                    ui.memory_mut(|m| {
+                        m.request_focus(target_id);
+                        m.move_focus(egui::FocusDirection::None);
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+            ui_state.toolbar_roving_idx = roving_idx;
+
             Frame::new()
                 .fill(toolbar_bg)
                 .corner_radius(CornerRadius {
@@ -675,11 +716,12 @@ pub fn rich_text_editor(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        let in_code_block = matches!(active_block_kind, BlockKind::CodeBlock { .. });
                         ui.add_enabled_ui(!in_code_block, |ui| {
                             if toolbar_btn(
                                 ui,
                                 tokens,
+                                toolbar_btn_id(base_id, 0),
+                                roving_idx == 0,
                                 "B",
                                 ToolbarGlyphStyle::Bold,
                                 effective_inline.bold,
@@ -687,11 +729,14 @@ pub fn rich_text_editor(
                             )
                             .clicked()
                             {
+                                ui_state.toolbar_roving_idx = 0;
                                 pending_action = Some(FormatAction::Bold);
                             }
                             if toolbar_btn(
                                 ui,
                                 tokens,
+                                toolbar_btn_id(base_id, 1),
+                                roving_idx == 1,
                                 "I",
                                 ToolbarGlyphStyle::Italic,
                                 effective_inline.italic,
@@ -699,11 +744,14 @@ pub fn rich_text_editor(
                             )
                             .clicked()
                             {
+                                ui_state.toolbar_roving_idx = 1;
                                 pending_action = Some(FormatAction::Italic);
                             }
                             if toolbar_btn(
                                 ui,
                                 tokens,
+                                toolbar_btn_id(base_id, 2),
+                                roving_idx == 2,
                                 "</>",
                                 ToolbarGlyphStyle::Mono,
                                 effective_inline.code,
@@ -711,6 +759,7 @@ pub fn rich_text_editor(
                             )
                             .clicked()
                             {
+                                ui_state.toolbar_roving_idx = 2;
                                 pending_action = Some(FormatAction::InlineCode);
                             }
                         });
@@ -720,6 +769,8 @@ pub fn rich_text_editor(
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 3),
+                            roving_idx == 3,
                             "H",
                             ToolbarGlyphStyle::Bold,
                             matches!(active_block_kind, BlockKind::Heading(_)),
@@ -727,11 +778,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 3;
                             pending_action = Some(FormatAction::Heading);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 4),
+                            roving_idx == 4,
                             "•",
                             ToolbarGlyphStyle::Regular,
                             active_block_kind == BlockKind::BulletItem,
@@ -739,11 +793,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 4;
                             pending_action = Some(FormatAction::BulletList);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 5),
+                            roving_idx == 5,
                             "1.",
                             ToolbarGlyphStyle::Mono,
                             active_block_kind == BlockKind::NumberedItem,
@@ -751,11 +808,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 5;
                             pending_action = Some(FormatAction::NumberList);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 6),
+                            roving_idx == 6,
                             "[ ]",
                             ToolbarGlyphStyle::Mono,
                             matches!(active_block_kind, BlockKind::CheckItem { .. }),
@@ -763,11 +823,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 6;
                             pending_action = Some(FormatAction::Checklist);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 7),
+                            roving_idx == 7,
                             ">",
                             ToolbarGlyphStyle::Mono,
                             active_block_kind == BlockKind::Quote,
@@ -775,11 +838,14 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 7;
                             pending_action = Some(FormatAction::Quote);
                         }
                         if toolbar_btn(
                             ui,
                             tokens,
+                            toolbar_btn_id(base_id, 8),
+                            roving_idx == 8,
                             "{ }",
                             ToolbarGlyphStyle::Mono,
                             matches!(active_block_kind, BlockKind::CodeBlock { .. }),
@@ -787,6 +853,7 @@ pub fn rich_text_editor(
                         )
                         .clicked()
                         {
+                            ui_state.toolbar_roving_idx = 8;
                             pending_action = Some(FormatAction::CodeBlock);
                         }
                     });
@@ -1537,6 +1604,25 @@ fn shared_commonmark_cache(ctx: &egui::Context) -> Arc<Mutex<CommonMarkCache>> {
     })
 }
 
+fn toolbar_btn_id(base_id: Id, idx: usize) -> Id {
+    base_id.with(("wysiwyg_toolbar_btn", idx))
+}
+
+fn step_enabled_tool(cur: usize, delta: isize, is_enabled: impl Fn(usize) -> bool) -> usize {
+    const COUNT: usize = 9;
+    for step in 1..=COUNT {
+        let next = if delta >= 0 {
+            (cur + step) % COUNT
+        } else {
+            (cur + COUNT - step) % COUNT
+        };
+        if is_enabled(next) {
+            return next;
+        }
+    }
+    cur
+}
+
 #[derive(Clone, Copy)]
 enum ToolbarGlyphStyle {
     Bold,
@@ -1545,9 +1631,12 @@ enum ToolbarGlyphStyle {
     Regular,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toolbar_btn(
     ui: &mut Ui,
     tokens: &ThemeTokens,
+    id: Id,
+    focusable: bool,
     label: &str,
     style: ToolbarGlyphStyle,
     active: bool,
@@ -1561,6 +1650,8 @@ fn toolbar_btn(
         tokens.text_secondary
     };
     let mut btn = StyledButton::new(tokens, label, ButtonTone::Ghost)
+        .id(id)
+        .focusable(focusable)
         .selected(active)
         .text_color(icon_color)
         .corner_radius(5)

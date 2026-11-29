@@ -7,10 +7,20 @@ use crate::storage::AppData;
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::theme::{ThemeTokens, color_with_alpha, darken_color, lighten_color, parse_hex_color};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, enhance_checkbox_focus,
-    enhance_standard_focus, finalize_interactive_response, interactive_card,
-    right_aligned_horizontal, section_card, stage_color,
+    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
+    claim_form_entry_focus, enhance_checkbox_focus, enhance_standard_focus,
+    finalize_interactive_response, handle_horizontal_group_arrows, interactive_card,
+    request_focus_slot, request_form_entry_focus, restore_focus_id, right_aligned_horizontal,
+    section_card, stage_color,
 };
+
+const FOCUS_SLOT_AGENT_NAME: &str = "templates_agent_name_input";
+const FOCUS_SLOT_DELETE_TPL: &str = "templates_delete_btn";
+const FOCUS_SLOT_DELETE_TPL_CANCEL: &str = "templates_delete_cancel_btn";
+
+fn agent_edit_btn_id(step_id: Uuid) -> egui::Id {
+    egui::Id::unique(("tpl_step_edit_btn", step_id))
+}
 
 const SWATCHES: &[(&str, &str)] = &[
     ("Violet", "#7C5CFF"),
@@ -67,6 +77,12 @@ pub fn render_simple_templates(
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         state.confirm_delete_template = false;
+        request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
+    } else if let Some(exp_id) = state.expanded_step_id
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        state.expanded_step_id = None;
+        restore_focus_id(ui.ctx(), agent_edit_btn_id(exp_id));
     }
 
     // Header: My Templates + + New Template + Duplicate + <- Back to PR
@@ -221,6 +237,7 @@ pub fn render_simple_templates(
                         )
                         .labelled_by(name_lbl.id);
                     enhance_standard_focus(&cols[0], &name_resp, 6, tokens);
+                    claim_form_entry_focus(&cols[0], &name_resp);
                     if name_resp.changed() {
                         actions.dirty = true;
                     }
@@ -413,6 +430,7 @@ pub fn render_simple_templates(
                                                     expand_txt,
                                                     ButtonTone::Secondary,
                                                 )
+                                                .id(agent_edit_btn_id(step_id))
                                                 .font_size(11.0)
                                                 .fill_override(tokens.bg_input)
                                                 .corner_radius(6)
@@ -429,9 +447,11 @@ pub fn render_simple_templates(
                             if row_clicked {
                                 if is_expanded {
                                     state.expanded_step_id = None;
+                                    restore_focus_id(ui.ctx(), agent_edit_btn_id(step_id));
                                 } else {
                                     state.expanded_step_id = Some(step_id);
                                     state.advanced_step_open = false;
+                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_AGENT_NAME);
                                 }
                             }
 
@@ -456,6 +476,11 @@ pub fn render_simple_templates(
                                         )
                                         .labelled_by(agent_name_lbl.id);
                                     enhance_standard_focus(&cols[0], &agent_name_resp, 6, tokens);
+                                    claim_focus_slot(
+                                        &cols[0],
+                                        &agent_name_resp,
+                                        FOCUS_SLOT_AGENT_NAME,
+                                    );
                                     if agent_name_resp.changed() {
                                         actions.dirty = true;
                                     }
@@ -617,20 +642,23 @@ pub fn render_simple_templates(
                                                 .size(11.5)
                                                 .color(tokens.text_secondary),
                                         );
+                                        let mut swatch_items = Vec::with_capacity(SWATCHES.len());
                                         for (label, hex) in SWATCHES {
                                             let col = parse_hex_color(hex)
                                                 .unwrap_or(tokens.accent_primary);
                                             let selected =
                                                 step.accent_hex.eq_ignore_ascii_case(hex);
-                                            if color_swatch_button(
+                                            let swatch_resp = color_swatch_button(
                                                 ui, tokens, label, col, selected,
-                                            )
-                                            .clicked()
-                                            {
+                                            );
+                                            swatch_items
+                                                .push((swatch_resp.id, swatch_resp.enabled()));
+                                            if swatch_resp.clicked() {
                                                 step.accent_hex = (*hex).to_string();
                                                 actions.dirty = true;
                                             }
                                         }
+                                        handle_horizontal_group_arrows(ui, &swatch_items);
                                     });
 
                                     ui.add_space(6.0);
@@ -723,6 +751,7 @@ pub fn render_simple_templates(
                     dup.id = Uuid::new_v4();
                     dup.name = format!("{} (Copy)", dup.name);
                     state.expanded_step_id = Some(dup.id);
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_AGENT_NAME);
                     tpl.steps.push(dup);
                     actions.dirty = true;
                 }
@@ -777,6 +806,7 @@ pub fn render_simple_templates(
                                             },
                                         };
                                         state.expanded_step_id = Some(new_step.id);
+                                        request_focus_slot(ui.ctx(), FOCUS_SLOT_AGENT_NAME);
                                         tpl.steps.push(new_step);
                                         actions.dirty = true;
                                         actions.toast = Some((
@@ -818,6 +848,7 @@ pub fn render_simple_templates(
                         };
                         state.expanded_step_id = Some(new_step.id);
                         state.advanced_step_open = false;
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_AGENT_NAME);
                         tpl.steps.push(new_step);
                         actions.dirty = true;
                     }
@@ -825,15 +856,15 @@ pub fn render_simple_templates(
                     // Guarded Delete Template button on the right
                     right_aligned_horizontal(ui, "templates_delete_actions", |ui| {
                         if state.confirm_delete_template {
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
-                                        .font_size(11.5)
-                                        .corner_radius(7),
-                                )
-                                .clicked()
-                            {
+                            let cancel_resp = ui.add(
+                                StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(7),
+                            );
+                            claim_focus_slot(ui, &cancel_resp, FOCUS_SLOT_DELETE_TPL_CANCEL);
+                            if cancel_resp.clicked() {
                                 state.confirm_delete_template = false;
+                                request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
                             }
                             if ui
                                 .add(
@@ -850,21 +881,24 @@ pub fn render_simple_templates(
                             {
                                 delete_tpl_now = true;
                             }
-                        } else if ui
-                            .add_enabled(
-                                can_delete_tpl,
-                                StyledButton::new(
-                                    tokens,
-                                    "Delete Template",
-                                    ButtonTone::SoftAccent(tokens.accent_coral),
+                        } else {
+                            let del_resp = ui
+                                .add_enabled(
+                                    can_delete_tpl,
+                                    StyledButton::new(
+                                        tokens,
+                                        "Delete Template",
+                                        ButtonTone::SoftAccent(tokens.accent_coral),
+                                    )
+                                    .font_size(11.5)
+                                    .corner_radius(7),
                                 )
-                                .font_size(11.5)
-                                .corner_radius(7),
-                            )
-                            .on_disabled_hover_text("At least one template is required.")
-                            .clicked()
-                        {
-                            state.confirm_delete_template = true;
+                                .on_disabled_hover_text("At least one template is required.");
+                            claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_TPL);
+                            if del_resp.clicked() {
+                                state.confirm_delete_template = true;
+                                request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL_CANCEL);
+                            }
                         }
                     });
                 });
@@ -882,6 +916,7 @@ pub fn render_simple_templates(
         state.selected_template_id = data.templates.first().map(|t| t.id);
         state.expanded_step_id = None;
         state.confirm_delete_template = false;
+        request_form_entry_focus(ui.ctx());
         actions.dirty = true;
         actions.toast = Some(("Deleted template".to_string(), tokens.accent_coral));
     }

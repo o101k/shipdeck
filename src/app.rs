@@ -16,14 +16,19 @@ use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
-use crate::ui::left_rail::{SidebarFilter, render_left_rail};
+use crate::ui::left_rail::{
+    FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, SidebarFilter, render_left_rail,
+};
 use crate::ui::mcp_server::{McpServerViewState, render_mcp_server};
 use crate::ui::particles::FeedbackEngine;
 use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
 use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
 use crate::ui::theme::{ThemeTokens, apply_theme, install_fonts};
 use crate::ui::top_bar::render_top_bar;
-use crate::ui::widgets::{anchor_focus_to_central_panel, begin_focus_frame};
+use crate::ui::widgets::{
+    anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
+    request_form_entry_focus, restore_focus_id,
+};
 use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +239,7 @@ impl SquadDeckApp {
             self.main_view == MainView::McpServer,
             mcp_status.as_ref(),
         );
-        self.apply_left_rail_actions(left_actions, &tokens);
+        self.apply_left_rail_actions(&ctx, left_actions, &tokens);
 
         CentralPanel::default()
             .frame(
@@ -285,6 +290,7 @@ impl SquadDeckApp {
                                     }
                                     if let Some(next_step) = w_actions.next_step {
                                         self.main_view = MainView::Wizard(next_step);
+                                        request_form_entry_focus(&ctx);
                                     }
                                     if let Some(origin) = w_actions.copy_prompt_and_write {
                                         self.action_copy_prompt_and_write(
@@ -309,6 +315,7 @@ impl SquadDeckApp {
                                     }
                                     if w_actions.start_next_pr {
                                         self.create_new_pr_review(&tokens);
+                                        request_form_entry_focus(&ctx);
                                     }
                                 }
                                 MainView::Repos => {
@@ -332,6 +339,7 @@ impl SquadDeckApp {
                                     }
                                     if r_actions.back_to_pr {
                                         self.return_to_active_pr_wizard();
+                                        request_form_entry_focus(&ctx);
                                     }
                                 }
                                 MainView::Templates => {
@@ -349,6 +357,7 @@ impl SquadDeckApp {
                                     }
                                     if t_actions.back_to_pr {
                                         self.return_to_active_pr_wizard();
+                                        request_form_entry_focus(&ctx);
                                     }
                                 }
                                 MainView::McpServer => {
@@ -423,6 +432,7 @@ impl SquadDeckApp {
                                     }
                                     if m_actions.back_to_pr {
                                         self.return_to_active_pr_wizard();
+                                        request_form_entry_focus(&ctx);
                                     }
                                 }
                             }
@@ -510,11 +520,13 @@ impl SquadDeckApp {
 
     fn apply_left_rail_actions(
         &mut self,
+        ctx: &egui::Context,
         actions: crate::ui::left_rail::LeftRailActions,
         tokens: &ThemeTokens,
     ) {
         if actions.new_pr_review {
             self.create_new_pr_review(tokens);
+            request_form_entry_focus(ctx);
         }
         if let Some(id) = actions.select_mission {
             self.selected_mission_id = Some(id);
@@ -531,6 +543,11 @@ impl SquadDeckApp {
             self.data.missions.retain(|m| m.id != id);
             if self.selected_mission_id == Some(id) {
                 self.selected_mission_id = self.data.missions.first().map(|m| m.id);
+            }
+            if self.data.missions.is_empty() {
+                request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
+            } else {
+                request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
             }
             self.dirty = true;
             self.feedback
@@ -709,9 +726,14 @@ impl SquadDeckApp {
         action: PaletteAction,
         tokens: &ThemeTokens,
     ) {
+        let prev_focus = self.command_palette.take_restore_focus();
+        let mut focus_handled = false;
+
         match action {
             PaletteAction::NewPrReview => {
                 self.create_new_pr_review(tokens);
+                request_form_entry_focus(ctx);
+                focus_handled = true;
             }
             PaletteAction::CopyPromptAndWrite => {
                 self.action_copy_prompt_and_write(ctx, tokens, None);
@@ -755,6 +777,10 @@ impl SquadDeckApp {
                 };
                 self.feedback.push_toast(msg, tokens.accent_sky);
             }
+            PaletteAction::CycleWorkspaceFocus => {
+                cycle_workspace_focus(ctx, true);
+                focus_handled = true;
+            }
             PaletteAction::ExportAgentsMd => {
                 let target_repo = self
                     .selected_mission_id
@@ -790,12 +816,18 @@ impl SquadDeckApp {
             }
             PaletteAction::GoToRepos => {
                 self.main_view = MainView::Repos;
+                request_form_entry_focus(ctx);
+                focus_handled = true;
             }
             PaletteAction::GoToTemplates => {
                 self.main_view = MainView::Templates;
+                request_form_entry_focus(ctx);
+                focus_handled = true;
             }
             PaletteAction::GoToMcpServer => {
                 self.main_view = MainView::McpServer;
+                request_form_entry_focus(ctx);
+                focus_handled = true;
             }
             PaletteAction::RestartMcpServer => {
                 if let Some(mon) = &self.mcp_monitor {
@@ -817,6 +849,8 @@ impl SquadDeckApp {
                     .map(default_step_for_mission)
                     .unwrap_or(WizardStep::Step1Repo);
                 self.main_view = MainView::Wizard(step);
+                request_form_entry_focus(ctx);
+                focus_handled = true;
             }
             PaletteAction::SwitchRepo(repo_id) => {
                 if let Some(m_id) = self.selected_mission_id
@@ -838,6 +872,10 @@ impl SquadDeckApp {
                 self.templates_state.selected_template_id = Some(tpl_id);
             }
         }
+
+        if !focus_handled && let Some(prev) = prev_focus {
+            restore_focus_id(ctx, prev);
+        }
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
@@ -845,8 +883,12 @@ impl SquadDeckApp {
         if open_palette {
             if self.command_palette.is_open {
                 self.command_palette.close();
+                if let Some(prev) = self.command_palette.take_restore_focus() {
+                    restore_focus_id(ctx, prev);
+                }
             } else {
-                self.command_palette.open();
+                let prev_focus = ctx.memory(|m| m.focused());
+                self.command_palette.open_with_restore(prev_focus);
             }
             return;
         }
@@ -876,13 +918,17 @@ impl SquadDeckApp {
             self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
             self.create_new_pr_review(tokens);
+            request_form_entry_focus(ctx);
         } else if self.selected_mission_id.is_some() {
             if cmd_1 {
                 self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                request_form_entry_focus(ctx);
             } else if cmd_2 {
                 self.main_view = MainView::Wizard(WizardStep::Step2Checks);
+                request_form_entry_focus(ctx);
             } else if cmd_3 {
                 self.main_view = MainView::Wizard(WizardStep::Step3Copy);
+                request_form_entry_focus(ctx);
             }
         }
     }

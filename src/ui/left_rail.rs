@@ -6,9 +6,12 @@ use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, finalize_interactive_response, set_focus_region_bounds,
-    shortcut_label, status_color,
+    ButtonTone, StyledButton, claim_focus_slot, finalize_interactive_response,
+    handle_horizontal_group_arrows, set_focus_region_bounds, shortcut_label, status_color,
 };
+
+pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
+pub const FOCUS_SLOT_FIRST_PR_CARD: &str = "left_rail_first_pr_card";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarFilter {
@@ -61,7 +64,7 @@ pub fn render_left_rail(
         )
         .show(ui, |ui| {
             // 1. Primary CTA Button: + New PR Review
-            if ui
+            let new_pr_resp = ui
                 .add(
                     StyledButton::new(tokens, "+ New PR Review", ButtonTone::Primary)
                         .font_size(13.0)
@@ -69,9 +72,9 @@ pub fn render_left_rail(
                         .corner_radius(9)
                         .min_size(egui::vec2(ui.available_width(), 36.0)),
                 )
-                .on_hover_text(format!("Start a new PR review ({})", shortcut_label("N")))
-                .clicked()
-            {
+                .on_hover_text(format!("Start a new PR review ({})", shortcut_label("N")));
+            claim_focus_slot(ui, &new_pr_resp, FOCUS_SLOT_NEW_PR_BTN);
+            if new_pr_resp.clicked() {
                 actions.new_pr_review = true;
             }
 
@@ -98,29 +101,30 @@ pub fn render_left_rail(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
+                let mut filter_items = Vec::with_capacity(3);
                 for (label, count, f) in [
                     ("Active", active_count, SidebarFilter::Active),
                     ("Done", done_count, SidebarFilter::Done),
                     ("All", all_count, SidebarFilter::All),
                 ] {
                     let is_active = *filter == f;
-                    if ui
-                        .add(
-                            StyledButton::new(
-                                tokens,
-                                format!("{label} {count}"),
-                                ButtonTone::Secondary,
-                            )
-                            .font_size(11.0)
-                            .selected(is_active)
-                            .corner_radius(12)
-                            .padding(egui::vec2(9.0, 4.0)),
+                    let f_resp = ui.add(
+                        StyledButton::new(
+                            tokens,
+                            format!("{label} {count}"),
+                            ButtonTone::Secondary,
                         )
-                        .clicked()
-                    {
+                        .font_size(11.0)
+                        .selected(is_active)
+                        .corner_radius(12)
+                        .padding(egui::vec2(9.0, 4.0)),
+                    );
+                    filter_items.push((f_resp.id, f_resp.enabled()));
+                    if f_resp.clicked() {
                         *filter = f;
                     }
                 }
+                handle_horizontal_group_arrows(ui, &filter_items);
             });
 
             ui.add_space(8.0);
@@ -166,7 +170,7 @@ pub fn render_left_rail(
                                 return;
                             }
 
-                            for mission in filtered {
+                            for (card_idx, mission) in filtered.into_iter().enumerate() {
                                 let is_selected = !in_repos_view
                                     && !in_templates_view
                                     && !in_mcp_view
@@ -326,6 +330,9 @@ pub fn render_left_rail(
                                     )
                                 });
                                 finalize_interactive_response(ui, &card_resp, radius, tokens, false);
+                                if card_idx == 0 {
+                                    claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
+                                }
 
                                 // Render the delete button AFTER the card interaction via `new_child`
                                 // so it sits on top in hit-testing, follows the card cleanly in Tab order,

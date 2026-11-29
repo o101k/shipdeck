@@ -11,10 +11,44 @@ use super::theme::{
 
 const FOCUS_ANCHOR_ID_KEY: &str = "squaddeck_focus_anchor_state";
 
+/// Logical top-level application workspaces for `F6` / `Shift+F6` pane cycling
+/// and region-aware focus restoration (WAI-ARIA Landmark / Desktop Pane pattern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspaceRegion {
+    TopBar = 0,
+    Sidebar = 1,
+    MainForm = 2,
+}
+
+impl WorkspaceRegion {
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn from_index(idx: usize) -> Self {
+        match idx % 3 {
+            0 => Self::TopBar,
+            1 => Self::Sidebar,
+            _ => Self::MainForm,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingFocus {
+    FormEntry,
+    Slot(&'static str),
+}
+
 #[derive(Clone, Default)]
 struct FocusAnchorState {
     prev_order: Vec<(egui::Id, Rect)>,
     curr_order: Vec<(egui::Id, Rect)>,
+    prev_form_entry_id: Option<egui::Id>,
+    curr_form_entry_id: Option<egui::Id>,
+    last_focused_in_region: [Option<egui::Id>; 3],
+    pending_focus: Option<PendingFocus>,
+    pending_focus_ttl: u8,
     last_click_pos: Option<Pos2>,
     top_bar_bottom: f32,
     left_rail_right: f32,
@@ -24,8 +58,26 @@ fn focus_anchor_id() -> egui::Id {
     egui::Id::unique(FOCUS_ANCHOR_ID_KEY)
 }
 
+fn effective_top_bar_bottom(state: &FocusAnchorState) -> f32 {
+    if state.top_bar_bottom > 0.0 {
+        state.top_bar_bottom
+    } else {
+        48.0
+    }
+}
+
+fn effective_left_rail_right(state: &FocusAnchorState) -> f32 {
+    if state.left_rail_right > 0.0 {
+        state.left_rail_right
+    } else {
+        250.0
+    }
+}
+
 /// Runs once at the beginning of each UI frame (before panels and widgets render):
-/// - Rotates the recorded focusable widget order from the previous frame
+/// - Rotates the recorded focusable widget order & active form entry control from the previous frame
+/// - Remembers the last focused control in each workspace (`TopBar`, `Sidebar`, `MainForm`)
+/// - Handles `F6` / `Shift+F6` workspace pane cycling
 /// - Records pointer click coordinates as a sequential focus anchor
 /// - When nothing is focused and the user presses Tab / Shift+Tab after clicking somewhere,
 ///   starts keyboard focus from the nearest widget in reading order instead of jumping to the start.
@@ -38,8 +90,39 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
     if !state.curr_order.is_empty() {
         state.prev_order = std::mem::take(&mut state.curr_order);
     }
+    state.prev_form_entry_id = state.curr_form_entry_id.take();
+
+    if state.pending_focus_ttl > 0 {
+        state.pending_focus_ttl -= 1;
+        if state.pending_focus_ttl == 0 {
+            state.pending_focus = None;
+        }
+    }
+
+    let top_b = effective_top_bar_bottom(&state);
+    let left_r = effective_left_rail_right(&state);
+
+    if let Some(focused_id) = ctx.memory(|m| m.focused())
+        && let Some((_, rect)) = state.prev_order.iter().find(|(wid, _)| *wid == focused_id)
+    {
+        let region = focus_region_for_point(rect.center(), top_b, left_r);
+        state.last_focused_in_region[region.index()] = Some(focused_id);
+    }
 
     if !command_palette_open {
+        let f6_dir = ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::SHIFT, egui::Key::F6) {
+                Some(false)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::F6) {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        if let Some(forward) = f6_dir {
+            cycle_workspace_focus_inner(&mut state, ctx, forward);
+        }
+
         let (clicked_pos, escape_pressed, tab_dir) = ctx.input(|i| {
             let click_pos = if i.pointer.primary_clicked() {
                 i.pointer.interact_pos()
@@ -84,7 +167,246 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
     ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
-/// Records the panel boundaries used for region-aware Tab anchoring after empty-space clicks.
+/// Cycles keyboard focus between primary application workspaces (`TopBar`, `Sidebar`, `MainForm`),
+/// restoring the remembered widget per workspace or landing on its entry control.
+pub fn cycle_workspace_focus(ctx: &egui::Context, forward: bool) {
+    let id = focus_anchor_id();
+    let mut state = ctx
+        .data(|d| d.get_temp::<FocusAnchorState>(id))
+        .unwrap_or_default();
+    cycle_workspace_focus_inner(&mut state, ctx, forward);
+    ctx.data_mut(|d| d.insert_temp(id, state));
+}
+
+fn cycle_workspace_focus_inner(
+    state: &mut FocusAnchorState,
+    ctx: &egui::Context,
+    forward: bool,
+) {
+    if state.prev_order.is_empty() {
+        return;
+    }
+    let top_b = effective_top_bar_bottom(state);
+    let left_r = effective_left_rail_right(state);
+
+    let current_region = ctx
+        .memory(|m| m.focused())
+        .and_then(|focused_id| {
+            state
+                .prev_order
+                .iter()
+                .find(|(id, _)| *id == focused_id)
+                .map(|(_, rect)| focus_region_for_point(rect.center(), top_b, left_r))
+        })
+        .or_else(|| {
+            state
+                .last_click_pos
+                .map(|p| focus_region_for_point(p, top_b, left_r))
+        });
+
+    let candidate_order: [WorkspaceRegion; 3] = match (current_region, forward) {
+        (None, true) => [
+            WorkspaceRegion::MainForm,
+            WorkspaceRegion::Sidebar,
+            WorkspaceRegion::TopBar,
+        ],
+        (None, false) => [
+            WorkspaceRegion::Sidebar,
+            WorkspaceRegion::TopBar,
+            WorkspaceRegion::MainForm,
+        ],
+        (Some(cur), true) => [
+            WorkspaceRegion::from_index(cur.index() + 1),
+            WorkspaceRegion::from_index(cur.index() + 2),
+            cur,
+        ],
+        (Some(cur), false) => [
+            WorkspaceRegion::from_index(cur.index() + 2),
+            WorkspaceRegion::from_index(cur.index() + 1),
+            cur,
+        ],
+    };
+
+    for target_region in candidate_order {
+        if let Some(target_id) = pick_focus_target_in_region(state, target_region, top_b, left_r) {
+            state.last_click_pos = None;
+            state.last_focused_in_region[target_region.index()] = Some(target_id);
+            ctx.memory_mut(|m| {
+                m.request_focus(target_id);
+                m.move_focus(egui::FocusDirection::None);
+            });
+            ctx.request_repaint();
+            return;
+        }
+    }
+}
+
+fn pick_focus_target_in_region(
+    state: &FocusAnchorState,
+    region: WorkspaceRegion,
+    top_b: f32,
+    left_r: f32,
+) -> Option<egui::Id> {
+    if let Some(remembered) = state.last_focused_in_region[region.index()]
+        && state.prev_order.iter().any(|(id, rect)| {
+            *id == remembered && focus_region_for_point(rect.center(), top_b, left_r) == region
+        })
+    {
+        return Some(remembered);
+    }
+    if region == WorkspaceRegion::MainForm
+        && let Some(entry_id) = state.prev_form_entry_id
+        && state.prev_order.iter().any(|(id, _)| *id == entry_id)
+    {
+        return Some(entry_id);
+    }
+    state
+        .prev_order
+        .iter()
+        .find(|(_, rect)| focus_region_for_point(rect.center(), top_b, left_r) == region)
+        .map(|(id, _)| *id)
+}
+
+/// Requests programmatic keyboard focus on the first interactive control of the newly active
+/// form/step workspace (WAI-ARIA multi-step wizard & SPA route transition best practice).
+pub fn request_form_entry_focus(ctx: &egui::Context) {
+    let id = focus_anchor_id();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        state.pending_focus = Some(PendingFocus::FormEntry);
+        state.pending_focus_ttl = 2;
+        state.last_focused_in_region[WorkspaceRegion::MainForm.index()] = None;
+        state.last_click_pos = None;
+    });
+    ctx.request_repaint();
+}
+
+/// Requests programmatic keyboard focus on a named focus slot (used for inline disclosures,
+/// confirmation safe defaults, validation error focus, and focus restoration on cancel).
+pub fn request_focus_slot(ctx: &egui::Context, slot: &'static str) {
+    let id = focus_anchor_id();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        state.pending_focus = Some(PendingFocus::Slot(slot));
+        state.pending_focus_ttl = 2;
+        state.last_click_pos = None;
+    });
+    ctx.request_repaint();
+}
+
+/// Restores keyboard focus directly to a previously saved widget ID (e.g., when closing a modal
+/// or collapsing an inline editor).
+pub fn restore_focus_id(ctx: &egui::Context, target_id: egui::Id) {
+    let id = focus_anchor_id();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        state.last_click_pos = None;
+    });
+    ctx.memory_mut(|m| {
+        m.request_focus(target_id);
+        m.move_focus(egui::FocusDirection::None);
+    });
+    ctx.request_repaint();
+}
+
+/// Marks `resp` as the primary entry control of the active `MainForm` workspace and claims
+/// focus immediately whenever [`request_form_entry_focus`] is pending.
+pub fn claim_form_entry_focus(ui: &Ui, resp: &Response) {
+    if !resp.enabled() {
+        return;
+    }
+    let id = focus_anchor_id();
+    let mut claimed = false;
+    ui.ctx().data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        if state.curr_form_entry_id.is_none() {
+            state.curr_form_entry_id = Some(resp.id);
+        }
+        if state.pending_focus == Some(PendingFocus::FormEntry) {
+            state.pending_focus = None;
+            state.pending_focus_ttl = 0;
+            state.last_focused_in_region[WorkspaceRegion::MainForm.index()] = Some(resp.id);
+            claimed = true;
+        }
+    });
+    if claimed {
+        resp.request_focus();
+        resp.scroll_to_me(None);
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Claims keyboard focus for `resp` if [`request_focus_slot`] matches `slot`.
+pub fn claim_focus_slot(ui: &Ui, resp: &Response, slot: &'static str) {
+    if !resp.enabled() {
+        return;
+    }
+    let id = focus_anchor_id();
+    let mut claimed = false;
+    ui.ctx().data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        if state.pending_focus == Some(PendingFocus::Slot(slot)) {
+            state.pending_focus = None;
+            state.pending_focus_ttl = 0;
+            claimed = true;
+        }
+    });
+    if claimed {
+        resp.request_focus();
+        resp.scroll_to_me(None);
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Adds WAI-ARIA APG `ArrowLeft` / `ArrowRight` / `Home` / `End` keyboard navigation across a
+/// horizontal group of focusable controls (e.g., stepper pills, segmented tabs, option cards,
+/// filter chips, or color swatches), wrapping cleanly across enabled items.
+pub fn handle_horizontal_group_arrows(ui: &Ui, items: &[(egui::Id, bool)]) {
+    let Some(cur_idx) = items
+        .iter()
+        .position(|&(id, enabled)| enabled && ui.ctx().memory(|m| m.has_focus(id)))
+    else {
+        return;
+    };
+
+    let len = items.len();
+    if len <= 1 {
+        return;
+    }
+
+    let target_idx = ui.input_mut(|i| {
+        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+            (1..=len)
+                .map(|off| (cur_idx + off) % len)
+                .find(|&idx| items[idx].1)
+        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+            (1..=len)
+                .map(|off| (cur_idx + len - off) % len)
+                .find(|&idx| items[idx].1)
+        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+            items.iter().position(|&(_, enabled)| enabled)
+        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+            items.iter().rposition(|&(_, enabled)| enabled)
+        } else {
+            None
+        }
+    });
+
+    if let Some(next_idx) = target_idx
+        && next_idx != cur_idx
+    {
+        let next_id = items[next_idx].0;
+        ui.memory_mut(|m| {
+            m.request_focus(next_id);
+            m.move_focus(egui::FocusDirection::None);
+        });
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Records the panel boundaries used for region-aware Tab anchoring and workspace cycling.
 pub fn set_focus_region_bounds(
     ctx: &egui::Context,
     top_bar_bottom: Option<f32>,
@@ -136,13 +458,17 @@ pub fn register_focusable(ui: &Ui, resp: &Response) {
     });
 }
 
-fn focus_region_for_point(pos: Pos2, top_bar_bottom: f32, left_rail_right: f32) -> u8 {
+fn focus_region_for_point(
+    pos: Pos2,
+    top_bar_bottom: f32,
+    left_rail_right: f32,
+) -> WorkspaceRegion {
     if pos.y <= top_bar_bottom {
-        0
+        WorkspaceRegion::TopBar
     } else if pos.x <= left_rail_right {
-        1
+        WorkspaceRegion::Sidebar
     } else {
-        2
+        WorkspaceRegion::MainForm
     }
 }
 
@@ -154,16 +480,8 @@ fn pick_focus_target_from_click(
     if state.prev_order.is_empty() {
         return None;
     }
-    let top_b = if state.top_bar_bottom > 0.0 {
-        state.top_bar_bottom
-    } else {
-        48.0
-    };
-    let left_r = if state.left_rail_right > 0.0 {
-        state.left_rail_right
-    } else {
-        250.0
-    };
+    let top_b = effective_top_bar_bottom(state);
+    let left_r = effective_left_rail_right(state);
     let click_region = focus_region_for_point(click_pos, top_b, left_r);
 
     match dir {
@@ -176,7 +494,7 @@ fn pick_focus_target_from_click(
                 return Some(*id);
             }
             for step in 1..=2 {
-                let next_region = (click_region + step) % 3;
+                let next_region = WorkspaceRegion::from_index(click_region.index() + step);
                 if let Some((id, _)) = state.prev_order.iter().find(|(_, rect)| {
                     focus_region_for_point(rect.center(), top_b, left_r) == next_region
                 }) {
@@ -194,7 +512,7 @@ fn pick_focus_target_from_click(
                 return Some(*id);
             }
             for step in 1..=2 {
-                let prev_region = (click_region + 3 - step) % 3;
+                let prev_region = WorkspaceRegion::from_index(click_region.index() + 3 - step);
                 if let Some((id, _)) = state.prev_order.iter().rev().find(|(_, rect)| {
                     focus_region_for_point(rect.center(), top_b, left_r) == prev_region
                 }) {
@@ -302,8 +620,15 @@ pub fn finalize_interactive_response_with_options(
     on_filled_accent: bool,
     focus_on_click: bool,
 ) {
-    register_focusable(ui, resp);
-    if focus_on_click && resp.enabled() && resp.clicked_by(egui::PointerButton::Primary) {
+    let is_focusable = resp.sense.is_focusable();
+    if is_focusable {
+        register_focusable(ui, resp);
+    }
+    if focus_on_click
+        && is_focusable
+        && resp.enabled()
+        && resp.clicked_by(egui::PointerButton::Primary)
+    {
         resp.request_focus();
     }
     if resp.gained_focus() {
@@ -390,6 +715,8 @@ pub struct StyledButton<'a> {
     selected_accent: Option<Color32>,
     accessible_label: Option<String>,
     focus_on_click: bool,
+    focusable: bool,
+    id_override: Option<egui::Id>,
 }
 
 impl<'a> StyledButton<'a> {
@@ -409,6 +736,8 @@ impl<'a> StyledButton<'a> {
             selected_accent: None,
             accessible_label: None,
             focus_on_click: true,
+            focusable: true,
+            id_override: None,
         }
     }
 
@@ -476,6 +805,16 @@ impl<'a> StyledButton<'a> {
         self.focus_on_click = enabled;
         self
     }
+
+    pub fn focusable(mut self, enabled: bool) -> Self {
+        self.focusable = enabled;
+        self
+    }
+
+    pub fn id(mut self, id: egui::Id) -> Self {
+        self.id_override = Some(id);
+        self
+    }
 }
 
 impl Widget for StyledButton<'_> {
@@ -509,7 +848,18 @@ impl Widget for StyledButton<'_> {
             (galley.size().y + self.padding.y * 2.0).max(self.min_size.y),
         );
 
-        let (rect, resp) = ui.allocate_exact_size(desired_size, Sense::click());
+        let sense = if self.focusable {
+            Sense::click()
+        } else {
+            Sense::CLICK
+        };
+        let (rect, resp) = if let Some(custom_id) = self.id_override {
+            let (_, rect) = ui.allocate_space(desired_size);
+            let resp = ui.interact(rect, custom_id, sense);
+            (rect, resp)
+        } else {
+            ui.allocate_exact_size(desired_size, sense)
+        };
         let acc_name = self
             .accessible_label
             .as_deref()
