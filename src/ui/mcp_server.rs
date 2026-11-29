@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
 
 use crate::mcp::daemon::ServerStatus;
@@ -6,6 +7,10 @@ use crate::mcp::endpoint_url;
 use crate::mcp::monitor::McpSnapshot;
 use crate::storage::AppData;
 
+use super::motion::{
+    DURATION_FAST, DURATION_MEDIUM, anim_color, entrance_progress, motion_enabled,
+    paint_pulsing_status_dot, pulse_wave, shake_offset_x, with_slide_fade,
+};
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{
     ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
@@ -22,6 +27,7 @@ pub struct McpServerViewState {
     pub auto_scroll: bool,
     pub log_filter: String,
     synced_port: u16,
+    port_error_trigger: u64,
 }
 
 impl Default for McpServerViewState {
@@ -32,6 +38,7 @@ impl Default for McpServerViewState {
             auto_scroll: true,
             log_filter: String::new(),
             synced_port: 0,
+            port_error_trigger: 0,
         }
     }
 }
@@ -150,17 +157,31 @@ fn render_status_card(
             );
             ui.add_space(6.0);
 
-            let (status_label, status_color) = match &snapshot.status {
-                Some(ServerStatus::Running(_)) => ("Running", tokens.accent_mint),
-                Some(ServerStatus::Stopped) => ("Stopped", tokens.text_muted),
-                Some(ServerStatus::PortBusy(_)) => ("Port Busy", tokens.accent_coral),
-                None => ("Checking…", tokens.accent_amber),
+            let (status_label, status_color, pulse_active) = match &snapshot.status {
+                Some(ServerStatus::Running(_)) => ("Running", tokens.accent_mint, true),
+                Some(ServerStatus::Stopped) => ("Stopped", tokens.text_muted, false),
+                Some(ServerStatus::PortBusy(_)) => ("Port Busy", tokens.accent_coral, true),
+                None => ("Checking…", tokens.accent_amber, true),
             };
-            status_dot_pill(ui, status_label, status_color);
+            let animated_status_col = anim_color(
+                ui.ctx(),
+                egui::Id::unique("mcp_status_pill_color"),
+                status_color,
+                DURATION_MEDIUM,
+            );
+            status_dot_pill(ui, status_label, animated_status_col, pulse_active);
 
             if let Some(busy_text) = &snapshot.busy {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    badge_pill(ui, busy_text, tokens.accent_sky);
+                    ui.scope(|ui| {
+                        if motion_enabled(ui.ctx()) {
+                            let phase = pulse_wave(ui.ctx(), 1.2);
+                            let alpha =
+                                0.68 + 0.32 * (0.5 + 0.5 * (phase * std::f32::consts::TAU).sin());
+                            ui.multiply_opacity(alpha);
+                        }
+                        badge_pill(ui, busy_text, tokens.accent_sky);
+                    });
                 });
             }
         });
@@ -407,6 +428,7 @@ fn render_settings_card(
                     _ => {
                         state.port_error =
                             Some("Enter a valid port between 1024 and 65535.".to_string());
+                        state.port_error_trigger = state.port_error_trigger.wrapping_add(1).max(1);
                         request_focus_slot(ui.ctx(), FOCUS_SLOT_MCP_PORT);
                         actions.toast = Some((
                             "Port must be a number between 1024 and 65535.".to_string(),
@@ -423,7 +445,30 @@ fn render_settings_card(
         });
         if let Some(err) = &state.port_error {
             ui.add_space(6.0);
-            ui.label(RichText::new(err).size(11.5).color(tokens.accent_coral));
+            let enter_t = entrance_progress(
+                ui.ctx(),
+                egui::Id::unique(("mcp_port_err_enter", state.port_error_trigger)),
+                DURATION_FAST,
+            );
+            let shake_x = shake_offset_x(
+                ui.ctx(),
+                egui::Id::unique("mcp_port_err_shake"),
+                state.port_error_trigger,
+            );
+            with_slide_fade(ui, enter_t, egui::vec2(0.0, -4.0), |ui| {
+                if shake_x.abs() > 0.05 {
+                    ui.with_visual_transform(
+                        TSTransform::from_translation(egui::vec2(shake_x, 0.0)),
+                        |ui| {
+                            ui.label(RichText::new(err).size(11.5).color(tokens.accent_coral));
+                        },
+                    );
+                } else {
+                    ui.scope(|ui| {
+                        ui.label(RichText::new(err).size(11.5).color(tokens.accent_coral));
+                    });
+                }
+            });
         }
     });
 }
@@ -723,7 +768,7 @@ fn snippet_block(
         });
 }
 
-fn status_dot_pill(ui: &mut Ui, label: &str, color: Color32) {
+fn status_dot_pill(ui: &mut Ui, label: &str, color: Color32, pulse_active: bool) {
     Frame::new()
         .fill(color_with_alpha(color, 32))
         .stroke(Stroke::new(1.0, color_with_alpha(color, 110)))
@@ -733,7 +778,7 @@ fn status_dot_pill(ui: &mut Ui, label: &str, color: Color32) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 3.2, color);
+                paint_pulsing_status_dot(ui, dot_rect.center(), 3.2, color, pulse_active);
                 ui.label(RichText::new(label).size(10.5).strong().color(color));
             });
         });

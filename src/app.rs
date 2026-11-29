@@ -20,10 +20,14 @@ use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, SidebarFilter, render_left_rail,
 };
 use crate::ui::mcp_server::{McpServerViewState, render_mcp_server};
+use crate::ui::motion::{
+    DURATION_MEDIUM, DURATION_SLOW, ease_out_cubic, motion_enabled, transition_progress,
+    with_slide_fade,
+};
 use crate::ui::particles::FeedbackEngine;
 use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
 use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
-use crate::ui::theme::{ThemeTokens, apply_theme, install_fonts};
+use crate::ui::theme::{ThemeTokens, apply_theme, apply_theme_tokens, install_fonts};
 use crate::ui::top_bar::render_top_bar;
 use crate::ui::widgets::{
     anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
@@ -67,6 +71,9 @@ pub struct SquadDeckApp {
     known_stats_mtime: Option<SystemTime>,
     dirty: bool,
     last_theme_applied: Option<ThemeMode>,
+    current_tokens: ThemeTokens,
+    theme_transition_from: Option<ThemeTokens>,
+    theme_transition_start: Option<f64>,
     fonts_installed: bool,
     sprint_running: bool,
     sprint_remaining: Duration,
@@ -104,17 +111,14 @@ impl SquadDeckApp {
             feedback.push_toast(warn, Color32::from_rgb(0xF5, 0x9E, 0x0B));
         }
 
-        let repos_state = SimpleReposState {
-            selected_repo_id: data.repos.first().map(|r| r.id),
-            ..Default::default()
-        };
-        let templates_state = SimpleTemplatesState {
-            selected_template_id: data.templates.first().map(|t| t.id),
-            ..Default::default()
-        };
+        let repos_state = SimpleReposState::with_selected(data.repos.first().map(|r| r.id));
+        let templates_state =
+            SimpleTemplatesState::with_selected(data.templates.first().map(|t| t.id));
 
         let known_missions_mtime = file_mtime(&storage.missions_index_path());
         let known_stats_mtime = file_mtime(&storage.stats_path());
+
+        let initial_tokens = ThemeTokens::for_mode(data.settings.theme);
 
         Self {
             storage,
@@ -138,6 +142,9 @@ impl SquadDeckApp {
             known_stats_mtime,
             dirty: false,
             last_theme_applied: None,
+            current_tokens: initial_tokens,
+            theme_transition_from: None,
+            theme_transition_start: None,
             fonts_installed: false,
             sprint_running: false,
             sprint_remaining: Duration::from_secs(u64::from(sprint_mins) * 60),
@@ -196,11 +203,50 @@ impl SquadDeckApp {
             install_fonts(&ctx);
             self.fonts_installed = true;
         }
-        let tokens = if self.last_theme_applied != Some(self.data.settings.theme) {
-            self.last_theme_applied = Some(self.data.settings.theme);
-            apply_theme(&ctx, self.data.settings.theme)
+        let target_mode = self.data.settings.theme;
+        let target_tokens = ThemeTokens::for_mode(target_mode);
+        let tokens = if self.last_theme_applied != Some(target_mode) {
+            let had_prev = self.last_theme_applied.is_some();
+            self.last_theme_applied = Some(target_mode);
+            if had_prev && motion_enabled(&ctx) {
+                self.theme_transition_from = Some(self.current_tokens);
+                self.theme_transition_start = Some(ctx.input(|i| i.time));
+                apply_theme_tokens(&ctx, target_mode, &self.current_tokens);
+                ctx.request_repaint();
+                self.current_tokens
+            } else {
+                self.theme_transition_from = None;
+                self.theme_transition_start = None;
+                let applied = apply_theme(&ctx, target_mode);
+                self.current_tokens = applied;
+                applied
+            }
+        } else if let (Some(from_tokens), Some(start_t)) =
+            (self.theme_transition_from, self.theme_transition_start)
+        {
+            if !motion_enabled(&ctx) {
+                self.theme_transition_from = None;
+                self.theme_transition_start = None;
+                let applied = apply_theme(&ctx, target_mode);
+                self.current_tokens = applied;
+                applied
+            } else {
+                let now = ctx.input(|i| i.time);
+                let u = (((now - start_t) as f32) / DURATION_SLOW).clamp(0.0, 1.0);
+                let blended = ThemeTokens::lerp(&from_tokens, &target_tokens, ease_out_cubic(u));
+                apply_theme_tokens(&ctx, target_mode, &blended);
+                self.current_tokens = blended;
+                if u >= 1.0 {
+                    self.theme_transition_from = None;
+                    self.theme_transition_start = None;
+                } else {
+                    ctx.request_repaint();
+                }
+                blended
+            }
         } else {
-            ThemeTokens::for_mode(self.data.settings.theme)
+            self.current_tokens = target_tokens;
+            target_tokens
         };
 
         self.poll_mcp_notifications(&tokens);
@@ -241,6 +287,19 @@ impl SquadDeckApp {
         );
         self.apply_left_rail_actions(&ctx, left_actions, &tokens);
 
+        let view_group_key = match self.main_view {
+            MainView::Wizard(_) => 0u64,
+            MainView::Repos => 1u64,
+            MainView::Templates => 2u64,
+            MainView::McpServer => 3u64,
+        };
+        let view_transition_t = transition_progress(
+            &ctx,
+            egui::Id::unique("central_view_group_transition"),
+            view_group_key,
+            DURATION_MEDIUM,
+        );
+
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -264,6 +323,7 @@ impl SquadDeckApp {
                         .layout(egui::Layout::top_down(egui::Align::LEFT)),
                     |ui| {
                         ui.set_width(target_w);
+                        with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                         match self.main_view {
                                 MainView::Wizard(step) => {
                                     let compiled = if step == WizardStep::Step3Copy {
@@ -436,6 +496,7 @@ impl SquadDeckApp {
                                     }
                                 }
                             }
+                        });
                         },
                     );
             });

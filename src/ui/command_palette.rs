@@ -1,13 +1,17 @@
 use egui::{
-    CornerRadius, FontId, Frame, Margin, Modifiers, Order, RichText, ScrollArea, Sense, Stroke,
-    TextFormat, text::LayoutJob,
+    CornerRadius, FontId, Frame, Margin, Modifiers, Order, RichText, ScrollArea, Sense, Shadow,
+    Shape, Stroke, StrokeKind, TextFormat, text::LayoutJob,
 };
 use uuid::Uuid;
 
 use crate::fuzzy::fuzzy_match;
 use crate::storage::AppData;
 
-use super::theme::{ThemeTokens, color_with_alpha};
+use super::motion::{
+    DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_rect, entrance_progress,
+    paint_left_accent_bar, reset_anim_rect,
+};
+use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{ButtonTone, StyledButton, badge_pill, restore_focus_id, shortcut_label};
 
 #[derive(Debug, Clone)]
@@ -45,6 +49,8 @@ pub struct CommandPaletteState {
     pub query: String,
     pub selected_index: usize,
     just_opened: bool,
+    open_generation: u64,
+    last_query_for_anim: String,
     restore_focus_id: Option<egui::Id>,
 }
 
@@ -56,8 +62,10 @@ impl CommandPaletteState {
     pub fn open_with_restore(&mut self, prev_focus: Option<egui::Id>) {
         self.is_open = true;
         self.query.clear();
+        self.last_query_for_anim.clear();
         self.selected_index = 0;
         self.just_opened = true;
+        self.open_generation = self.open_generation.wrapping_add(1);
         self.restore_focus_id = prev_focus;
     }
 
@@ -169,22 +177,53 @@ pub fn render_command_palette(
 
     let mut clicked_action = None;
     let modal_id = egui::Id::unique("command_palette_modal");
+    let open_t = entrance_progress(
+        ctx,
+        egui::Id::unique(("command_palette_enter", state.open_generation)),
+        DURATION_MEDIUM,
+    );
+    let sel_rect_anim_id = egui::Id::unique(("command_palette_sel_rect", state.open_generation));
+    if state.last_query_for_anim != state.query {
+        state.last_query_for_anim = state.query.clone();
+        reset_anim_rect(ctx, sel_rect_anim_id);
+    }
+
+    let backdrop_alpha = (145.0 * open_t).round() as u8;
+    let modal_y = 78.0 + 14.0 * open_t;
+    let modal_shadow_alpha =
+        ((if tokens.is_dark { 140.0 } else { 55.0 }) * open_t).round() as u8;
+
     let modal_resp = egui::Modal::new(modal_id)
         .area(
             egui::Area::new(modal_id)
                 .kind(egui::UiKind::Modal)
                 .order(Order::Foreground)
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 92.0)),
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, modal_y)),
         )
-        .backdrop_color(color_with_alpha(egui::Color32::BLACK, 145))
+        .backdrop_color(color_with_alpha(egui::Color32::BLACK, backdrop_alpha))
         .frame(
             Frame::new()
-                .fill(tokens.bg_surface)
-                .stroke(Stroke::new(1.5, tokens.border_focus))
+                .fill(color_with_alpha(
+                    tokens.bg_surface,
+                    (255.0 * open_t).round() as u8,
+                ))
+                .stroke(Stroke::new(
+                    1.5,
+                    color_with_alpha(tokens.border_focus, (255.0 * open_t).round() as u8),
+                ))
                 .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12)),
+                .inner_margin(Margin::same(12))
+                .shadow(Shadow {
+                    offset: [0, 10],
+                    blur: 28,
+                    spread: 0,
+                    color: color_with_alpha(egui::Color32::BLACK, modal_shadow_alpha),
+                }),
         )
         .show(ctx, |ui| {
+            if open_t < 0.999 {
+                ui.multiply_opacity(open_t.clamp(0.05, 1.0));
+            }
             ui.set_width(600.0);
 
             // Search input + clickable ESC button
@@ -238,6 +277,13 @@ pub fn render_command_palette(
                         return;
                     }
 
+                    // Reserve background slots so the active row highlight glides smoothly across items.
+                    let sel_fill_slot = ui.painter().add(Shape::Noop);
+                    let sel_stroke_slot = ui.painter().add(Shape::Noop);
+                    let mut selected_target_rect = None;
+                    let mut selected_row_pressed = false;
+                    let mut selected_row_hovered = false;
+
                     for (idx, (entry, indices, _score)) in matched.iter().enumerate() {
                         let selected = idx == state.selected_index;
                         let radius = CornerRadius::same(7);
@@ -288,29 +334,43 @@ pub fn render_command_palette(
                         let row_resp = ui.allocate_rect(outer_rect, Sense::CLICK);
                         let hovered = row_resp.hovered();
                         let pressed = row_resp.is_pointer_button_down_on();
+                        let hover_t = anim_bool(
+                            ui.ctx(),
+                            egui::Id::unique(("cmd_palette_row_hover", state.open_generation, idx)),
+                            hovered && !selected,
+                            DURATION_MICRO,
+                        );
 
-                        prepared.frame.fill = if pressed {
-                            color_with_alpha(
+                        if selected {
+                            selected_target_rect = Some(row_resp.rect);
+                            selected_row_pressed = pressed;
+                            selected_row_hovered = hovered;
+                            prepared.frame.fill = egui::Color32::TRANSPARENT;
+                            prepared.frame.stroke = Stroke::NONE;
+                        } else if pressed {
+                            prepared.frame.fill = color_with_alpha(
                                 tokens.accent_primary,
                                 if tokens.is_dark { 62 } else { 48 },
-                            )
-                        } else if selected {
-                            color_with_alpha(
-                                tokens.accent_primary,
-                                if hovered { 50 } else { 40 },
-                            )
-                        } else if hovered {
-                            tokens.hover_surface()
+                            );
+                            prepared.frame.stroke = Stroke::new(1.1, tokens.accent_primary);
                         } else {
-                            tokens.bg_surface
-                        };
-                        prepared.frame.stroke = if pressed || selected {
-                            Stroke::new(1.1, tokens.accent_primary)
-                        } else if hovered {
-                            Stroke::new(1.0, color_with_alpha(tokens.accent_primary, 130))
-                        } else {
-                            Stroke::NONE
-                        };
+                            prepared.frame.fill = blend_color(
+                                egui::Color32::TRANSPARENT,
+                                tokens.hover_surface(),
+                                hover_t,
+                            );
+                            prepared.frame.stroke = if hover_t > 0.02 {
+                                Stroke::new(
+                                    1.0,
+                                    color_with_alpha(
+                                        tokens.accent_primary,
+                                        (130.0 * hover_t).round() as u8,
+                                    ),
+                                )
+                            } else {
+                                Stroke::NONE
+                            };
+                        }
                         prepared.paint(ui);
 
                         row_resp.widget_info(|| {
@@ -333,6 +393,36 @@ pub fn render_command_palette(
                         if row_resp.clicked() {
                             clicked_action = Some(entry.action.clone());
                         }
+                    }
+
+                    if let Some(target_rect) = selected_target_rect {
+                        let gliding = anim_rect(ui.ctx(), sel_rect_anim_id, target_rect, 0.11);
+                        let radius = CornerRadius::same(7);
+                        let fill_alpha = if selected_row_pressed {
+                            if tokens.is_dark { 62 } else { 48 }
+                        } else if selected_row_hovered {
+                            50
+                        } else {
+                            40
+                        };
+                        ui.painter().set(
+                            sel_fill_slot,
+                            Shape::rect_filled(
+                                gliding,
+                                radius,
+                                color_with_alpha(tokens.accent_primary, fill_alpha),
+                            ),
+                        );
+                        ui.painter().set(
+                            sel_stroke_slot,
+                            Shape::rect_stroke(
+                                gliding,
+                                radius,
+                                Stroke::new(1.1, tokens.accent_primary),
+                                StrokeKind::Inside,
+                            ),
+                        );
+                        paint_left_accent_bar(ui.painter(), gliding, tokens.accent_primary, 1.0);
                     }
                 });
 

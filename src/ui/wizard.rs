@@ -1,4 +1,7 @@
-use egui::{Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Sense, Stroke, Ui};
+use egui::{
+    Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Sense, Shape, Stroke,
+    StrokeKind, Ui,
+};
 use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
@@ -8,10 +11,14 @@ use crate::model::{
 };
 use crate::storage::AppData;
 
+use super::motion::{
+    DURATION_FAST, DURATION_MEDIUM, anim_bool, anim_color, anim_rect, animated_disclosure,
+    entrance_progress, paint_pulsing_status_dot, transition_progress, with_slide_fade,
+};
 use super::rich_editor::{
     RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
 };
-use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
+use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
     claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
@@ -62,6 +69,10 @@ pub struct WizardState {
     pub new_extra_check: String,
     pub customize_subagents_open: bool,
     last_rendered_step: Option<WizardStep>,
+    last_rendered_mission: Option<Uuid>,
+    step_slide_dir: f32,
+    extra_check_add_gen: u64,
+    last_added_check_idx: Option<usize>,
 }
 
 pub struct WizardActions {
@@ -149,8 +160,38 @@ pub fn render_wizard(
     render_stepper_bar(ui, tokens, step, &mut actions);
     ui.add_space(14.0);
 
-    let step_changed = state.last_rendered_step != Some(step);
+    let prev_step = state.last_rendered_step;
+    let prev_mission = state.last_rendered_mission;
+    let step_changed = prev_step != Some(step);
+    let mission_changed = prev_mission.is_some() && prev_mission != Some(mission_id);
+    if mission_changed {
+        state.step_slide_dir = 0.0;
+    } else if let Some(prev) = prev_step
+        && prev != step
+    {
+        state.step_slide_dir = if step.number() >= prev.number() {
+            1.0
+        } else {
+            -1.0
+        };
+    }
     state.last_rendered_step = Some(step);
+    state.last_rendered_mission = Some(mission_id);
+
+    let step_key = (mission_id.as_u128() as u64)
+        .rotate_left(7)
+        ^ (step.number() as u64);
+    let step_t = transition_progress(
+        ui.ctx(),
+        egui::Id::unique("wizard_step_content_transition"),
+        step_key,
+        DURATION_MEDIUM,
+    );
+    let slide_offset = if state.step_slide_dir.abs() < 0.01 {
+        egui::vec2(0.0, 10.0)
+    } else {
+        egui::vec2(26.0 * state.step_slide_dir, 0.0)
+    };
 
     let mut scroll = ScrollArea::vertical()
         .id_salt("wizard_center_scroll")
@@ -158,7 +199,8 @@ pub fn render_wizard(
     if step_changed {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
-    scroll.show(ui, |ui| match step {
+    scroll.show(ui, |ui| {
+        with_slide_fade(ui, step_t, slide_offset, |ui| match step {
             WizardStep::Step1Repo => {
                 render_step1_repo(ui, tokens, data, m_idx, state, &mut actions);
             }
@@ -177,6 +219,7 @@ pub fn render_wizard(
                 );
             }
         });
+    });
 
     actions
 }
@@ -231,6 +274,12 @@ fn render_stepper_bar(
                         )
                     };
 
+                    let dot_col_anim = anim_color(
+                        ui.ctx(),
+                        egui::Id::unique(("stepper_dot_col", idx)),
+                        dot_col,
+                        DURATION_FAST,
+                    );
                     let resp = interactive_card_labelled_by(
                         ui,
                         tokens,
@@ -249,7 +298,13 @@ fn render_stepper_bar(
                                     egui::vec2(7.0, 7.0),
                                     Sense::hover(),
                                 );
-                                ui.painter().circle_filled(dot_rect.center(), 3.3, dot_col);
+                                paint_pulsing_status_dot(
+                                    ui,
+                                    dot_rect.center(),
+                                    3.3,
+                                    dot_col_anim,
+                                    is_current,
+                                );
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(s.short_title())
@@ -278,24 +333,38 @@ fn render_stepper_bar(
                     }
 
                     if idx + 1 < steps.len() {
-                        let line_col = if is_completed {
-                            color_with_alpha(tokens.accent_mint, 140)
-                        } else {
-                            tokens.border_subtle
-                        };
+                        let fill_t = anim_bool(
+                            ui.ctx(),
+                            egui::Id::unique(("stepper_connector_fill", idx)),
+                            is_completed,
+                            DURATION_MEDIUM,
+                        );
                         let avail = ((ui.available_width()
                             - (steps.len() - 1 - idx) as f32 * 135.0)
                             / (steps.len() - 1 - idx) as f32)
                             .clamp(12.0, 42.0);
                         let (line_rect, _) =
                             ui.allocate_exact_size(egui::vec2(avail, 16.0), Sense::hover());
-                        ui.painter().line_segment(
-                            [
-                                Pos2::new(line_rect.left(), line_rect.center().y),
-                                Pos2::new(line_rect.right(), line_rect.center().y),
-                            ],
-                            Stroke::new(1.5, line_col),
+                        let y = line_rect.center().y;
+                        let painter = ui.painter();
+                        painter.line_segment(
+                            [Pos2::new(line_rect.left(), y), Pos2::new(line_rect.right(), y)],
+                            Stroke::new(1.5, tokens.border_subtle),
                         );
+                        if fill_t > 0.01 {
+                            let fill_end_x = line_rect.left() + line_rect.width() * fill_t;
+                            painter.line_segment(
+                                [Pos2::new(line_rect.left(), y), Pos2::new(fill_end_x, y)],
+                                Stroke::new(2.0, color_with_alpha(tokens.accent_mint, 175)),
+                            );
+                            if fill_t < 0.99 {
+                                painter.circle_filled(
+                                    Pos2::new(fill_end_x, y),
+                                    2.5,
+                                    tokens.accent_mint,
+                                );
+                            }
+                        }
                     }
                 }
                 handle_horizontal_group_arrows(ui, &stepper_items);
@@ -442,15 +511,17 @@ fn render_step1_repo(
         } else {
             "+ Add a New Repo"
         };
+        let add_repo_t = anim_bool(
+            ui.ctx(),
+            egui::Id::unique("wizard_add_repo_border"),
+            state.add_repo_open,
+            DURATION_MEDIUM,
+        );
         Frame::new()
             .fill(tokens.bg_surface_elevated)
             .stroke(Stroke::new(
-                1.0,
-                if state.add_repo_open {
-                    tokens.accent_mint
-                } else {
-                    tokens.border_subtle
-                },
+                1.0 + 0.35 * add_repo_t,
+                blend_color(tokens.border_subtle, tokens.accent_mint, add_repo_t),
             ))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(12))
@@ -478,7 +549,7 @@ fn render_step1_repo(
                     }
                 }
 
-                if state.add_repo_open {
+                animated_disclosure(ui, "wizard_add_repo_disclosure", state.add_repo_open, |ui| {
                     ui.add_space(10.0);
                     let name_lbl = ui.label(
                         RichText::new("1. Repo Name")
@@ -599,7 +670,7 @@ fn render_step1_repo(
                             actions.next_step = Some(WizardStep::Step2Checks);
                         }
                     });
-                }
+                });
             });
 
         ui.add_space(16.0);
@@ -775,91 +846,98 @@ fn render_step2_checks(
                 }
             }
 
-            if state.customize_subagents_open {
-                ui.add_space(4.0);
-                Frame::new()
-                    .fill(tokens.bg_input)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
-                    .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        for (step_idx, step) in tpl.steps.iter().enumerate() {
-                            let is_muted = mission.disabled_step_ids.contains(&step.id);
-                            let accent = parse_hex_color(&step.accent_hex)
-                                .unwrap_or_else(|| stage_color(tokens, step.stage_kind));
-                            ui.horizontal(|ui| {
-                                badge_pill(
-                                    ui,
-                                    &step.badge_code,
-                                    if is_muted { tokens.text_muted } else { accent },
+            animated_disclosure(
+                ui,
+                "wizard_subagents_disclosure",
+                state.customize_subagents_open,
+                |ui| {
+                    ui.add_space(4.0);
+                    Frame::new()
+                        .fill(tokens.bg_input)
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            for (step_idx, step) in tpl.steps.iter().enumerate() {
+                                let is_muted = mission.disabled_step_ids.contains(&step.id);
+                                let muted_t = anim_bool(
+                                    ui.ctx(),
+                                    egui::Id::unique(("subagent_muted_t", step.id)),
+                                    is_muted,
+                                    DURATION_FAST,
                                 );
-                                ui.label(
-                                    RichText::new(&step.name).size(12.5).strong().color(
-                                        if is_muted {
-                                            tokens.text_muted
-                                        } else {
-                                            tokens.text_primary
-                                        },
-                                    ),
-                                );
-                                ui.label(
-                                    RichText::new(&step.role)
-                                        .size(11.5)
-                                        .color(tokens.text_muted),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let label = if is_muted { "Off" } else { "On" };
-                                        let col = if is_muted {
-                                            tokens.text_muted
-                                        } else {
-                                            tokens.accent_mint
-                                        };
-                                        let toggle_btn = ui
-                                            .add(
-                                                StyledButton::new(
-                                                    tokens,
-                                                    label,
-                                                    ButtonTone::SoftAccent(col),
-                                                )
-                                                .font_size(11.0)
-                                                .strong()
-                                                .selected(!is_muted)
-                                                .corner_radius(12)
-                                                .min_size(egui::vec2(48.0, 22.0))
-                                                .padding(egui::vec2(8.0, 3.0)),
-                                            )
-                                            .on_hover_text(format!(
-                                                "{} {} for this PR",
-                                                if is_muted { "Enable" } else { "Mute" },
-                                                step.name
-                                            ));
-                                        if step_idx == 0 {
-                                            claim_focus_slot(
-                                                ui,
-                                                &toggle_btn,
-                                                FOCUS_SLOT_SUBAGENTS_FIRST,
+                                let accent = parse_hex_color(&step.accent_hex)
+                                    .unwrap_or_else(|| stage_color(tokens, step.stage_kind));
+                                let badge_col = blend_color(accent, tokens.text_muted, muted_t);
+                                let name_col =
+                                    blend_color(tokens.text_primary, tokens.text_muted, muted_t);
+                                ui.horizontal(|ui| {
+                                    badge_pill(ui, &step.badge_code, badge_col);
+                                    ui.label(
+                                        RichText::new(&step.name)
+                                            .size(12.5)
+                                            .strong()
+                                            .color(name_col),
+                                    );
+                                    ui.label(
+                                        RichText::new(&step.role)
+                                            .size(11.5)
+                                            .color(tokens.text_muted),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let label = if is_muted { "Off" } else { "On" };
+                                            let col = blend_color(
+                                                tokens.accent_mint,
+                                                tokens.text_muted,
+                                                muted_t,
                                             );
-                                        }
-                                        if toggle_btn.clicked() {
-                                            if is_muted {
-                                                mission
-                                                    .disabled_step_ids
-                                                    .retain(|id| *id != step.id);
-                                            } else {
-                                                mission.disabled_step_ids.push(step.id);
+                                            let toggle_btn = ui
+                                                .add(
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        label,
+                                                        ButtonTone::SoftAccent(col),
+                                                    )
+                                                    .font_size(11.0)
+                                                    .strong()
+                                                    .selected(!is_muted)
+                                                    .corner_radius(12)
+                                                    .min_size(egui::vec2(48.0, 22.0))
+                                                    .padding(egui::vec2(8.0, 3.0)),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "{} {} for this PR",
+                                                    if is_muted { "Enable" } else { "Mute" },
+                                                    step.name
+                                                ));
+                                            if step_idx == 0 {
+                                                claim_focus_slot(
+                                                    ui,
+                                                    &toggle_btn,
+                                                    FOCUS_SLOT_SUBAGENTS_FIRST,
+                                                );
                                             }
-                                            actions.dirty = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(3.0);
-                        }
-                    });
-            }
+                                            if toggle_btn.clicked() {
+                                                if is_muted {
+                                                    mission
+                                                        .disabled_step_ids
+                                                        .retain(|id| *id != step.id);
+                                                } else {
+                                                    mission.disabled_step_ids.push(step.id);
+                                                }
+                                                actions.dirty = true;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.add_space(3.0);
+                            }
+                        });
+                },
+            );
         }
 
         ui.add_space(10.0);
@@ -905,52 +983,64 @@ fn render_step2_checks(
 
         let mut remove_idx = None;
         for (idx, check) in mission.extra_checks.iter().enumerate() {
-            Frame::new()
-                .fill(tokens.bg_surface_elevated)
-                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
-                        ui.label(
-                            RichText::new("•")
-                                .size(13.0)
-                                .strong()
-                                .color(tokens.accent_amber),
-                        );
-                        let content_w = (ui.available_width() - 34.0).max(160.0);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(content_w, 0.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                render_rich_markdown(ui, tokens, check);
-                            },
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                        .font_size(12.0)
-                                        .text_color(tokens.text_muted)
-                                        .selected_accent(tokens.accent_coral)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(22.0, 22.0))
-                                        .padding(egui::vec2(4.0, 2.0))
-                                        .accessible_label(format!("Remove check {}", idx + 1)),
-                                )
-                                .on_hover_text("Remove check")
-                                .clicked()
-                            {
-                                remove_idx = Some(idx);
-                            }
+            let enter_t = if state.last_added_check_idx == Some(idx) {
+                entrance_progress(
+                    ui.ctx(),
+                    egui::Id::unique(("wizard_extra_check_enter", state.extra_check_add_gen)),
+                    DURATION_MEDIUM,
+                )
+            } else {
+                1.0
+            };
+            with_slide_fade(ui, enter_t, egui::vec2(0.0, 8.0), |ui| {
+                Frame::new()
+                    .fill(tokens.bg_surface_elevated)
+                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_top(|ui| {
+                            ui.label(
+                                RichText::new("•")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(tokens.accent_amber),
+                            );
+                            let content_w = (ui.available_width() - 34.0).max(160.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(content_w, 0.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    render_rich_markdown(ui, tokens, check);
+                                },
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                            .font_size(12.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_coral)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(22.0, 22.0))
+                                            .padding(egui::vec2(4.0, 2.0))
+                                            .accessible_label(format!("Remove check {}", idx + 1)),
+                                    )
+                                    .on_hover_text("Remove check")
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            });
                         });
                     });
-                });
+            });
             ui.add_space(3.0);
         }
         if let Some(idx) = remove_idx {
             mission.extra_checks.remove(idx);
+            state.last_added_check_idx = None;
             actions.dirty = true;
         }
 
@@ -996,6 +1086,8 @@ fn render_step2_checks(
             let text = state.new_extra_check.trim().to_string();
             if !text.is_empty() {
                 mission.extra_checks.push(text);
+                state.extra_check_add_gen = state.extra_check_add_gen.wrapping_add(1);
+                state.last_added_check_idx = Some(mission.extra_checks.len() - 1);
                 state.new_extra_check.clear();
                 actions.dirty = true;
             }
@@ -1169,7 +1261,7 @@ fn render_step3_copy(
 
         ui.add_space(14.0);
 
-        // Prompt Mode toggle (segmented switch)
+        // Prompt Mode toggle (gliding segmented switch)
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
             Frame::new()
@@ -1180,6 +1272,9 @@ fn render_step3_copy(
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        let pill_fill_slot = ui.painter().add(Shape::Noop);
+                        let pill_stroke_slot = ui.painter().add(Shape::Noop);
+                        let mut active_tab_rect = None;
                         let modes = [
                             (OutputTab::OneLiner, "Short Copy-Paste (Recommended)"),
                             (OutputTab::Mcp, "Via MCP"),
@@ -1193,14 +1288,39 @@ fn render_step3_copy(
                                 StyledButton::new(tokens, label, ButtonTone::Ghost)
                                     .font_size(11.5)
                                     .selected(active)
-                                    .fill_override(tokens.bg_surface_elevated)
+                                    .managed_selected_bg(true)
                                     .corner_radius(6)
                                     .padding(egui::vec2(10.0, 5.0)),
                             );
+                            if active {
+                                active_tab_rect = Some(tab_resp.rect);
+                            }
                             mode_items.push((tab_resp.id, tab_resp.enabled()));
                             if tab_resp.clicked() {
                                 *output_tab = tab;
                             }
+                        }
+                        if let Some(target_rect) = active_tab_rect {
+                            let gliding = anim_rect(
+                                ui.ctx(),
+                                egui::Id::unique("wizard_output_tab_pill"),
+                                target_rect,
+                                DURATION_FAST,
+                            );
+                            let radius = CornerRadius::same(6);
+                            ui.painter().set(
+                                pill_fill_slot,
+                                Shape::rect_filled(gliding, radius, tokens.bg_surface_elevated),
+                            );
+                            ui.painter().set(
+                                pill_stroke_slot,
+                                Shape::rect_stroke(
+                                    gliding,
+                                    radius,
+                                    Stroke::new(1.0, color_with_alpha(tokens.accent_primary, 150)),
+                                    StrokeKind::Inside,
+                                ),
+                            );
                         }
                         handle_horizontal_group_arrows(ui, &mode_items);
                     });
@@ -1222,7 +1342,19 @@ fn render_step3_copy(
 
         ui.add_space(10.0);
 
-        // Clean Read-Only Monospace Preview Box (~210px tall)
+        // Clean Read-Only Monospace Preview Box (~210px tall) with subtle tab switch crossfade
+        let tab_key = match output_tab {
+            OutputTab::OneLiner => 0u64,
+            OutputTab::Mcp => 1u64,
+            OutputTab::FullPrompt => 2u64,
+            OutputTab::MissionMarkdown => 3u64,
+        };
+        let preview_t = transition_progress(
+            ui.ctx(),
+            egui::Id::unique("wizard_preview_tab_fade"),
+            tab_key,
+            DURATION_FAST,
+        );
         if let Some(c) = compiled {
             Frame::new()
                 .fill(tokens.bg_input)
@@ -1231,26 +1363,28 @@ fn render_step3_copy(
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ScrollArea::vertical()
-                        .id_salt("wizard_step4_preview_scroll")
-                        .max_height(205.0)
-                        .min_scrolled_height(155.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let mut preview_str: &str = match output_tab {
-                                OutputTab::OneLiner => &c.one_liner,
-                                OutputTab::Mcp => &c.mcp_prompt,
-                                OutputTab::FullPrompt => &c.full_prompt,
-                                OutputTab::MissionMarkdown => &c.mission_md,
-                            };
-                            let preview_resp = ui.add(
-                                egui::TextEdit::multiline(&mut preview_str)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .frame(Frame::NONE),
-                            );
-                            enhance_standard_focus(ui, &preview_resp, 6, tokens);
-                        });
+                    with_slide_fade(ui, preview_t, egui::vec2(0.0, 5.0), |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("wizard_step4_preview_scroll")
+                            .max_height(205.0)
+                            .min_scrolled_height(155.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let mut preview_str: &str = match output_tab {
+                                    OutputTab::OneLiner => &c.one_liner,
+                                    OutputTab::Mcp => &c.mcp_prompt,
+                                    OutputTab::FullPrompt => &c.full_prompt,
+                                    OutputTab::MissionMarkdown => &c.mission_md,
+                                };
+                                let preview_resp = ui.add(
+                                    egui::TextEdit::multiline(&mut preview_str)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .frame(Frame::NONE),
+                                );
+                                enhance_standard_focus(ui, &preview_resp, 6, tokens);
+                            });
+                    });
                 });
 
             ui.add_space(14.0);
@@ -1330,7 +1464,15 @@ fn render_step3_copy(
     // Agent Reports card (shown when an agent has submitted reports via MCP)
     if !data.missions[m_idx].reports.is_empty() {
         ui.add_space(12.0);
-        render_agent_reports_card(ui, tokens, &data.missions[m_idx].reports);
+        let reports_t = transition_progress(
+            ui.ctx(),
+            egui::Id::unique(("wizard_agent_reports_enter", data.missions[m_idx].id)),
+            data.missions[m_idx].reports.len() as u64,
+            DURATION_MEDIUM,
+        );
+        with_slide_fade(ui, reports_t, egui::vec2(0.0, 10.0), |ui| {
+            render_agent_reports_card(ui, tokens, &data.missions[m_idx].reports);
+        });
     }
 
     ui.add_space(12.0);

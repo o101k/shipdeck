@@ -1,10 +1,18 @@
-use egui::{Color32, CornerRadius, Frame, Margin, Panel, RichText, ScrollArea, Sense, Stroke, Ui};
+use egui::{
+    Color32, CornerRadius, Frame, Margin, Panel, RichText, ScrollArea, Sense, Shadow, Shape,
+    Stroke, StrokeKind, Ui,
+};
 use uuid::Uuid;
 
 use crate::mcp::daemon::ServerStatus;
 use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
-use super::theme::{ThemeTokens, color_with_alpha};
+use super::motion::{
+    DURATION_FAST, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_rect, click_pulse,
+    paint_click_ring, paint_left_accent_bar, paint_pulsing_status_dot, transition_progress,
+    with_slide_fade,
+};
+use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, finalize_interactive_response,
     handle_horizontal_group_arrows, set_focus_region_bounds, shortcut_label, status_color,
@@ -101,6 +109,10 @@ pub fn render_left_rail(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
+                // Reserve background slots so the active filter pill glides smoothly behind the chips.
+                let pill_fill_slot = ui.painter().add(Shape::Noop);
+                let pill_stroke_slot = ui.painter().add(Shape::Noop);
+                let mut active_rect = None;
                 let mut filter_items = Vec::with_capacity(3);
                 for (label, count, f) in [
                     ("Active", active_count, SidebarFilter::Active),
@@ -112,17 +124,50 @@ pub fn render_left_rail(
                         StyledButton::new(
                             tokens,
                             format!("{label} {count}"),
-                            ButtonTone::Secondary,
+                            ButtonTone::Ghost,
                         )
                         .font_size(11.0)
                         .selected(is_active)
+                        .managed_selected_bg(true)
                         .corner_radius(12)
                         .padding(egui::vec2(9.0, 4.0)),
                     );
+                    if is_active {
+                        active_rect = Some(f_resp.rect);
+                    }
                     filter_items.push((f_resp.id, f_resp.enabled()));
                     if f_resp.clicked() {
                         *filter = f;
                     }
+                }
+                if let Some(target_rect) = active_rect {
+                    let gliding = anim_rect(
+                        ui.ctx(),
+                        egui::Id::unique("left_rail_filter_pill_rect"),
+                        target_rect,
+                        DURATION_FAST,
+                    );
+                    let radius = CornerRadius::same(12);
+                    ui.painter().set(
+                        pill_fill_slot,
+                        Shape::rect_filled(
+                            gliding,
+                            radius,
+                            color_with_alpha(
+                                tokens.accent_primary,
+                                if tokens.is_dark { 40 } else { 28 },
+                            ),
+                        ),
+                    );
+                    ui.painter().set(
+                        pill_stroke_slot,
+                        Shape::rect_stroke(
+                            gliding,
+                            radius,
+                            Stroke::new(1.25, tokens.accent_primary),
+                            StrokeKind::Inside,
+                        ),
+                    );
                 }
                 handle_horizontal_group_arrows(ui, &filter_items);
             });
@@ -135,6 +180,18 @@ pub fn render_left_rail(
             let footer_reserve = 132.0;
             let list_height = (ui.available_height() - footer_reserve).max(120.0);
 
+            let filter_key = match *filter {
+                SidebarFilter::Active => 0u64,
+                SidebarFilter::Done => 1u64,
+                SidebarFilter::All => 2u64,
+            };
+            let list_transition = transition_progress(
+                ui.ctx(),
+                egui::Id::unique("left_rail_filter_list_transition"),
+                filter_key,
+                DURATION_FAST,
+            );
+
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width(), list_height),
                 egui::Layout::top_down(egui::Align::LEFT),
@@ -143,6 +200,11 @@ pub fn render_left_rail(
                         .id_salt("left_rail_prs_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            with_slide_fade(
+                                ui,
+                                list_transition,
+                                egui::vec2(0.0, 8.0),
+                                |ui| {
                             let filtered: Vec<&Mission> = missions
                                 .iter()
                                 .filter(|m| match filter {
@@ -176,6 +238,10 @@ pub fn render_left_rail(
                                     && !in_mcp_view
                                     && selected_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
+                                let is_live_status = matches!(
+                                    mission.status,
+                                    MissionStatus::Dispatched | MissionStatus::Reviewing
+                                );
                                 let title_text =
                                     mission.display_label(templates, "New PR Review");
                                 let repo_name = mission
@@ -208,7 +274,13 @@ pub fn render_left_rail(
                                         egui::vec2(8.0, 14.0),
                                         Sense::hover(),
                                     );
-                                    ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
+                                    paint_pulsing_status_dot(
+                                        ui,
+                                        dot_rect.center(),
+                                        3.6,
+                                        s_color,
+                                        is_live_status,
+                                    );
 
                                     if is_selected {
                                         ui.with_layout(
@@ -294,30 +366,83 @@ pub fn render_left_rail(
                                 let hovered = card_resp.enabled() && card_resp.hovered();
                                 let pressed =
                                     card_resp.enabled() && card_resp.is_pointer_button_down_on();
+                                let card_anim_id = egui::Id::unique(("pr_card_anim", mission.id));
+                                let hover_t = anim_bool(
+                                    ui.ctx(),
+                                    card_anim_id.with("hover"),
+                                    hovered,
+                                    DURATION_MICRO,
+                                );
+                                let press_t = anim_bool(
+                                    ui.ctx(),
+                                    card_anim_id.with("press"),
+                                    pressed,
+                                    0.075,
+                                );
+                                let sel_t = anim_bool(
+                                    ui.ctx(),
+                                    card_anim_id.with("sel"),
+                                    is_selected,
+                                    DURATION_FAST,
+                                );
+                                let click_t = click_pulse(
+                                    ui.ctx(),
+                                    card_anim_id.with("click"),
+                                    card_resp.clicked(),
+                                    DURATION_SLOW,
+                                );
 
-                                prepared.frame.fill = if pressed {
-                                    color_with_alpha(
-                                        tokens.accent_primary,
-                                        if tokens.is_dark { 50 } else { 38 },
-                                    )
-                                } else if is_selected {
-                                    color_with_alpha(
-                                        tokens.accent_primary,
-                                        if hovered { 38 } else { 26 },
-                                    )
-                                } else if hovered {
-                                    tokens.hover_surface()
-                                } else {
-                                    tokens.bg_surface
-                                };
-                                prepared.frame.stroke = if pressed || is_selected {
-                                    Stroke::new(1.35, tokens.accent_primary)
-                                } else if hovered {
-                                    Stroke::new(1.15, tokens.accent_primary)
-                                } else {
-                                    Stroke::new(1.0, tokens.border_subtle)
-                                };
+                                let unsel_fill =
+                                    blend_color(tokens.bg_surface, tokens.hover_surface(), hover_t);
+                                let sel_fill = blend_color(
+                                    color_with_alpha(tokens.accent_primary, 26),
+                                    color_with_alpha(tokens.accent_primary, 38),
+                                    hover_t,
+                                );
+                                let press_fill = color_with_alpha(
+                                    tokens.accent_primary,
+                                    if tokens.is_dark { 50 } else { 38 },
+                                );
+                                prepared.frame.fill = blend_color(
+                                    blend_color(unsel_fill, sel_fill, sel_t),
+                                    press_fill,
+                                    press_t,
+                                );
+                                let active_t = sel_t.max(hover_t).max(press_t);
+                                let stroke_w = 1.0 + 0.35 * sel_t.max(press_t) + 0.15 * hover_t * (1.0 - sel_t);
+                                prepared.frame.stroke = Stroke::new(
+                                    stroke_w,
+                                    blend_color(tokens.border_subtle, tokens.accent_primary, active_t),
+                                );
+                                if sel_t > 0.05 || hover_t > 0.05 {
+                                    let glow_alpha = ((if tokens.is_dark { 34.0 } else { 20.0 })
+                                        * (sel_t * 0.55 + hover_t * 0.45).min(1.0))
+                                        .round() as u8;
+                                    prepared.frame.shadow = Shadow {
+                                        offset: [0, 2],
+                                        blur: 10,
+                                        spread: 0,
+                                        color: color_with_alpha(tokens.accent_primary, glow_alpha),
+                                    };
+                                }
                                 prepared.paint(ui);
+
+                                // Animated sleek vertical active indicator pill on the left edge
+                                paint_left_accent_bar(
+                                    ui.painter(),
+                                    card_resp.rect,
+                                    tokens.accent_primary,
+                                    sel_t,
+                                );
+                                if let Some(p) = click_t {
+                                    paint_click_ring(
+                                        ui.painter(),
+                                        card_resp.rect,
+                                        radius,
+                                        tokens.accent_primary,
+                                        p,
+                                    );
+                                }
 
                                 let card_acc_label =
                                     format!("PR Review: {title_text} ({repo_name}, {status_text})");
@@ -346,6 +471,7 @@ pub fn render_left_rail(
                                             ),
                                         ),
                                     );
+                                    del_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
                                     let del_resp = del_ui
                                         .add(
                                             StyledButton::new(tokens, "×", ButtonTone::Ghost)
@@ -372,6 +498,8 @@ pub fn render_left_rail(
                                 }
                                 ui.add_space(6.0);
                             }
+                                },
+                            );
                         });
                 },
             );
@@ -404,12 +532,14 @@ pub fn render_left_rail(
                     actions.open_templates = true;
                 }
 
-                let dot_color = match mcp_status {
-                    Some(ServerStatus::Running(_)) => tokens.accent_mint,
-                    Some(ServerStatus::PortBusy(_)) => tokens.accent_coral,
-                    Some(ServerStatus::Stopped) | None => tokens.text_muted,
+                let (dot_color, dot_pulse) = match mcp_status {
+                    Some(ServerStatus::Running(_)) => (tokens.accent_mint, true),
+                    Some(ServerStatus::PortBusy(_)) => (tokens.accent_coral, true),
+                    Some(ServerStatus::Stopped) | None => (tokens.text_muted, false),
                 };
-                if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color).clicked() {
+                if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color, dot_pulse)
+                    .clicked()
+                {
                     actions.open_mcp = true;
                 }
             });
@@ -430,14 +560,19 @@ fn calm_status_label(status: MissionStatus) -> &'static str {
 }
 
 fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> egui::Response {
-    ui.add(
+    let resp = ui.add(
         StyledButton::new(tokens, label, ButtonTone::Secondary)
             .font_size(12.0)
             .strong()
             .selected(active)
             .corner_radius(8)
             .min_size(egui::vec2(ui.available_width(), 32.0)),
-    )
+    );
+    let active_t = anim_bool(ui.ctx(), resp.id.with("nav_bar"), active, DURATION_FAST);
+    if ui.is_rect_visible(resp.rect) {
+        paint_left_accent_bar(ui.painter(), resp.rect, tokens.accent_primary, active_t);
+    }
+    resp
 }
 
 fn nav_button_with_dot(
@@ -446,16 +581,19 @@ fn nav_button_with_dot(
     label: &str,
     active: bool,
     dot_color: Color32,
+    pulse_active: bool,
 ) -> egui::Response {
     let resp = nav_button(ui, tokens, label, active);
     if ui.is_rect_visible(resp.rect) {
-        let press_y = if resp.is_pointer_button_down_on() {
-            1.0
-        } else {
-            0.0
-        };
-        let dot_center = egui::Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y + press_y);
-        ui.painter().circle_filled(dot_center, 3.8, dot_color);
+        let press_t = anim_bool(
+            ui.ctx(),
+            resp.id.with("nav_dot_press"),
+            resp.is_pointer_button_down_on(),
+            0.075,
+        );
+        let dot_center =
+            egui::Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y + press_t * 1.1);
+        paint_pulsing_status_dot(ui, dot_center, 3.8, dot_color, pulse_active);
     }
     resp
 }

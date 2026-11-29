@@ -176,12 +176,54 @@ impl ThemeTokens {
             self.border_focus
         }
     }
+
+    /// Smoothly blends every color token between two palettes (used for Dark <-> Light crossfade).
+    pub fn lerp(from: &Self, to: &Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return *from;
+        }
+        if t >= 1.0 {
+            return *to;
+        }
+        Self {
+            is_dark: if t >= 0.5 { to.is_dark } else { from.is_dark },
+            bg_canvas: blend_color(from.bg_canvas, to.bg_canvas, t),
+            bg_rail: blend_color(from.bg_rail, to.bg_rail, t),
+            bg_surface: blend_color(from.bg_surface, to.bg_surface, t),
+            bg_surface_elevated: blend_color(from.bg_surface_elevated, to.bg_surface_elevated, t),
+            bg_input: blend_color(from.bg_input, to.bg_input, t),
+            border_subtle: blend_color(from.border_subtle, to.border_subtle, t),
+            border_focus: blend_color(from.border_focus, to.border_focus, t),
+            text_primary: blend_color(from.text_primary, to.text_primary, t),
+            text_secondary: blend_color(from.text_secondary, to.text_secondary, t),
+            text_muted: blend_color(from.text_muted, to.text_muted, t),
+            accent_primary: blend_color(from.accent_primary, to.accent_primary, t),
+            accent_primary_hover: blend_color(
+                from.accent_primary_hover,
+                to.accent_primary_hover,
+                t,
+            ),
+            accent_mint: blend_color(from.accent_mint, to.accent_mint, t),
+            accent_amber: blend_color(from.accent_amber, to.accent_amber, t),
+            accent_sky: blend_color(from.accent_sky, to.accent_sky, t),
+            accent_coral: blend_color(from.accent_coral, to.accent_coral, t),
+        }
+    }
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
-    ensure_fonts_installed(ctx);
     let t = ThemeTokens::for_mode(mode);
-    let egui_theme = if t.is_dark { Theme::Dark } else { Theme::Light };
+    apply_theme_tokens(ctx, mode, &t);
+    t
+}
+
+pub fn apply_theme_tokens(ctx: &egui::Context, mode: ThemeMode, t: &ThemeTokens) {
+    ensure_fonts_installed(ctx);
+    let egui_theme = match mode {
+        ThemeMode::Dark => Theme::Dark,
+        ThemeMode::Light => Theme::Light,
+    };
     ctx.set_theme(egui_theme);
 
     let mut style = (*ctx.style_of(egui_theme)).clone();
@@ -275,7 +317,6 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
 
     style.visuals = visuals;
     ctx.set_style_of(egui_theme, style);
-    t
 }
 
 pub fn parse_hex_color(hex: &str) -> Option<Color32> {

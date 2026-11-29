@@ -8,6 +8,9 @@ use crate::model::{RepoProfile, RepoVar};
 use crate::presets;
 use crate::storage::AppData;
 
+use super::motion::{
+    DURATION_FAST, animated_disclosure, entrance_progress, transition_progress, with_slide_fade,
+};
 use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
 use super::theme::ThemeTokens;
 use super::widgets::{
@@ -29,6 +32,16 @@ pub struct SimpleReposState {
     pub new_var_key: String,
     pub new_var_value: String,
     pub confirm_delete: bool,
+    confirm_delete_gen: u64,
+}
+
+impl SimpleReposState {
+    pub fn with_selected(selected_repo_id: Option<Uuid>) -> Self {
+        Self {
+            selected_repo_id,
+            ..Default::default()
+        }
+    }
 }
 
 pub struct SimpleReposActions {
@@ -163,10 +176,18 @@ pub fn render_simple_repos(
     };
     let repo = &mut data.repos[repo_idx];
 
+    let repo_switch_t = transition_progress(
+        ui.ctx(),
+        egui::Id::unique("simple_repos_selection_switch"),
+        sel_id.as_u128() as u64,
+        DURATION_FAST,
+    );
+
     ScrollArea::vertical()
         .id_salt("simple_repos_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            with_slide_fade(ui, repo_switch_t, egui::vec2(0.0, 8.0), |ui| {
             // ONE simple form for the selected repo
             section_card(ui, tokens, |ui| {
                 ui.horizontal(|ui| {
@@ -364,7 +385,11 @@ pub fn render_simple_repos(
                     state.advanced_open = !state.advanced_open;
                 }
 
-                if state.advanced_open {
+                animated_disclosure(
+                    ui,
+                    ("repos_advanced_disclosure", sel_id),
+                    state.advanced_open,
+                    |ui| {
                     ui.add_space(10.0);
 
                     // Local Folder (optional — for Save AGENTS.md...)
@@ -760,31 +785,51 @@ pub fn render_simple_repos(
 
                         right_aligned_horizontal(ui, "repos_delete_actions", |ui| {
                             if state.confirm_delete {
-                                let cancel_resp = ui.add(
-                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
-                                        .font_size(11.5)
-                                        .corner_radius(7),
+                                let confirm_t = entrance_progress(
+                                    ui.ctx(),
+                                    egui::Id::unique((
+                                        "repos_confirm_delete_enter",
+                                        state.confirm_delete_gen,
+                                    )),
+                                    DURATION_FAST,
                                 );
-                                claim_focus_slot(ui, &cancel_resp, FOCUS_SLOT_DELETE_REPO_CANCEL);
-                                if cancel_resp.clicked() {
-                                    state.confirm_delete = false;
-                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
-                                }
-                                if ui
-                                    .add(
-                                        StyledButton::new(
-                                            tokens,
-                                            "Confirm Delete",
-                                            ButtonTone::SolidAccent(tokens.accent_coral),
-                                        )
-                                        .font_size(11.5)
-                                        .strong()
-                                        .corner_radius(7),
-                                    )
-                                    .clicked()
-                                {
-                                    delete_now = true;
-                                }
+                                with_slide_fade(ui, confirm_t, egui::vec2(10.0, 0.0), |ui| {
+                                    ui.horizontal(|ui| {
+                                        let cancel_resp = ui.add(
+                                            StyledButton::new(
+                                                tokens,
+                                                "Cancel",
+                                                ButtonTone::Secondary,
+                                            )
+                                            .font_size(11.5)
+                                            .corner_radius(7),
+                                        );
+                                        claim_focus_slot(
+                                            ui,
+                                            &cancel_resp,
+                                            FOCUS_SLOT_DELETE_REPO_CANCEL,
+                                        );
+                                        if cancel_resp.clicked() {
+                                            state.confirm_delete = false;
+                                            request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
+                                        }
+                                        if ui
+                                            .add(
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Confirm Delete",
+                                                    ButtonTone::SolidAccent(tokens.accent_coral),
+                                                )
+                                                .font_size(11.5)
+                                                .strong()
+                                                .corner_radius(7),
+                                            )
+                                            .clicked()
+                                        {
+                                            delete_now = true;
+                                        }
+                                    });
+                                });
                             } else {
                                 let del_resp = ui
                                     .add_enabled(
@@ -801,12 +846,16 @@ pub fn render_simple_repos(
                                 claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
                                 if del_resp.clicked() {
                                     state.confirm_delete = true;
+                                    state.confirm_delete_gen =
+                                        state.confirm_delete_gen.wrapping_add(1);
                                     request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO_CANCEL);
                                 }
                             }
                         });
                     });
-                }
+                    },
+                );
+            });
             });
         });
 
