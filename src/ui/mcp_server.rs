@@ -8,7 +8,8 @@ use crate::storage::AppData;
 
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, badge_pill, enhance_standard_focus, section_card,
+    ButtonTone, StyledButton, badge_pill, enhance_checkbox_focus, enhance_standard_focus,
+    right_aligned_horizontal, section_card,
 };
 
 pub struct McpServerViewState {
@@ -351,7 +352,7 @@ fn render_settings_card(
                 .size(12.5)
                 .color(tokens.text_primary),
         );
-        enhance_standard_focus(ui, &autostart_cb, 4, tokens);
+        enhance_checkbox_focus(ui, &autostart_cb, tokens);
         if autostart_cb.changed() {
             actions.dirty = true;
         }
@@ -529,20 +530,16 @@ fn render_logs_card(
                 .on_hover_text(&log_path_str);
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            right_aligned_horizontal(ui, "mcp_logs_actions", |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                if ui
-                    .add_enabled(
-                        !is_busy,
-                        StyledButton::new(tokens, "Clear", ButtonTone::Secondary)
-                            .font_size(11.5)
-                            .corner_radius(6),
-                    )
-                    .clicked()
-                {
-                    actions.clear_logs = true;
-                }
+                let scroll_cb = ui.checkbox(
+                    &mut state.auto_scroll,
+                    RichText::new("Auto-scroll")
+                        .size(11.5)
+                        .color(tokens.text_secondary),
+                );
+                enhance_checkbox_focus(ui, &scroll_cb, tokens);
 
                 if ui
                     .add(
@@ -556,13 +553,17 @@ fn render_logs_card(
                     actions.toast = Some(("Copied server logs".to_string(), tokens.accent_sky));
                 }
 
-                let scroll_cb = ui.checkbox(
-                    &mut state.auto_scroll,
-                    RichText::new("Auto-scroll")
-                        .size(11.5)
-                        .color(tokens.text_secondary),
-                );
-                enhance_standard_focus(ui, &scroll_cb, 4, tokens);
+                if ui
+                    .add_enabled(
+                        !is_busy,
+                        StyledButton::new(tokens, "Clear", ButtonTone::Secondary)
+                            .font_size(11.5)
+                            .corner_radius(6),
+                    )
+                    .clicked()
+                {
+                    actions.clear_logs = true;
+                }
             });
         });
 

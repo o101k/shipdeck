@@ -14,8 +14,8 @@ use super::rich_editor::{
 use super::theme::{ThemeTokens, color_with_alpha, parse_hex_color};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, enhance_standard_focus,
-    interactive_card, interactive_card_labelled_by, pill_chip, section_card, shortcut_label,
-    stage_color,
+    interactive_card, interactive_card_labelled_by, pill_chip, right_aligned_horizontal,
+    section_card, shortcut_label, stage_color,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -1296,21 +1296,8 @@ fn render_step3_copy(
                 actions.next_step = Some(WizardStep::Step2Checks);
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            right_aligned_horizontal(ui, "wizard_step3_completion_actions", |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if is_done
-                    && ui
-                        .add(
-                            StyledButton::new(tokens, "+ Start Next PR", ButtonTone::Primary)
-                                .font_size(12.5)
-                                .strong()
-                                .corner_radius(9)
-                                .min_size(egui::vec2(140.0, 36.0)),
-                        )
-                        .clicked()
-                {
-                    actions.start_next_pr = true;
-                }
 
                 let done_label = if is_done {
                     "Reopen PR".to_string()
@@ -1339,6 +1326,20 @@ fn render_step3_copy(
                 let done_resp = ui.add(done_btn);
                 if done_resp.clicked() {
                     actions.toggle_done = Some(done_resp.rect.center());
+                }
+
+                if is_done
+                    && ui
+                        .add(
+                            StyledButton::new(tokens, "+ Start Next PR", ButtonTone::Primary)
+                                .font_size(12.5)
+                                .strong()
+                                .corner_radius(9)
+                                .min_size(egui::vec2(140.0, 36.0)),
+                        )
+                        .clicked()
+                {
+                    actions.start_next_pr = true;
                 }
             });
         });

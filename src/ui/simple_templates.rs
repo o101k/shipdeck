@@ -7,8 +7,9 @@ use crate::storage::AppData;
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::theme::{ThemeTokens, color_with_alpha, darken_color, lighten_color, parse_hex_color};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, enhance_standard_focus,
-    finalize_interactive_response, interactive_card, section_card, stage_color,
+    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, enhance_checkbox_focus,
+    enhance_standard_focus, finalize_interactive_response, interactive_card,
+    right_aligned_horizontal, section_card, stage_color,
 };
 
 const SWATCHES: &[(&str, &str)] = &[
@@ -76,19 +77,39 @@ pub fn render_simple_templates(
                 .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        right_aligned_horizontal(ui, "templates_header_actions", |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "+ New Template", ButtonTone::Primary)
                         .font_size(12.0)
+                        .strong()
                         .corner_radius(8)
-                        .min_size(egui::vec2(110.0, 32.0)),
+                        .min_size(egui::vec2(124.0, 32.0)),
                 )
                 .clicked()
             {
-                actions.back_to_pr = true;
+                let id = Uuid::new_v4();
+                data.templates.push(OrchestrationTemplate {
+                    id,
+                    name: "Custom Review Template".to_string(),
+                    slug: format!("custom-tpl-{}", &id.to_string()[..5]),
+                    description: "Tailored PR review checklist & agents.".to_string(),
+                    category: "Custom".to_string(),
+                    orchestrator_system_directive:
+                        "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
+                    steps: Vec::new(),
+                    final_output_contract:
+                        "Deliver a concise summary, blockers, and verification results."
+                            .to_string(),
+                    is_sample: false,
+                });
+                state.selected_template_id = Some(id);
+                state.expanded_step_id = None;
+                state.confirm_delete_template = false;
+                actions.dirty = true;
+                actions.toast = Some(("Created new template".to_string(), tokens.accent_mint));
             }
 
             if let Some(sel_id) = state.selected_template_id
@@ -121,34 +142,14 @@ pub fn render_simple_templates(
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "+ New Template", ButtonTone::Primary)
+                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
                         .font_size(12.0)
-                        .strong()
                         .corner_radius(8)
-                        .min_size(egui::vec2(124.0, 32.0)),
+                        .min_size(egui::vec2(110.0, 32.0)),
                 )
                 .clicked()
             {
-                let id = Uuid::new_v4();
-                data.templates.push(OrchestrationTemplate {
-                    id,
-                    name: "Custom Review Template".to_string(),
-                    slug: format!("custom-tpl-{}", &id.to_string()[..5]),
-                    description: "Tailored PR review checklist & agents.".to_string(),
-                    category: "Custom".to_string(),
-                    orchestrator_system_directive:
-                        "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
-                    steps: Vec::new(),
-                    final_output_contract:
-                        "Deliver a concise summary, blockers, and verification results."
-                            .to_string(),
-                    is_sample: false,
-                });
-                state.selected_template_id = Some(id);
-                state.expanded_step_id = None;
-                state.confirm_delete_template = false;
-                actions.dirty = true;
-                actions.toast = Some(("Created new template".to_string(), tokens.accent_mint));
+                actions.back_to_pr = true;
             }
         });
     });
@@ -356,26 +357,31 @@ pub fn render_simple_templates(
                                     row_clicked = true;
                                 }
 
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("tpl_agent_row_actions", step_id),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        let expand_txt = if is_expanded { "Done" } else { "Edit" };
+
                                         if ui
-                                            .add(
+                                            .add_enabled(
+                                                tpl.steps[idx].wave > 1,
                                                 StyledButton::new(
                                                     tokens,
-                                                    expand_txt,
+                                                    "Wave -",
                                                     ButtonTone::Secondary,
                                                 )
-                                                .font_size(11.0)
+                                                .font_size(10.5)
                                                 .fill_override(tokens.bg_input)
                                                 .corner_radius(6)
-                                                .padding(egui::vec2(8.0, 4.0)),
+                                                .padding(egui::vec2(7.0, 4.0)),
                                             )
+                                            .on_hover_text("Move agent to an earlier wave")
+                                            .on_disabled_hover_text("Already at Wave 1")
                                             .clicked()
                                         {
-                                            row_clicked = true;
+                                            tpl.steps[idx].wave = (tpl.steps[idx].wave - 1).max(1);
+                                            actions.dirty = true;
                                         }
 
                                         if ui
@@ -399,25 +405,22 @@ pub fn render_simple_templates(
                                             actions.dirty = true;
                                         }
 
+                                        let expand_txt = if is_expanded { "Done" } else { "Edit" };
                                         if ui
-                                            .add_enabled(
-                                                tpl.steps[idx].wave > 1,
+                                            .add(
                                                 StyledButton::new(
                                                     tokens,
-                                                    "Wave -",
+                                                    expand_txt,
                                                     ButtonTone::Secondary,
                                                 )
-                                                .font_size(10.5)
+                                                .font_size(11.0)
                                                 .fill_override(tokens.bg_input)
                                                 .corner_radius(6)
-                                                .padding(egui::vec2(7.0, 4.0)),
+                                                .padding(egui::vec2(8.0, 4.0)),
                                             )
-                                            .on_hover_text("Move agent to an earlier wave")
-                                            .on_disabled_hover_text("Already at Wave 1")
                                             .clicked()
                                         {
-                                            tpl.steps[idx].wave = (tpl.steps[idx].wave - 1).max(1);
-                                            actions.dirty = true;
+                                            row_clicked = true;
                                         }
                                     },
                                 );
@@ -583,7 +586,7 @@ pub fn render_simple_templates(
 
                                         let edit_cb = ui
                                             .checkbox(&mut step.can_edit_files, "Can edit files");
-                                        enhance_standard_focus(ui, &edit_cb, 4, tokens);
+                                        enhance_checkbox_focus(ui, &edit_cb, tokens);
                                         if edit_cb.changed() {
                                             actions.dirty = true;
                                         }
@@ -820,8 +823,18 @@ pub fn render_simple_templates(
                     }
 
                     // Guarded Delete Template button on the right
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    right_aligned_horizontal(ui, "templates_delete_actions", |ui| {
                         if state.confirm_delete_template {
+                            if ui
+                                .add(
+                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                        .font_size(11.5)
+                                        .corner_radius(7),
+                                )
+                                .clicked()
+                            {
+                                state.confirm_delete_template = false;
+                            }
                             if ui
                                 .add(
                                     StyledButton::new(
@@ -836,16 +849,6 @@ pub fn render_simple_templates(
                                 .clicked()
                             {
                                 delete_tpl_now = true;
-                            }
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
-                                        .font_size(11.5)
-                                        .corner_radius(7),
-                                )
-                                .clicked()
-                            {
-                                state.confirm_delete_template = false;
                             }
                         } else if ui
                             .add_enabled(

@@ -9,7 +9,9 @@ use egui::{
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
-use super::widgets::{ButtonTone, StyledButton, enhance_standard_focus, paint_focus_ring};
+use super::widgets::{
+    ButtonTone, StyledButton, enhance_checkbox_focus, paint_focus_ring, register_focusable,
+};
 
 /// Configuration for [`rich_text_editor`].
 #[derive(Debug, Clone, Copy)]
@@ -1017,6 +1019,7 @@ pub fn rich_text_editor(
                             acc_label_owned.as_deref(),
                         );
 
+                        register_focusable(ui, &edit_resp);
                         if edit_resp.gained_focus() {
                             edit_resp.scroll_to_me(None);
                         }
@@ -1315,7 +1318,7 @@ fn render_wysiwyg_block(
                     let cb_resp = ui
                         .checkbox(&mut val, "")
                         .on_hover_text("Toggle checklist item");
-                    enhance_standard_focus(ui, &cb_resp, 4, tokens);
+                    enhance_checkbox_focus(ui, &cb_resp, tokens);
                     if cb_resp.changed() {
                         checkbox_toggled = true;
                     }
@@ -1562,7 +1565,8 @@ fn toolbar_btn(
         .text_color(icon_color)
         .corner_radius(5)
         .min_size(egui::vec2(26.0, 24.0))
-        .padding(egui::vec2(5.0, 3.0));
+        .padding(egui::vec2(5.0, 3.0))
+        .focus_on_click(false);
 
     btn = match style {
         ToolbarGlyphStyle::Bold => btn.font_size(12.0).strong(),

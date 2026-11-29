@@ -11,7 +11,8 @@ use crate::storage::AppData;
 use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
 use super::theme::ThemeTokens;
 use super::widgets::{
-    ButtonTone, StyledButton, badge_pill, enhance_standard_focus, pill_chip, section_card,
+    ButtonTone, StyledButton, badge_pill, enhance_standard_focus, pill_chip,
+    right_aligned_horizontal, section_card,
 };
 
 #[derive(Default)]
@@ -76,20 +77,8 @@ pub fn render_simple_repos(
                 .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        right_aligned_horizontal(ui, "repos_header_actions", |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-
-            if ui
-                .add(
-                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
-                        .font_size(12.0)
-                        .corner_radius(8)
-                        .min_size(egui::vec2(110.0, 32.0)),
-                )
-                .clicked()
-            {
-                actions.back_to_pr = true;
-            }
 
             if ui
                 .add(
@@ -114,6 +103,18 @@ pub fn render_simple_repos(
                 state.confirm_delete = false;
                 actions.dirty = true;
                 actions.toast = Some(("Added new repo".to_string(), tokens.accent_mint));
+            }
+
+            if ui
+                .add(
+                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                        .font_size(12.0)
+                        .corner_radius(8)
+                        .min_size(egui::vec2(110.0, 32.0)),
+                )
+                .clicked()
+            {
+                actions.back_to_pr = true;
             }
         });
     });
@@ -746,8 +747,18 @@ pub fn render_simple_repos(
                             restore_samples_now = true;
                         }
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        right_aligned_horizontal(ui, "repos_delete_actions", |ui| {
                             if state.confirm_delete {
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                            .font_size(11.5)
+                                            .corner_radius(7),
+                                    )
+                                    .clicked()
+                                {
+                                    state.confirm_delete = false;
+                                }
                                 if ui
                                     .add(
                                         StyledButton::new(
@@ -762,16 +773,6 @@ pub fn render_simple_repos(
                                     .clicked()
                                 {
                                     delete_now = true;
-                                }
-                                if ui
-                                    .add(
-                                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
-                                            .font_size(11.5)
-                                            .corner_radius(7),
-                                    )
-                                    .clicked()
-                                {
-                                    state.confirm_delete = false;
                                 }
                             } else if ui
                                 .add_enabled(

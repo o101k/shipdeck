@@ -732,3 +732,141 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
     harness.check_accessibility();
 }
 
+fn click_at(harness: &mut Harness<'_, SquadDeckApp>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+}
+
+#[test]
+fn tab_order_follows_visual_order_and_continues_from_clicks() {
+    let tmp = TempDir::new("tab_order_and_click_anchor");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. Fresh Tab traversal starts in visual left-to-right order across the Top Bar,
+    //    then moves top-to-bottom into the Left Rail.
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Daily PR review goal: 0 of 5")
+            .is_focused(),
+        "First Tab stop should be the leftmost top-bar pill (Daily Momentum)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Focus 15:00").is_focused(),
+        "Second Tab stop should be Focus timer"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("15m").is_focused(),
+        "Third Tab stop should be sprint duration"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Dark").is_focused(),
+        "Fourth Tab stop should be the rightmost top-bar pill (Theme toggle)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("+ New PR Review").is_focused(),
+        "Next Tab stop after top bar should be + New PR Review at top of left rail"
+    );
+
+    // 2. Clicking an interactive control focuses it, and Tab continues to the next visual control.
+    harness.get_by_label("Autonomous").click();
+    harness.run();
+    assert!(
+        harness.get_by_label("Autonomous").is_focused(),
+        "Clicking Autonomous card should focus it"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Guided").is_focused(),
+        "Tab after clicking Autonomous should focus Guided (not restart at top)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Strict").is_focused(),
+        "Tab after Guided should focus Strict"
+    );
+
+    // 3. Clicking non-interactive space anchors Tab to the nearest control after the click.
+    let heading_rect = harness
+        .get_by_label("How much freedom should the agent have?")
+        .rect();
+    click_at(&mut harness, heading_rect.center());
+    harness.run();
+    assert!(
+        harness.ctx.memory(|m| m.focused()).is_none(),
+        "Clicking a non-interactive heading should clear direct widget focus"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Autonomous").is_focused(),
+        "Tab after clicking the autonomy heading should start at Autonomous, not the top bar"
+    );
+
+    // 4. Left rail bottom navigation tabs strictly top-to-bottom: My Repos -> My Templates -> MCP Server.
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    assert!(harness.get_by_label("My Repos (3)").is_focused());
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("My Templates (5)").is_focused(),
+        "Tab after My Repos should move down to My Templates"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("MCP Server").is_focused(),
+        "Tab after My Templates should move down to MCP Server"
+    );
+
+    // 5. Right-aligned page header actions tab left-to-right: + New Template -> Duplicate -> <- Back to PR.
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    harness.get_by_label("+ New Template").click();
+    harness.run();
+    assert!(harness.get_by_label("+ New Template").is_focused());
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Duplicate").is_focused(),
+        "Tab after + New Template should move right to Duplicate"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("<- Back to PR").is_focused(),
+        "Tab after Duplicate should move right to <- Back to PR"
+    );
+}
+

@@ -6,7 +6,8 @@ use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
 use super::theme::{ThemeTokens, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, finalize_interactive_response, shortcut_label, status_color,
+    ButtonTone, StyledButton, finalize_interactive_response, set_focus_region_bounds,
+    shortcut_label, status_color,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,7 +50,7 @@ pub fn render_left_rail(
         open_mcp: false,
     };
 
-    Panel::left("squaddeck_left_rail")
+    let panel_resp = Panel::left("squaddeck_left_rail")
         .exact_size(250.0)
         .resizable(false)
         .frame(
@@ -361,44 +362,51 @@ pub fn render_left_rail(
                 },
             );
 
-            // 3. Pinned bottom navigation buttons: My Repos, My Templates, MCP Server
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
+            // 3. Pinned bottom navigation buttons in natural top-to-bottom visual & Tab order:
+            // My Repos -> My Templates -> MCP Server
+            let footer_h = 122.0;
+            let extra_gap = (ui.available_height() - footer_h).max(0.0);
+            if extra_gap > 0.0 {
+                ui.add_space(extra_gap);
+            }
+            ui.separator();
+            ui.add_space(6.0);
 
-                let dot_color = match mcp_status {
-                    Some(ServerStatus::Running(_)) => tokens.accent_mint,
-                    Some(ServerStatus::PortBusy(_)) => tokens.accent_coral,
-                    Some(ServerStatus::Stopped) | None => tokens.text_muted,
-                };
-                if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color).clicked() {
-                    actions.open_mcp = true;
-                }
+            if nav_button(
+                ui,
+                tokens,
+                &format!("My Repos ({})", repos.len()),
+                in_repos_view,
+            )
+            .clicked()
+            {
+                actions.open_repos = true;
+            }
+            ui.add_space(6.0);
 
-                if nav_button(
-                    ui,
-                    tokens,
-                    &format!("My Templates ({})", templates.len()),
-                    in_templates_view,
-                )
-                .clicked()
-                {
-                    actions.open_templates = true;
-                }
+            if nav_button(
+                ui,
+                tokens,
+                &format!("My Templates ({})", templates.len()),
+                in_templates_view,
+            )
+            .clicked()
+            {
+                actions.open_templates = true;
+            }
+            ui.add_space(6.0);
 
-                if nav_button(
-                    ui,
-                    tokens,
-                    &format!("My Repos ({})", repos.len()),
-                    in_repos_view,
-                )
-                .clicked()
-                {
-                    actions.open_repos = true;
-                }
-
-                ui.separator();
-            });
+            let dot_color = match mcp_status {
+                Some(ServerStatus::Running(_)) => tokens.accent_mint,
+                Some(ServerStatus::PortBusy(_)) => tokens.accent_coral,
+                Some(ServerStatus::Stopped) | None => tokens.text_muted,
+            };
+            if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color).clicked() {
+                actions.open_mcp = true;
+            }
         });
+
+    set_focus_region_bounds(ui.ctx(), None, Some(panel_resp.response.rect.right()));
 
     actions
 }

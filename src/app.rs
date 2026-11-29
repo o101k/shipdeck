@@ -23,6 +23,7 @@ use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
 use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
 use crate::ui::theme::{ThemeTokens, apply_theme, install_fonts};
 use crate::ui::top_bar::render_top_bar;
+use crate::ui::widgets::{anchor_focus_to_central_panel, begin_focus_frame};
 use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +202,9 @@ impl SquadDeckApp {
         self.poll_external_mission_changes(&tokens);
         self.tick_sprint_timer(&ctx, &tokens);
         self.handle_global_shortcuts(&ctx, &tokens);
+        begin_focus_frame(&ctx, self.command_palette.is_open);
+
+        let prev_main_view = self.main_view;
 
         let top_actions = render_top_bar(
             ui,
@@ -430,6 +434,10 @@ impl SquadDeckApp {
             render_command_palette(&ctx, &tokens, &mut self.command_palette, &self.data)
         {
             self.apply_palette_action(&ctx, palette_action, &tokens);
+        }
+
+        if self.main_view != prev_main_view {
+            anchor_focus_to_central_panel(&ctx);
         }
 
         let target_progress = (self.data.stats.cleared_today as f32)

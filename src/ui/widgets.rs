@@ -1,3 +1,5 @@
+use std::hash::Hash;
+
 use egui::{
     Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, Response, RichText,
     Sense, Stroke, StrokeKind, Ui, Vec2, Widget,
@@ -8,6 +10,229 @@ use crate::model::{MissionStatus, StageKind};
 use super::theme::{
     ThemeTokens, color_with_alpha, darken_color, lighten_color, semibold_family,
 };
+
+const FOCUS_ANCHOR_ID_KEY: &str = "squaddeck_focus_anchor_state";
+
+#[derive(Clone, Default)]
+struct FocusAnchorState {
+    prev_order: Vec<(egui::Id, Rect)>,
+    curr_order: Vec<(egui::Id, Rect)>,
+    last_click_pos: Option<Pos2>,
+    top_bar_bottom: f32,
+    left_rail_right: f32,
+}
+
+fn focus_anchor_id() -> egui::Id {
+    egui::Id::unique(FOCUS_ANCHOR_ID_KEY)
+}
+
+/// Runs once at the beginning of each UI frame (before panels and widgets render):
+/// - Rotates the recorded focusable widget order from the previous frame
+/// - Records pointer click coordinates as a sequential focus anchor
+/// - When nothing is focused and the user presses Tab / Shift+Tab after clicking somewhere,
+///   starts keyboard focus from the nearest widget in reading order instead of jumping to the start.
+pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
+    let id = focus_anchor_id();
+    let mut state = ctx
+        .data(|d| d.get_temp::<FocusAnchorState>(id))
+        .unwrap_or_default();
+
+    if !state.curr_order.is_empty() {
+        state.prev_order = std::mem::take(&mut state.curr_order);
+    }
+
+    if !command_palette_open {
+        let (clicked_pos, escape_pressed, tab_dir) = ctx.input(|i| {
+            let click_pos = if i.pointer.primary_clicked() {
+                i.pointer.interact_pos()
+            } else {
+                None
+            };
+            let esc = i.key_pressed(egui::Key::Escape);
+            let tab = if i.key_pressed(egui::Key::Tab) {
+                if i.modifiers.shift_only() {
+                    Some(egui::FocusDirection::Previous)
+                } else if !i.modifiers.any() {
+                    Some(egui::FocusDirection::Next)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (click_pos, esc, tab)
+        });
+
+        if let Some(pos) = clicked_pos {
+            state.last_click_pos = Some(pos);
+        }
+        if escape_pressed {
+            state.last_click_pos = None;
+        }
+
+        if let Some(dir) = tab_dir
+            && ctx.memory(|m| m.focused()).is_none()
+            && let Some(click_pos) = state.last_click_pos
+            && let Some(target_id) = pick_focus_target_from_click(&state, click_pos, dir)
+        {
+            ctx.memory_mut(|m| {
+                m.request_focus(target_id);
+                m.move_focus(egui::FocusDirection::None);
+            });
+            state.last_click_pos = None;
+        }
+    }
+
+    ctx.data_mut(|d| d.insert_temp(id, state));
+}
+
+/// Records the panel boundaries used for region-aware Tab anchoring after empty-space clicks.
+pub fn set_focus_region_bounds(
+    ctx: &egui::Context,
+    top_bar_bottom: Option<f32>,
+    left_rail_right: Option<f32>,
+) {
+    let id = focus_anchor_id();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        if let Some(b) = top_bar_bottom {
+            state.top_bar_bottom = b;
+        }
+        if let Some(r) = left_rail_right {
+            state.left_rail_right = r;
+        }
+    });
+}
+
+/// Anchors the next Tab press to the top of the main content area (used when switching views
+/// from an unmounted button inside the central panel so Tab doesn't reset to the top bar).
+pub fn anchor_focus_to_central_panel(ctx: &egui::Context) {
+    let id = focus_anchor_id();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        if let Some(pos) = state.last_click_pos
+            && pos.y > state.top_bar_bottom
+            && pos.x > state.left_rail_right
+        {
+            state.last_click_pos = Some(Pos2::new(
+                state.left_rail_right + 1.0,
+                state.top_bar_bottom + 1.0,
+            ));
+        }
+    });
+}
+
+/// Records an enabled focusable widget in this frame's visual Tab order.
+pub fn register_focusable(ui: &Ui, resp: &Response) {
+    if !resp.enabled()
+        || resp.rect.any_nan()
+        || resp.rect.width() <= 0.0
+        || resp.rect.height() <= 0.0
+    {
+        return;
+    }
+    let id = focus_anchor_id();
+    ui.ctx().data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        state.curr_order.push((resp.id, resp.rect));
+    });
+}
+
+fn focus_region_for_point(pos: Pos2, top_bar_bottom: f32, left_rail_right: f32) -> u8 {
+    if pos.y <= top_bar_bottom {
+        0
+    } else if pos.x <= left_rail_right {
+        1
+    } else {
+        2
+    }
+}
+
+fn pick_focus_target_from_click(
+    state: &FocusAnchorState,
+    click_pos: Pos2,
+    dir: egui::FocusDirection,
+) -> Option<egui::Id> {
+    if state.prev_order.is_empty() {
+        return None;
+    }
+    let top_b = if state.top_bar_bottom > 0.0 {
+        state.top_bar_bottom
+    } else {
+        48.0
+    };
+    let left_r = if state.left_rail_right > 0.0 {
+        state.left_rail_right
+    } else {
+        250.0
+    };
+    let click_region = focus_region_for_point(click_pos, top_b, left_r);
+
+    match dir {
+        egui::FocusDirection::Next => {
+            if let Some((id, _)) = state.prev_order.iter().find(|(_, rect)| {
+                focus_region_for_point(rect.center(), top_b, left_r) == click_region
+                    && rect.bottom() >= click_pos.y
+                    && (rect.top() > click_pos.y || rect.right() >= click_pos.x)
+            }) {
+                return Some(*id);
+            }
+            for step in 1..=2 {
+                let next_region = (click_region + step) % 3;
+                if let Some((id, _)) = state.prev_order.iter().find(|(_, rect)| {
+                    focus_region_for_point(rect.center(), top_b, left_r) == next_region
+                }) {
+                    return Some(*id);
+                }
+            }
+            state.prev_order.first().map(|(id, _)| *id)
+        }
+        egui::FocusDirection::Previous => {
+            if let Some((id, _)) = state.prev_order.iter().rev().find(|(_, rect)| {
+                focus_region_for_point(rect.center(), top_b, left_r) == click_region
+                    && rect.top() <= click_pos.y
+                    && (rect.bottom() < click_pos.y || rect.left() <= click_pos.x)
+            }) {
+                return Some(*id);
+            }
+            for step in 1..=2 {
+                let prev_region = (click_region + 3 - step) % 3;
+                if let Some((id, _)) = state.prev_order.iter().rev().find(|(_, rect)| {
+                    focus_region_for_point(rect.center(), top_b, left_r) == prev_region
+                }) {
+                    return Some(*id);
+                }
+            }
+            state.prev_order.last().map(|(id, _)| *id)
+        }
+        _ => None,
+    }
+}
+
+/// Right-aligns a horizontal group of widgets while creating them in natural **left-to-right**
+/// visual order so keyboard Tab traversal matches reading order instead of going backwards.
+pub fn right_aligned_horizontal<R>(
+    ui: &mut Ui,
+    id_salt: impl Hash,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let id = ui.make_persistent_id(id_salt);
+    let last_w = ui.ctx().data(|d| d.get_temp::<f32>(id));
+    let avail = ui.available_width();
+    if let Some(w) = last_w {
+        let pad = (avail - w).max(0.0);
+        if pad > 0.0 {
+            ui.add_space(pad);
+        }
+    }
+    let resp = ui.horizontal(add_contents);
+    let measured_w = resp.response.rect.width();
+    if last_w.is_none_or(|prev| (prev - measured_w).abs() > 1.0) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, measured_w));
+        ui.ctx().request_discard("right_aligned_horizontal_measure");
+    }
+    resp.inner
+}
 
 fn expand_corner_radius(r: CornerRadius, delta: u8) -> CornerRadius {
     CornerRadius {
@@ -48,6 +273,9 @@ pub fn paint_focus_ring(
 }
 
 /// Applies shared keyboard & pointer accessibility behaviors to an interactive widget response:
+/// - Registers the widget in this frame's visual Tab order
+/// - Gives keyboard focus on primary pointer click when `focus_on_click` is true so subsequent
+///   Tab / Shift+Tab navigation continues right from the clicked control
 /// - Scrolls the widget into view when it newly receives keyboard focus (Tab / Shift+Tab / arrows)
 /// - Paints a high-contrast outer focus ring while focused
 /// - Sets pointing-hand cursor on hover when enabled, or not-allowed cursor when disabled
@@ -58,6 +286,28 @@ pub fn finalize_interactive_response(
     tokens: &ThemeTokens,
     on_filled_accent: bool,
 ) {
+    finalize_interactive_response_with_options(
+        ui,
+        resp,
+        corner_radius,
+        tokens,
+        on_filled_accent,
+        true,
+    );
+}
+
+pub fn finalize_interactive_response_with_options(
+    ui: &Ui,
+    resp: &Response,
+    corner_radius: CornerRadius,
+    tokens: &ThemeTokens,
+    on_filled_accent: bool,
+    focus_on_click: bool,
+) {
+    register_focusable(ui, resp);
+    if focus_on_click && resp.enabled() && resp.clicked_by(egui::PointerButton::Primary) {
+        resp.request_focus();
+    }
     if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
@@ -72,19 +322,33 @@ pub fn finalize_interactive_response(
 }
 
 /// Enhances built-in egui widgets (e.g. `Checkbox`, `ComboBox`, `TextEdit`, `menu_button`)
-/// with scroll-into-view on focus and a matching outer focus ring.
+/// with visual Tab order registration, scroll-into-view on focus, and a matching outer focus ring.
 pub fn enhance_standard_focus(
     ui: &Ui,
     resp: &Response,
     corner_radius: u8,
     tokens: &ThemeTokens,
 ) {
+    register_focusable(ui, resp);
     if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
     if resp.has_focus() {
         paint_focus_ring(ui, resp.rect, CornerRadius::same(corner_radius), tokens, false);
     }
+}
+
+/// Like [`enhance_standard_focus`], and also focuses the widget on primary mouse click
+/// (ideal for checkboxes so Tab continues from the clicked checkbox).
+pub fn enhance_checkbox_focus(
+    ui: &Ui,
+    resp: &Response,
+    tokens: &ThemeTokens,
+) {
+    if resp.enabled() && resp.clicked_by(egui::PointerButton::Primary) {
+        resp.request_focus();
+    }
+    enhance_standard_focus(ui, resp, 4, tokens);
 }
 
 /// Visual tone for [`StyledButton`], with full idle, hover, pressed/click, focus, and disabled states.
@@ -127,6 +391,7 @@ pub struct StyledButton<'a> {
     selected: Option<bool>,
     selected_accent: Option<Color32>,
     accessible_label: Option<String>,
+    focus_on_click: bool,
 }
 
 impl<'a> StyledButton<'a> {
@@ -145,6 +410,7 @@ impl<'a> StyledButton<'a> {
             selected: None,
             selected_accent: None,
             accessible_label: None,
+            focus_on_click: true,
         }
     }
 
@@ -205,6 +471,11 @@ impl<'a> StyledButton<'a> {
 
     pub fn accessible_label(mut self, label: impl Into<String>) -> Self {
         self.accessible_label = Some(label.into());
+        self
+    }
+
+    pub fn focus_on_click(mut self, enabled: bool) -> Self {
+        self.focus_on_click = enabled;
         self
     }
 }
@@ -437,12 +708,13 @@ impl Widget for StyledButton<'_> {
             painter.galley(text_pos, galley, text_col);
         }
 
-        finalize_interactive_response(
+        finalize_interactive_response_with_options(
             ui,
             &resp,
             CornerRadius::same(self.corner_radius),
             tokens,
             on_filled_accent,
+            self.focus_on_click,
         );
 
         resp
