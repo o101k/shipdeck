@@ -1,9 +1,11 @@
 pub mod command_palette;
+pub mod home;
 pub mod icon;
 pub mod left_rail;
 pub mod mcp_server;
 pub mod motion;
 pub mod particles;
+pub mod ports_config;
 pub mod rich_editor;
 pub mod simple_repos;
 pub mod simple_templates;

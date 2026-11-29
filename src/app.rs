@@ -16,6 +16,7 @@ use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
+use crate::ui::home::{HomeSummary, render_home};
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, SidebarFilter, render_left_rail,
 };
@@ -25,15 +26,24 @@ use crate::ui::motion::{
     with_slide_fade,
 };
 use crate::ui::particles::FeedbackEngine;
+use crate::ui::ports_config::{PortsConfigState, render_ports_config};
 use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
 use crate::ui::simple_templates::{SimpleTemplatesState, render_simple_templates};
 use crate::ui::theme::{ThemeTokens, apply_theme, apply_theme_tokens, install_fonts};
 use crate::ui::top_bar::render_top_bar;
 use crate::ui::widgets::{
     anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
-    request_form_entry_focus, restore_focus_id,
+    request_form_entry_focus, restore_focus_id, set_focus_region_bounds,
 };
 use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveApp {
+    #[default]
+    Home,
+    SquadDeck,
+    PortsConfig,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainView {
@@ -53,6 +63,7 @@ pub struct SquadDeckApp {
     pub storage: StorageManager,
     pub data: AppData,
     pub chips_catalog: Vec<FocusChip>,
+    pub active_app: ActiveApp,
     pub main_view: MainView,
     pub output_tab: OutputTab,
     pub selected_mission_id: Option<Uuid>,
@@ -61,6 +72,7 @@ pub struct SquadDeckApp {
     pub repos_state: SimpleReposState,
     pub templates_state: SimpleTemplatesState,
     pub mcp_view_state: McpServerViewState,
+    pub ports_state: PortsConfigState,
     pub command_palette: CommandPaletteState,
     pub feedback: FeedbackEngine,
     mcp_monitor: Option<McpMonitor>,
@@ -138,6 +150,7 @@ impl SquadDeckApp {
             storage,
             data,
             chips_catalog: focus_chips_catalog(),
+            active_app: ActiveApp::Home,
             main_view: MainView::Wizard(initial_step),
             output_tab: OutputTab::OneLiner,
             selected_mission_id,
@@ -146,6 +159,7 @@ impl SquadDeckApp {
             repos_state,
             templates_state,
             mcp_view_state: McpServerViewState::default(),
+            ports_state: PortsConfigState::default(),
             command_palette: CommandPaletteState::default(),
             feedback,
             mcp_monitor: None,
@@ -265,15 +279,20 @@ impl SquadDeckApp {
 
         self.poll_mcp_notifications(&tokens);
         self.poll_external_mission_changes(&tokens);
+        if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
+            self.feedback.push_toast(msg, col);
+        }
         self.tick_sprint_timer(&ctx, &tokens);
         self.handle_global_shortcuts(&ctx, &tokens);
         begin_focus_frame(&ctx, self.command_palette.is_open);
 
+        let prev_active_app = self.active_app;
         let prev_main_view = self.main_view;
 
         let top_actions = render_top_bar(
             ui,
             &tokens,
+            self.active_app,
             self.data.settings.theme,
             self.data.stats.cleared_today,
             self.data.stats.daily_goal,
@@ -285,27 +304,35 @@ impl SquadDeckApp {
         );
         self.apply_top_bar_actions(top_actions, &tokens);
 
-        let mcp_status = self.mcp_monitor.as_ref().and_then(McpMonitor::status);
-        let left_actions = render_left_rail(
-            ui,
-            &tokens,
-            &self.data.missions,
-            &self.data.repos,
-            &self.data.templates,
-            self.selected_mission_id,
-            &mut self.sidebar_filter,
-            self.main_view == MainView::Repos,
-            self.main_view == MainView::Templates,
-            self.main_view == MainView::McpServer,
-            mcp_status.as_ref(),
-        );
-        self.apply_left_rail_actions(&ctx, left_actions, &tokens);
+        if self.active_app == ActiveApp::SquadDeck {
+            let mcp_status = self.mcp_monitor.as_ref().and_then(McpMonitor::status);
+            let left_actions = render_left_rail(
+                ui,
+                &tokens,
+                &self.data.missions,
+                &self.data.repos,
+                &self.data.templates,
+                self.selected_mission_id,
+                &mut self.sidebar_filter,
+                self.main_view == MainView::Repos,
+                self.main_view == MainView::Templates,
+                self.main_view == MainView::McpServer,
+                mcp_status.as_ref(),
+            );
+            self.apply_left_rail_actions(&ctx, left_actions, &tokens);
+        } else {
+            set_focus_region_bounds(&ctx, None, Some(0.0));
+        }
 
-        let view_group_key = match self.main_view {
-            MainView::Wizard(_) => 0u64,
-            MainView::Repos => 1u64,
-            MainView::Templates => 2u64,
-            MainView::McpServer => 3u64,
+        let view_group_key = match self.active_app {
+            ActiveApp::Home => 100u64,
+            ActiveApp::PortsConfig => 200u64,
+            ActiveApp::SquadDeck => match self.main_view {
+                MainView::Wizard(_) => 0u64,
+                MainView::Repos => 1u64,
+                MainView::Templates => 2u64,
+                MainView::McpServer => 3u64,
+            },
         };
         let view_transition_t = transition_progress(
             &ctx,
@@ -314,6 +341,11 @@ impl SquadDeckApp {
             DURATION_MEDIUM,
         );
 
+        let max_col_width = match self.active_app {
+            ActiveApp::Home => 820.0,
+            ActiveApp::SquadDeck | ActiveApp::PortsConfig => 760.0,
+        };
+
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -321,9 +353,9 @@ impl SquadDeckApp {
                     .inner_margin(Margin::symmetric(24, 18)),
             )
             .show(ui, |ui| {
-                // Centered single-focus column (max_width = 760px, full panel height)
+                // Centered single-focus column (full panel height)
                 let avail_rect = ui.available_rect_before_wrap();
-                let target_w = avail_rect.width().min(760.0);
+                let target_w = avail_rect.width().min(max_col_width);
                 let side_pad = ((avail_rect.width() - target_w) * 0.5).max(0.0);
                 let centered_rect = egui::Rect::from_min_size(
                     egui::Pos2::new(avail_rect.left() + side_pad, avail_rect.top()),
@@ -338,181 +370,232 @@ impl SquadDeckApp {
                     |ui| {
                         ui.set_width(target_w);
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
-                        match self.main_view {
-                                MainView::Wizard(step) => {
-                                    let compiled = if step == WizardStep::Step3Copy {
-                                        self.compiled_selected()
-                                    } else {
-                                        None
+                            match self.active_app {
+                                ActiveApp::Home => {
+                                    let active_prs = self
+                                        .data
+                                        .missions
+                                        .iter()
+                                        .filter(|m| m.status != MissionStatus::Done)
+                                        .count();
+                                    let summary = HomeSummary {
+                                        active_prs,
+                                        repo_count: self.data.repos.len(),
+                                        template_count: self.data.templates.len(),
+                                        cleared_today: self.data.stats.cleared_today,
+                                        daily_goal: self.data.stats.daily_goal,
+                                        last_killed_port: self.ports_state.last_killed_port,
                                     };
-                                    let w_actions = render_wizard(
-                                        ui,
-                                        &tokens,
-                                        step,
-                                        &mut self.data,
-                                        self.selected_mission_id,
-                                        &self.chips_catalog,
-                                        &mut self.output_tab,
-                                        compiled.as_ref(),
-                                        &mut self.wizard_state,
-                                    );
-                                    if w_actions.dirty {
-                                        self.dirty = true;
-                                    }
-                                    if let Some((msg, col)) = w_actions.toast {
-                                        self.feedback.push_toast(msg, col);
-                                    }
-                                    if let Some(next_step) = w_actions.next_step {
-                                        self.main_view = MainView::Wizard(next_step);
+                                    let h_actions = render_home(ui, &tokens, &summary);
+                                    if h_actions.open_squaddeck {
+                                        self.active_app = ActiveApp::SquadDeck;
                                         request_form_entry_focus(&ctx);
                                     }
-                                    if let Some(origin) = w_actions.copy_prompt_and_write {
-                                        self.action_copy_prompt_and_write(
-                                            &ctx,
-                                            &tokens,
-                                            Some(origin),
-                                        );
-                                    }
-                                    if let Some(origin) = w_actions.copy_full_prompt {
-                                        self.action_copy_full_prompt(&ctx, &tokens, Some(origin));
-                                    }
-                                    if w_actions.copy_file_path
-                                        && let Some(c) = compiled.as_ref()
-                                    {
-                                        let p = c.mission_file_path.display().to_string();
-                                        self.copy_text_safe(&ctx, &p);
-                                        self.feedback
-                                            .push_toast("Copied .md file path", tokens.accent_sky);
-                                    }
-                                    if let Some(origin) = w_actions.toggle_done {
-                                        self.action_toggle_done(&tokens, Some(origin));
-                                    }
-                                    if w_actions.start_next_pr {
-                                        self.create_new_pr_review(&tokens);
+                                    if h_actions.open_ports_config {
+                                        self.active_app = ActiveApp::PortsConfig;
                                         request_form_entry_focus(&ctx);
                                     }
                                 }
-                                MainView::Repos => {
-                                    let r_actions = render_simple_repos(
-                                        ui,
-                                        &tokens,
-                                        &mut self.data,
-                                        &mut self.repos_state,
-                                    );
-                                    if r_actions.dirty {
-                                        self.dirty = true;
-                                    }
-                                    if let Some((msg, col)) = r_actions.toast {
+                                ActiveApp::PortsConfig => {
+                                    let p_actions =
+                                        render_ports_config(ui, &tokens, &mut self.ports_state);
+                                    if let Some((msg, col)) = p_actions.toast {
                                         self.feedback.push_toast(msg, col);
                                     }
-                                    if let Some((origin, palette)) = r_actions.burst {
-                                        self.feedback.spawn_burst(origin, &palette, 22);
+                                    if let Some(port) = p_actions.kill_port {
+                                        self.ports_state.start_kill_port(&ctx, port);
                                     }
-                                    if let Some(txt) = r_actions.copy_text {
-                                        self.copy_text_safe(&ctx, &txt);
-                                    }
-                                    if r_actions.back_to_pr {
-                                        self.return_to_active_pr_wizard();
+                                    if p_actions.back_to_home {
+                                        self.active_app = ActiveApp::Home;
                                         request_form_entry_focus(&ctx);
                                     }
                                 }
-                                MainView::Templates => {
-                                    let t_actions = render_simple_templates(
-                                        ui,
-                                        &tokens,
-                                        &mut self.data,
-                                        &mut self.templates_state,
-                                    );
-                                    if t_actions.dirty {
-                                        self.dirty = true;
-                                    }
-                                    if let Some((msg, col)) = t_actions.toast {
-                                        self.feedback.push_toast(msg, col);
-                                    }
-                                    if t_actions.back_to_pr {
-                                        self.return_to_active_pr_wizard();
-                                        request_form_entry_focus(&ctx);
-                                    }
-                                }
-                                MainView::McpServer => {
-                                    let snapshot = self
-                                        .mcp_monitor
-                                        .as_ref()
-                                        .map(McpMonitor::snapshot)
-                                        .unwrap_or_else(|| {
-                                            let log_path = self.storage.mcp_dir().join("server.log");
-                                            let log_lines =
-                                                crate::mcp::log::tail_lines(&log_path, 500);
-                                            McpSnapshot {
-                                                status: Some(ServerStatus::Stopped),
-                                                log_lines,
-                                                log_path,
-                                                data_dir: self.storage.root_dir().to_path_buf(),
-                                                port: self.data.settings.mcp_port,
-                                                ..Default::default()
-                                            }
-                                        });
-                                    let m_actions = render_mcp_server(
-                                        ui,
-                                        &tokens,
-                                        &mut self.data,
-                                        &snapshot,
-                                        &mut self.mcp_view_state,
-                                    );
-                                    if m_actions.dirty {
-                                        self.dirty = true;
-                                    }
-                                    if let Some((msg, col)) = m_actions.toast {
-                                        self.feedback.push_toast(msg, col);
-                                    }
-                                    if let Some(txt) = m_actions.copy_text {
-                                        self.copy_text_safe(&ctx, &txt);
-                                    }
-                                    if m_actions.start
-                                        && let Some(mon) = &self.mcp_monitor
-                                    {
-                                        mon.send(McpCommand::Start);
-                                    }
-                                    if m_actions.stop
-                                        && let Some(mon) = &self.mcp_monitor
-                                    {
-                                        mon.send(McpCommand::Stop);
-                                    }
-                                    if m_actions.restart
-                                        && let Some(mon) = &self.mcp_monitor
-                                    {
-                                        mon.send(McpCommand::Restart);
-                                    }
-                                    if m_actions.clear_logs {
-                                        if let Some(mon) = &self.mcp_monitor {
-                                            mon.send(McpCommand::ClearLogs);
+                                ActiveApp::SquadDeck => match self.main_view {
+                                    MainView::Wizard(step) => {
+                                        let compiled = if step == WizardStep::Step3Copy {
+                                            self.compiled_selected()
                                         } else {
-                                            let _ = crate::mcp::log::clear(
-                                                &self.storage.mcp_dir().join("server.log"),
+                                            None
+                                        };
+                                        let w_actions = render_wizard(
+                                            ui,
+                                            &tokens,
+                                            step,
+                                            &mut self.data,
+                                            self.selected_mission_id,
+                                            &self.chips_catalog,
+                                            &mut self.output_tab,
+                                            compiled.as_ref(),
+                                            &mut self.wizard_state,
+                                        );
+                                        if w_actions.dirty {
+                                            self.dirty = true;
+                                        }
+                                        if let Some((msg, col)) = w_actions.toast {
+                                            self.feedback.push_toast(msg, col);
+                                        }
+                                        if let Some(next_step) = w_actions.next_step {
+                                            self.main_view = MainView::Wizard(next_step);
+                                            request_form_entry_focus(&ctx);
+                                        }
+                                        if let Some(origin) = w_actions.copy_prompt_and_write {
+                                            self.action_copy_prompt_and_write(
+                                                &ctx,
+                                                &tokens,
+                                                Some(origin),
                                             );
                                         }
+                                        if let Some(origin) = w_actions.copy_full_prompt {
+                                            self.action_copy_full_prompt(
+                                                &ctx,
+                                                &tokens,
+                                                Some(origin),
+                                            );
+                                        }
+                                        if w_actions.copy_file_path
+                                            && let Some(c) = compiled.as_ref()
+                                        {
+                                            let p = c.mission_file_path.display().to_string();
+                                            self.copy_text_safe(&ctx, &p);
+                                            self.feedback.push_toast(
+                                                "Copied .md file path",
+                                                tokens.accent_sky,
+                                            );
+                                        }
+                                        if let Some(origin) = w_actions.toggle_done {
+                                            self.action_toggle_done(&tokens, Some(origin));
+                                        }
+                                        if w_actions.start_next_pr {
+                                            self.create_new_pr_review(&tokens);
+                                            request_form_entry_focus(&ctx);
+                                        }
                                     }
-                                    if let Some(port) = m_actions.apply_port {
-                                        self.data.settings.mcp_port = port;
-                                        self.dirty = true;
-                                        if let Some(mon) = &self.mcp_monitor {
-                                            mon.set_port(port);
+                                    MainView::Repos => {
+                                        let r_actions = render_simple_repos(
+                                            ui,
+                                            &tokens,
+                                            &mut self.data,
+                                            &mut self.repos_state,
+                                        );
+                                        if r_actions.dirty {
+                                            self.dirty = true;
+                                        }
+                                        if let Some((msg, col)) = r_actions.toast {
+                                            self.feedback.push_toast(msg, col);
+                                        }
+                                        if let Some((origin, palette)) = r_actions.burst {
+                                            self.feedback.spawn_burst(origin, &palette, 22);
+                                        }
+                                        if let Some(txt) = r_actions.copy_text {
+                                            self.copy_text_safe(&ctx, &txt);
+                                        }
+                                        if r_actions.back_to_pr {
+                                            self.return_to_active_pr_wizard();
+                                            request_form_entry_focus(&ctx);
+                                        }
+                                    }
+                                    MainView::Templates => {
+                                        let t_actions = render_simple_templates(
+                                            ui,
+                                            &tokens,
+                                            &mut self.data,
+                                            &mut self.templates_state,
+                                        );
+                                        if t_actions.dirty {
+                                            self.dirty = true;
+                                        }
+                                        if let Some((msg, col)) = t_actions.toast {
+                                            self.feedback.push_toast(msg, col);
+                                        }
+                                        if t_actions.back_to_pr {
+                                            self.return_to_active_pr_wizard();
+                                            request_form_entry_focus(&ctx);
+                                        }
+                                    }
+                                    MainView::McpServer => {
+                                        let snapshot = self
+                                            .mcp_monitor
+                                            .as_ref()
+                                            .map(McpMonitor::snapshot)
+                                            .unwrap_or_else(|| {
+                                                let log_path =
+                                                    self.storage.mcp_dir().join("server.log");
+                                                let log_lines =
+                                                    crate::mcp::log::tail_lines(&log_path, 500);
+                                                McpSnapshot {
+                                                    status: Some(ServerStatus::Stopped),
+                                                    log_lines,
+                                                    log_path,
+                                                    data_dir: self
+                                                        .storage
+                                                        .root_dir()
+                                                        .to_path_buf(),
+                                                    port: self.data.settings.mcp_port,
+                                                    ..Default::default()
+                                                }
+                                            });
+                                        let m_actions = render_mcp_server(
+                                            ui,
+                                            &tokens,
+                                            &mut self.data,
+                                            &snapshot,
+                                            &mut self.mcp_view_state,
+                                        );
+                                        if m_actions.dirty {
+                                            self.dirty = true;
+                                        }
+                                        if let Some((msg, col)) = m_actions.toast {
+                                            self.feedback.push_toast(msg, col);
+                                        }
+                                        if let Some(txt) = m_actions.copy_text {
+                                            self.copy_text_safe(&ctx, &txt);
+                                        }
+                                        if m_actions.start
+                                            && let Some(mon) = &self.mcp_monitor
+                                        {
+                                            mon.send(McpCommand::Start);
+                                        }
+                                        if m_actions.stop
+                                            && let Some(mon) = &self.mcp_monitor
+                                        {
+                                            mon.send(McpCommand::Stop);
+                                        }
+                                        if m_actions.restart
+                                            && let Some(mon) = &self.mcp_monitor
+                                        {
                                             mon.send(McpCommand::Restart);
                                         }
-                                        self.feedback.push_toast(
-                                            format!("Saved MCP port {port} — restarting server"),
-                                            tokens.accent_sky,
-                                        );
+                                        if m_actions.clear_logs {
+                                            if let Some(mon) = &self.mcp_monitor {
+                                                mon.send(McpCommand::ClearLogs);
+                                            } else {
+                                                let _ = crate::mcp::log::clear(
+                                                    &self.storage.mcp_dir().join("server.log"),
+                                                );
+                                            }
+                                        }
+                                        if let Some(port) = m_actions.apply_port {
+                                            self.data.settings.mcp_port = port;
+                                            self.dirty = true;
+                                            if let Some(mon) = &self.mcp_monitor {
+                                                mon.set_port(port);
+                                                mon.send(McpCommand::Restart);
+                                            }
+                                            self.feedback.push_toast(
+                                                format!("Saved MCP port {port} — restarting server"),
+                                                tokens.accent_sky,
+                                            );
+                                        }
+                                        if m_actions.back_to_pr {
+                                            self.return_to_active_pr_wizard();
+                                            request_form_entry_focus(&ctx);
+                                        }
                                     }
-                                    if m_actions.back_to_pr {
-                                        self.return_to_active_pr_wizard();
-                                        request_form_entry_focus(&ctx);
-                                    }
-                                }
+                                },
                             }
                         });
-                        },
-                    );
+                    },
+                );
             });
 
         if let Some(palette_action) =
@@ -521,7 +604,7 @@ impl SquadDeckApp {
             self.apply_palette_action(&ctx, palette_action, &tokens);
         }
 
-        if self.main_view != prev_main_view {
+        if self.active_app != prev_active_app || self.main_view != prev_main_view {
             anchor_focus_to_central_panel(&ctx);
         }
 
@@ -571,6 +654,9 @@ impl SquadDeckApp {
         actions: crate::ui::top_bar::TopBarActions,
         tokens: &ThemeTokens,
     ) {
+        if let Some(target_app) = actions.switch_app {
+            self.active_app = target_app;
+        }
         if actions.toggle_theme {
             self.data.settings.theme = self.data.settings.theme.toggle();
             self.dirty = true;
@@ -834,7 +920,23 @@ impl SquadDeckApp {
         let mut focus_handled = false;
 
         match action {
+            PaletteAction::GoToHome => {
+                self.active_app = ActiveApp::Home;
+                request_form_entry_focus(ctx);
+                focus_handled = true;
+            }
+            PaletteAction::GoToSquadDeck => {
+                self.active_app = ActiveApp::SquadDeck;
+                request_form_entry_focus(ctx);
+                focus_handled = true;
+            }
+            PaletteAction::GoToPortsConfig => {
+                self.active_app = ActiveApp::PortsConfig;
+                request_form_entry_focus(ctx);
+                focus_handled = true;
+            }
             PaletteAction::NewPrReview => {
+                self.active_app = ActiveApp::SquadDeck;
                 self.create_new_pr_review(tokens);
                 request_form_entry_focus(ctx);
                 focus_handled = true;
@@ -919,16 +1021,19 @@ impl SquadDeckApp {
                     .push_toast("Restored sample presets", tokens.accent_sky);
             }
             PaletteAction::GoToRepos => {
+                self.active_app = ActiveApp::SquadDeck;
                 self.main_view = MainView::Repos;
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
             PaletteAction::GoToTemplates => {
+                self.active_app = ActiveApp::SquadDeck;
                 self.main_view = MainView::Templates;
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
             PaletteAction::GoToMcpServer => {
+                self.active_app = ActiveApp::SquadDeck;
                 self.main_view = MainView::McpServer;
                 request_form_entry_focus(ctx);
                 focus_handled = true;
@@ -944,6 +1049,7 @@ impl SquadDeckApp {
                 }
             }
             PaletteAction::SelectMission(id) => {
+                self.active_app = ActiveApp::SquadDeck;
                 self.set_selected_mission(Some(id));
                 self.sync_sidebar_filter_for_mission(id);
                 let step = self
@@ -999,6 +1105,10 @@ impl SquadDeckApp {
         }
 
         if self.command_palette.is_open {
+            return;
+        }
+
+        if self.active_app != ActiveApp::SquadDeck {
             return;
         }
 

@@ -1,19 +1,25 @@
-use egui::{CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Shadow, Stroke, Ui};
+use egui::{
+    CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Shadow, Shape, Stroke,
+    StrokeKind, Ui,
+};
 
+use crate::app::ActiveApp;
 use crate::model::ThemeMode;
 
 use super::motion::{
-    DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_f32,
-    click_pulse, motion_enabled, paint_click_ring, paint_elevated_glow, paint_pulsing_status_dot,
-    paint_sheen_sweep, pulse_wave,
+    DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_color, anim_f32,
+    anim_rect, click_pulse, motion_enabled, paint_click_ring, paint_elevated_glow,
+    paint_pulsing_status_dot, paint_sheen_sweep, pulse_wave,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, lighten_color, semibold_family};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, animated_progress_bar, interactive_card,
-    right_aligned_horizontal, set_focus_region_bounds,
+    ButtonTone, InteractiveCardStyle, StyledButton, animated_progress_bar,
+    handle_horizontal_group_arrows, interactive_card, right_aligned_horizontal,
+    set_focus_region_bounds,
 };
 
 pub struct TopBarActions {
+    pub switch_app: Option<ActiveApp>,
     pub toggle_theme: bool,
     pub cycle_daily_goal: bool,
     pub toggle_sprint: bool,
@@ -25,6 +31,7 @@ pub struct TopBarActions {
 pub fn render_top_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
+    active_app: ActiveApp,
     theme_mode: ThemeMode,
     cleared_today: u32,
     daily_goal: u32,
@@ -35,6 +42,7 @@ pub fn render_top_bar(
     sprint_minutes: u16,
 ) -> TopBarActions {
     let mut actions = TopBarActions {
+        switch_app: None,
         toggle_theme: false,
         cycle_daily_goal: false,
         toggle_sprint: false,
@@ -83,89 +91,196 @@ pub fn render_top_bar(
                         .family(semibold_family())
                         .color(tokens.text_primary),
                 );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("PR Review Assistant")
-                        .size(12.0)
-                        .color(tokens.text_muted),
+                ui.add_space(8.0);
+
+                // Subtle vertical hairline divider between brand and app switcher
+                let (div_rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), Sense::hover());
+                ui.painter().line_segment(
+                    [div_rect.center_top(), div_rect.center_bottom()],
+                    Stroke::new(1.0, tokens.border_subtle),
                 );
+                ui.add_space(8.0);
+
+                // Gliding segmented App Switcher (Apps | SquadDeck | PortsConfig)
+                Frame::new()
+                    .fill(tokens.bg_surface)
+                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::symmetric(3, 2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let pill_fill_slot = ui.painter().add(Shape::Noop);
+                            let pill_stroke_slot = ui.painter().add(Shape::Noop);
+                            let mut active_rect = None;
+                            let mut active_accent = tokens.accent_primary;
+                            let mut nav_items = Vec::with_capacity(3);
+
+                            for (label, acc_label, target_app, accent, tip) in [
+                                (
+                                    "Apps",
+                                    "Apps",
+                                    ActiveApp::Home,
+                                    tokens.accent_primary,
+                                    "All Apps — Home dashboard",
+                                ),
+                                (
+                                    "SquadDeck",
+                                    "Switch to SquadDeck",
+                                    ActiveApp::SquadDeck,
+                                    tokens.accent_primary,
+                                    "Open SquadDeck PR review assistant",
+                                ),
+                                (
+                                    "PortsConfig",
+                                    "Switch to PortsConfig",
+                                    ActiveApp::PortsConfig,
+                                    tokens.accent_sky,
+                                    "Open PortsConfig port utility",
+                                ),
+                            ] {
+                                let is_active = active_app == target_app;
+                                let resp = ui
+                                    .add(
+                                        StyledButton::new(tokens, label, ButtonTone::Ghost)
+                                            .font_size(11.5)
+                                            .strong()
+                                            .selected(is_active)
+                                            .selected_accent(accent)
+                                            .managed_selected_bg(true)
+                                            .corner_radius(11)
+                                            .padding(egui::vec2(10.0, 4.0))
+                                            .accessible_label(acc_label),
+                                    )
+                                    .on_hover_text(tip);
+                                if is_active {
+                                    active_rect = Some(resp.rect);
+                                    active_accent = accent;
+                                }
+                                nav_items.push((resp.id, resp.enabled()));
+                                if resp.clicked() && active_app != target_app {
+                                    actions.switch_app = Some(target_app);
+                                }
+                            }
+
+                            if let Some(target_rect) = active_rect {
+                                let gliding = anim_rect(
+                                    ui.ctx(),
+                                    egui::Id::unique("top_bar_app_switcher_pill"),
+                                    target_rect,
+                                    DURATION_FAST,
+                                );
+                                let pill_accent = anim_color(
+                                    ui.ctx(),
+                                    egui::Id::unique("top_bar_app_switcher_accent"),
+                                    active_accent,
+                                    DURATION_FAST,
+                                );
+                                let radius = CornerRadius::same(11);
+                                ui.painter().set(
+                                    pill_fill_slot,
+                                    Shape::rect_filled(
+                                        gliding,
+                                        radius,
+                                        color_with_alpha(
+                                            pill_accent,
+                                            if tokens.is_dark { 42 } else { 28 },
+                                        ),
+                                    ),
+                                );
+                                ui.painter().set(
+                                    pill_stroke_slot,
+                                    Shape::rect_stroke(
+                                        gliding,
+                                        radius,
+                                        Stroke::new(1.2, pill_accent),
+                                        StrokeKind::Inside,
+                                    ),
+                                );
+                            }
+
+                            handle_horizontal_group_arrows(ui, &nav_items);
+                        });
+                    });
 
                 // Right cluster in natural left-to-right visual & Tab order:
-                // 1. Daily Momentum Pill  ->  2. Focus Sprint Timer  ->  3. Theme Toggle
+                // 1. Daily Momentum Pill (in SquadDeck) -> 2. Focus Sprint Timer -> 3. Theme Toggle
                 right_aligned_horizontal(ui, "top_bar_right_cluster", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // 1. Daily Momentum Pill
-                    let goal_display = daily_goal.max(1);
-                    let prev_cleared_id = egui::Id::unique("top_bar_prev_cleared");
-                    let prev_cleared = ui
-                        .ctx()
-                        .data(|d| d.get_temp::<u32>(prev_cleared_id))
-                        .unwrap_or(cleared_today);
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(prev_cleared_id, cleared_today));
-                    let cleared_pulse = click_pulse(
-                        ui.ctx(),
-                        egui::Id::unique("top_bar_cleared_pulse"),
-                        cleared_today > prev_cleared,
-                        0.45,
-                    );
+                    // 1. Daily Momentum Pill (shown inside SquadDeck)
+                    if active_app == ActiveApp::SquadDeck {
+                        let goal_display = daily_goal.max(1);
+                        let prev_cleared_id = egui::Id::unique("top_bar_prev_cleared");
+                        let prev_cleared = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<u32>(prev_cleared_id))
+                            .unwrap_or(cleared_today);
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(prev_cleared_id, cleared_today));
+                        let cleared_pulse = click_pulse(
+                            ui.ctx(),
+                            egui::Id::unique("top_bar_cleared_pulse"),
+                            cleared_today > prev_cleared,
+                            0.45,
+                        );
 
-                    let momentum_label =
-                        format!("Daily PR review goal: {cleared_today} of {goal_display}");
-                    let momentum_resp = interactive_card(
-                        ui,
-                        tokens,
-                        InteractiveCardStyle::new(tokens.accent_mint)
-                            .corner_radius(16)
-                            .inner_margin(Margin::symmetric(10, 4))
-                            .fill_width(false),
-                        &momentum_label,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                if streak_days > 0 {
+                        let momentum_label =
+                            format!("Daily PR review goal: {cleared_today} of {goal_display}");
+                        let momentum_resp = interactive_card(
+                            ui,
+                            tokens,
+                            InteractiveCardStyle::new(tokens.accent_mint)
+                                .corner_radius(16)
+                                .inner_margin(Margin::symmetric(10, 4))
+                                .fill_width(false),
+                            &momentum_label,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    if streak_days > 0 {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{streak_days}d streak"))
+                                                    .size(11.0)
+                                                    .color(tokens.accent_amber),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    }
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!("{streak_days}d streak"))
-                                                .size(11.0)
-                                                .color(tokens.accent_amber),
+                                            RichText::new(format!("{cleared_today}/{goal_display}"))
+                                                .size(11.5)
+                                                .strong()
+                                                .color(tokens.text_primary),
                                         )
                                         .selectable(false),
                                     );
-                                }
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{cleared_today}/{goal_display}"))
-                                            .size(11.5)
-                                            .strong()
-                                            .color(tokens.text_primary),
-                                    )
-                                    .selectable(false),
-                                );
-                                animated_progress_bar(
-                                    ui,
-                                    tokens,
-                                    displayed_daily_progress,
-                                    tokens.accent_mint,
-                                    52.0,
-                                    7.0,
-                                );
-                            });
-                        },
-                    )
-                    .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
-                    if let Some(p) = cleared_pulse {
-                        paint_click_ring(
-                            ui.painter(),
-                            momentum_resp.rect,
-                            CornerRadius::same(16),
-                            tokens.accent_mint,
-                            p,
-                        );
-                    }
-                    if momentum_resp.clicked() {
-                        actions.cycle_daily_goal = true;
+                                    animated_progress_bar(
+                                        ui,
+                                        tokens,
+                                        displayed_daily_progress,
+                                        tokens.accent_mint,
+                                        52.0,
+                                        7.0,
+                                    );
+                                });
+                            },
+                        )
+                        .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
+                        if let Some(p) = cleared_pulse {
+                            paint_click_ring(
+                                ui.painter(),
+                                momentum_resp.rect,
+                                CornerRadius::same(16),
+                                tokens.accent_mint,
+                                p,
+                            );
+                        }
+                        if momentum_resp.clicked() {
+                            actions.cycle_daily_goal = true;
+                        }
                     }
 
                     // 2. Focus Sprint Timer Pill (Focus/Pause -> Duration -> Reset)

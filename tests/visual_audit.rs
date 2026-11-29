@@ -62,6 +62,21 @@ fn render_all_views_screenshots() {
             app,
         );
 
+    // 0a. Home multi-app launcher screen
+    harness.run_steps(2);
+    harness.remove_cursor();
+    save_shot(&mut harness, &out_dir, "00_home_apps.png");
+
+    // 0b. PortsConfig sub-app
+    harness.get_by_label("Open PortsConfig").click();
+    harness.run_steps(2);
+    harness.remove_cursor();
+    save_shot(&mut harness, &out_dir, "00b_ports_config.png");
+
+    // Enter SquadDeck sub-app
+    harness.get_by_label("Switch to SquadDeck").click();
+    harness.run_steps(2);
+
     // 1. Step 1: Pick Repo (+ New PR Review)
     harness.get_by_label("+ New PR Review").click();
     harness.run_steps(2);

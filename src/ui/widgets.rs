@@ -56,8 +56,8 @@ struct FocusAnchorState {
     pending_focus_ttl: u8,
     modal_open: bool,
     last_click_pos: Option<Pos2>,
-    top_bar_bottom: f32,
-    left_rail_right: f32,
+    top_bar_bottom: Option<f32>,
+    left_rail_right: Option<f32>,
 }
 
 fn focus_anchor_id() -> egui::Id {
@@ -65,19 +65,11 @@ fn focus_anchor_id() -> egui::Id {
 }
 
 fn effective_top_bar_bottom(state: &FocusAnchorState) -> f32 {
-    if state.top_bar_bottom > 0.0 {
-        state.top_bar_bottom
-    } else {
-        48.0
-    }
+    state.top_bar_bottom.unwrap_or(48.0)
 }
 
 fn effective_left_rail_right(state: &FocusAnchorState) -> f32 {
-    if state.left_rail_right > 0.0 {
-        state.left_rail_right
-    } else {
-        250.0
-    }
+    state.left_rail_right.unwrap_or(0.0)
 }
 
 /// Runs once at the beginning of each UI frame (before panels and widgets render):
@@ -449,10 +441,10 @@ pub fn set_focus_region_bounds(
     ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
         if let Some(b) = top_bar_bottom {
-            state.top_bar_bottom = b;
+            state.top_bar_bottom = Some(b);
         }
         if let Some(r) = left_rail_right {
-            state.left_rail_right = r;
+            state.left_rail_right = Some(r);
         }
     });
 }
@@ -463,14 +455,13 @@ pub fn anchor_focus_to_central_panel(ctx: &egui::Context) {
     let id = focus_anchor_id();
     ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        let top_b = effective_top_bar_bottom(state);
+        let left_r = effective_left_rail_right(state);
         if let Some(pos) = state.last_click_pos
-            && pos.y > state.top_bar_bottom
-            && pos.x > state.left_rail_right
+            && pos.y > top_b
+            && pos.x > left_r
         {
-            state.last_click_pos = Some(Pos2::new(
-                state.left_rail_right + 1.0,
-                state.top_bar_bottom + 1.0,
-            ));
+            state.last_click_pos = Some(Pos2::new(left_r + 1.0, top_b + 1.0));
         }
     });
 }
@@ -498,7 +489,7 @@ fn focus_region_for_point(
 ) -> WorkspaceRegion {
     if pos.y <= top_bar_bottom {
         WorkspaceRegion::TopBar
-    } else if pos.x <= left_rail_right {
+    } else if left_rail_right > 0.0 && pos.x <= left_rail_right {
         WorkspaceRegion::Sidebar
     } else {
         WorkspaceRegion::MainForm
