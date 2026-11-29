@@ -8,9 +8,10 @@ use egui::{
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
-use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
+use super::motion::{DURATION_MICRO, anim_bool};
+use super::theme::{ThemeTokens, blend_color, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, StyledButton, enhance_checkbox_focus, paint_focus_ring, register_focusable,
+    ButtonTone, StyledButton, enhance_checkbox_focus, paint_focus_ring_animated, register_focusable,
 };
 
 /// Configuration for [`rich_text_editor`].
@@ -640,12 +641,14 @@ pub fn rich_text_editor(
         ui_state.typing_style,
     );
 
-    let border_color = if is_focused {
-        tokens.border_focus
-    } else {
-        tokens.border_subtle
-    };
-    let border_width = if is_focused { 1.4 } else { 1.0 };
+    let focus_t = anim_bool(
+        ui.ctx(),
+        base_id.with("rich_editor_focus"),
+        is_focused,
+        DURATION_MICRO,
+    );
+    let border_color = blend_color(tokens.border_subtle, tokens.border_focus, focus_t);
+    let border_width = 1.0 + 0.45 * focus_t;
     let toolbar_bg = if tokens.is_dark {
         Color32::from_rgb(0x13, 0x17, 0x20)
     } else {
@@ -1184,8 +1187,15 @@ pub fn rich_text_editor(
                 });
         });
 
-    if is_focused {
-        paint_focus_ring(ui, frame_resp.response.rect, CornerRadius::same(9), tokens, false);
+    if focus_t > 0.01 {
+        paint_focus_ring_animated(
+            ui,
+            frame_resp.response.rect,
+            CornerRadius::same(9),
+            tokens,
+            false,
+            focus_t,
+        );
     }
 
     // Apply any pending focus/cursor transfer AFTER all TextEdits have rendered on this

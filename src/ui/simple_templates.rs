@@ -1,11 +1,18 @@
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Shadow, Stroke, Ui};
 use uuid::Uuid;
 
 use crate::model::{ModelHint, OrchestrationTemplate, StageKind, SubagentBlueprint, SubagentStep};
 use crate::storage::AppData;
 
+use super::motion::{
+    DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_bool_eased,
+    animated_disclosure, ease_out_back_subtle, entrance_progress, paint_elevated_glow,
+    transition_progress, with_slide_fade,
+};
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
-use super::theme::{ThemeTokens, color_with_alpha, darken_color, lighten_color, parse_hex_color};
+use super::theme::{
+    ThemeTokens, blend_color, color_with_alpha, darken_color, lighten_color, parse_hex_color,
+};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
     claim_form_entry_focus, consume_escape_in_workspace, enhance_checkbox_focus,
@@ -37,6 +44,7 @@ pub struct SimpleTemplatesState {
     pub expanded_step_id: Option<Uuid>,
     pub advanced_step_open: bool,
     pub confirm_delete_template: bool,
+    confirm_delete_gen: u64,
 }
 
 pub struct SimpleTemplatesActions {
@@ -211,10 +219,18 @@ pub fn render_simple_templates(
 
     let mut delete_tpl_now = false;
 
+    let tpl_switch_t = transition_progress(
+        ui.ctx(),
+        egui::Id::unique("simple_templates_selection_switch"),
+        sel_id.as_u128() as u64,
+        DURATION_FAST,
+    );
+
     ScrollArea::vertical()
         .id_salt("simple_templates_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            with_slide_fade(ui, tpl_switch_t, egui::vec2(0.0, 8.0), |ui| {
             let tpl = &mut data.templates[tpl_idx];
 
             // Template Name & 1-line Description
@@ -306,15 +322,32 @@ pub fn render_simple_templates(
                     let accent = parse_hex_color(&tpl.steps[idx].accent_hex)
                         .unwrap_or_else(|| stage_color(tokens, tpl.steps[idx].stage_kind));
 
-                    let card_fill = if is_expanded {
-                        color_with_alpha(accent, 22)
+                    let expanded_t = anim_bool(
+                        ui.ctx(),
+                        egui::Id::unique(("tpl_step_expanded_t", step_id)),
+                        is_expanded,
+                        DURATION_MEDIUM,
+                    );
+                    let card_fill = blend_color(
+                        tokens.bg_surface_elevated,
+                        color_with_alpha(accent, 22),
+                        expanded_t,
+                    );
+                    let card_stroke = Stroke::new(
+                        1.0 + 0.4 * expanded_t,
+                        blend_color(tokens.border_subtle, accent, expanded_t),
+                    );
+                    let card_shadow = if expanded_t > 0.05 {
+                        let a = ((if tokens.is_dark { 36.0 } else { 22.0 }) * expanded_t).round()
+                            as u8;
+                        Shadow {
+                            offset: [0, 3],
+                            blur: 12,
+                            spread: 0,
+                            color: color_with_alpha(accent, a),
+                        }
                     } else {
-                        tokens.bg_surface_elevated
-                    };
-                    let card_stroke = if is_expanded {
-                        Stroke::new(1.4, accent)
-                    } else {
-                        Stroke::new(1.0, tokens.border_subtle)
+                        Shadow::NONE
                     };
 
                     Frame::new()
@@ -322,6 +355,7 @@ pub fn render_simple_templates(
                         .stroke(card_stroke)
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(Margin::symmetric(12, 9))
+                        .shadow(card_shadow)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
 
@@ -454,7 +488,11 @@ pub fn render_simple_templates(
                             }
 
                             // Inline expanded editor
-                            if is_expanded {
+                            animated_disclosure(
+                                ui,
+                                ("tpl_step_disclosure", step_id),
+                                is_expanded,
+                                |ui| {
                                 ui.add_space(10.0);
                                 ui.separator();
                                 ui.add_space(8.0);
@@ -546,7 +584,11 @@ pub fn render_simple_templates(
                                     state.advanced_step_open = !state.advanced_step_open;
                                 }
 
-                                if state.advanced_step_open {
+                                animated_disclosure(
+                                    ui,
+                                    ("tpl_step_adv_disclosure", step_id),
+                                    state.advanced_step_open,
+                                    |ui| {
                                     ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
                                         let stage_lbl = ui.label(
@@ -738,8 +780,10 @@ pub fn render_simple_templates(
                                             delete_step_idx = Some(idx);
                                         }
                                     });
-                                }
-                            }
+                                    },
+                                );
+                                },
+                            );
                         });
                     ui.add_space(6.0);
                 }
@@ -854,31 +898,47 @@ pub fn render_simple_templates(
                     // Guarded Delete Template button on the right
                     right_aligned_horizontal(ui, "templates_delete_actions", |ui| {
                         if state.confirm_delete_template {
-                            let cancel_resp = ui.add(
-                                StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
-                                    .font_size(11.5)
-                                    .corner_radius(7),
+                            let confirm_t = entrance_progress(
+                                ui.ctx(),
+                                egui::Id::unique((
+                                    "templates_confirm_delete_enter",
+                                    state.confirm_delete_gen,
+                                )),
+                                DURATION_FAST,
                             );
-                            claim_focus_slot(ui, &cancel_resp, FOCUS_SLOT_DELETE_TPL_CANCEL);
-                            if cancel_resp.clicked() {
-                                state.confirm_delete_template = false;
-                                request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
-                            }
-                            if ui
-                                .add(
-                                    StyledButton::new(
-                                        tokens,
-                                        "Confirm Delete",
-                                        ButtonTone::SolidAccent(tokens.accent_coral),
-                                    )
-                                    .font_size(11.5)
-                                    .strong()
-                                    .corner_radius(7),
-                                )
-                                .clicked()
-                            {
-                                delete_tpl_now = true;
-                            }
+                            with_slide_fade(ui, confirm_t, egui::vec2(10.0, 0.0), |ui| {
+                                ui.horizontal(|ui| {
+                                    let cancel_resp = ui.add(
+                                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                            .font_size(11.5)
+                                            .corner_radius(7),
+                                    );
+                                    claim_focus_slot(
+                                        ui,
+                                        &cancel_resp,
+                                        FOCUS_SLOT_DELETE_TPL_CANCEL,
+                                    );
+                                    if cancel_resp.clicked() {
+                                        state.confirm_delete_template = false;
+                                        request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
+                                    }
+                                    if ui
+                                        .add(
+                                            StyledButton::new(
+                                                tokens,
+                                                "Confirm Delete",
+                                                ButtonTone::SolidAccent(tokens.accent_coral),
+                                            )
+                                            .font_size(11.5)
+                                            .strong()
+                                            .corner_radius(7),
+                                        )
+                                        .clicked()
+                                    {
+                                        delete_tpl_now = true;
+                                    }
+                                });
+                            });
                         } else {
                             let del_resp = ui
                                 .add_enabled(
@@ -895,11 +955,14 @@ pub fn render_simple_templates(
                             claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_TPL);
                             if del_resp.clicked() {
                                 state.confirm_delete_template = true;
+                                state.confirm_delete_gen =
+                                    state.confirm_delete_gen.wrapping_add(1);
                                 request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL_CANCEL);
                             }
                         }
                     });
                 });
+            });
             });
         });
 
@@ -935,33 +998,58 @@ fn color_swatch_button(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, &acc_label));
 
     let radius = CornerRadius::same(10);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), resp.id.with("swatch_hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), resp.id.with("swatch_press"), pressed, 0.075);
+    let sel_pop = anim_bool_eased(
+        ui.ctx(),
+        resp.id.with("swatch_sel"),
+        selected,
+        DURATION_MEDIUM,
+        ease_out_back_subtle,
+    );
+
     if ui.is_rect_visible(rect) {
-        let hovered = enabled && resp.hovered();
-        let pressed = enabled && resp.is_pointer_button_down_on();
-        let fill = if pressed {
-            darken_color(color, 0.18)
-        } else if hovered {
-            lighten_color(color, 0.12)
-        } else {
-            color
-        };
-        let paint_rect = if pressed {
-            rect.shrink(1.5)
-        } else if hovered {
-            rect.expand(0.5)
-        } else {
-            rect
-        };
-        let stroke = if selected {
-            Stroke::new(2.0, tokens.text_primary)
-        } else if hovered || pressed {
-            Stroke::new(1.5, tokens.text_primary)
-        } else {
-            Stroke::new(1.0, tokens.border_subtle)
-        };
+        let fill = blend_color(
+            blend_color(color, lighten_color(color, 0.14), hover_t),
+            darken_color(color, 0.18),
+            press_t,
+        );
+        let delta = 1.2 * hover_t + 0.5 * sel_pop.min(1.0) - 1.8 * press_t;
+        let paint_rect = rect.expand(delta);
+        let stroke_w = 1.0 + 1.0 * sel_pop.clamp(0.0, 1.0) + 0.5 * hover_t * (1.0 - sel_pop.clamp(0.0, 1.0));
+        let stroke_col = blend_color(
+            tokens.border_subtle,
+            tokens.text_primary,
+            sel_pop.clamp(0.0, 1.0).max(hover_t).max(press_t),
+        );
         let painter = ui.painter();
+        if hover_t > 0.05 || sel_pop > 0.05 {
+            paint_elevated_glow(
+                painter,
+                paint_rect,
+                radius,
+                color,
+                (hover_t * 0.65 + sel_pop.clamp(0.0, 1.0) * 0.55).min(1.0),
+                tokens.is_dark,
+            );
+        }
         painter.rect_filled(paint_rect, radius, fill);
-        painter.rect_stroke(paint_rect, radius, stroke, egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            paint_rect,
+            radius,
+            Stroke::new(stroke_w, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+        if sel_pop > 0.05 {
+            let dot_alpha = (235.0 * sel_pop.clamp(0.0, 1.0)).round() as u8;
+            painter.circle_filled(
+                paint_rect.center(),
+                2.6 * sel_pop.max(0.0),
+                color_with_alpha(Color32::WHITE, dot_alpha),
+            );
+        }
     }
 
     finalize_interactive_response(ui, &resp, radius, tokens, true);

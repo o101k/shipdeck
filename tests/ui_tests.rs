@@ -1158,3 +1158,153 @@ fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
     harness.check_accessibility();
 }
 
+#[test]
+fn animations_interpolate_smoothly_and_settle_across_all_views() {
+    let tmp = TempDir::new("animations_enabled_ui");
+    let storage = StorageManager::with_root(&tmp.path);
+    let app = SquadDeckApp::new(storage);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(90)
+        .with_accessibility_check(true)
+        .build_ui_state(
+            |ui, app| {
+                app.render_in_ui(ui);
+            },
+            app,
+        );
+
+    // Enable real-time UI animations on both themes so motion primitives run full 60fps curves.
+    harness.ctx.all_styles_mut(|style| {
+        style.animation_time = 0.2;
+    });
+    harness.run();
+
+    // 1. Dark <-> Light theme crossfade animates across multiple frames and settles cleanly.
+    harness.get_by_label("Dark").click();
+    let theme_steps = harness.run();
+    assert!(
+        theme_steps >= 5,
+        "theme crossfade should animate smoothly over multiple frames, settled in {theme_steps}"
+    );
+    assert_eq!(harness.state().data.settings.theme, ThemeMode::Light);
+    harness.get_by_label("Light").click();
+    harness.run();
+    assert_eq!(harness.state().data.settings.theme, ThemeMode::Dark);
+
+    // 2. Wizard directional step transitions & animated inline disclosures settle cleanly.
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    harness.get_by_label("+ Add a New Repo").click();
+    let expand_steps = harness.run();
+    assert!(
+        expand_steps >= 4,
+        "Add Repo disclosure should smoothly expand over multiple frames, got {expand_steps}"
+    );
+    assert!(harness.get_by_label("1. Repo Name").is_focused());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().wizard_state.add_repo_open);
+
+    // Step 1 -> Step 2 directional slide + focus chips + subagent disclosure.
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    let step2_steps = harness.run();
+    assert!(
+        step2_steps >= 4,
+        "Wizard Step 1 -> 2 transition should animate over multiple frames, got {step2_steps}"
+    );
+    harness.get_by_label("+ Security Scan").click();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Next: Generate Prompt ->")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.run();
+
+    // 3. Step 3 gliding segmented tabs + copy/done celebration & eased daily progress bar.
+    harness.get_by_label("Full Prompt").click();
+    let tab_steps = harness.run();
+    assert!(
+        tab_steps >= 3,
+        "Segmented tab glide should animate across frames, got {tab_steps}"
+    );
+    harness.get_by_label("Via MCP").click();
+    harness.run();
+
+    let done_label = format!(
+        "Mark PR Done  ({})",
+        squaddeck::ui::widgets::shortcut_label("D")
+    );
+    harness.get_by_label(done_label.as_str()).click();
+    harness.run_steps(12);
+    let mid_progress = harness.state().feedback.displayed_daily_progress;
+    assert!(
+        mid_progress > 0.0 && mid_progress <= 0.21,
+        "Daily progress bar should ease smoothly toward 0.2, got {mid_progress}"
+    );
+
+    // 4. Command palette smooth entrance & gliding selection highlight.
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    let palette_steps = harness.run();
+    assert!(
+        palette_steps >= 4,
+        "Command palette entrance should animate smoothly, got {palette_steps}"
+    );
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert_eq!(harness.state().command_palette.selected_index, 1);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().command_palette.is_open);
+
+    // 5. My Repos, My Templates (agent drawer + color swatch), and MCP Server (validation shake).
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("Edit button")
+        .click();
+    harness.run();
+    harness.get_by_label("Advanced step settings v").click();
+    harness.run();
+    harness.get_by_label("Color: Mint").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Color: Mint").click();
+    harness.run();
+
+    harness.get_by_label("MCP Server").click();
+    harness.run();
+    harness.state_mut().mcp_view_state.port_input = "80".to_string();
+    harness.run();
+    harness.get_by_label("Save & Restart").click();
+    let shake_steps = harness.run();
+    assert!(
+        shake_steps >= 4,
+        "Validation error entrance + shake should animate and settle, got {shake_steps}"
+    );
+
+    harness.check_accessibility();
+}
+

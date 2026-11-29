@@ -1,8 +1,13 @@
-use egui::{CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::{CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, Sense, Shadow, Stroke, Ui};
 
 use crate::model::ThemeMode;
 
-use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
+use super::motion::{
+    DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_f32,
+    click_pulse, motion_enabled, paint_click_ring, paint_elevated_glow, paint_pulsing_status_dot,
+    paint_sheen_sweep, pulse_wave,
+};
+use super::theme::{ThemeTokens, blend_color, color_with_alpha, lighten_color, semibold_family};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, animated_progress_bar, interactive_card,
     right_aligned_horizontal, set_focus_region_bounds,
@@ -48,8 +53,29 @@ pub fn render_top_bar(
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 // Brand mark + Title + subtle subtitle
-                let (mark_rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
-                paint_brand_mark(ui.painter(), mark_rect, tokens);
+                let (mark_rect, mark_resp) =
+                    ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
+                let brand_hovered = mark_resp.hovered();
+                let brand_hover_t = anim_bool(
+                    ui.ctx(),
+                    egui::Id::unique("brand_mark_hover"),
+                    brand_hovered,
+                    DURATION_MICRO,
+                );
+                let prev_brand_id = egui::Id::unique("brand_mark_prev_hover");
+                let prev_brand_hovered = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(prev_brand_id))
+                    .unwrap_or(false);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(prev_brand_id, brand_hovered));
+                paint_brand_mark(
+                    ui,
+                    mark_rect,
+                    tokens,
+                    brand_hover_t,
+                    brand_hovered && !prev_brand_hovered,
+                );
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new("SquadDeck")
@@ -71,6 +97,20 @@ pub fn render_top_bar(
 
                     // 1. Daily Momentum Pill
                     let goal_display = daily_goal.max(1);
+                    let prev_cleared_id = egui::Id::unique("top_bar_prev_cleared");
+                    let prev_cleared = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<u32>(prev_cleared_id))
+                        .unwrap_or(cleared_today);
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(prev_cleared_id, cleared_today));
+                    let cleared_pulse = click_pulse(
+                        ui.ctx(),
+                        egui::Id::unique("top_bar_cleared_pulse"),
+                        cleared_today > prev_cleared,
+                        0.45,
+                    );
+
                     let momentum_label =
                         format!("Daily PR review goal: {cleared_today} of {goal_display}");
                     let momentum_resp = interactive_card(
@@ -115,6 +155,15 @@ pub fn render_top_bar(
                         },
                     )
                     .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
+                    if let Some(p) = cleared_pulse {
+                        paint_click_ring(
+                            ui.painter(),
+                            momentum_resp.rect,
+                            CornerRadius::same(16),
+                            tokens.accent_mint,
+                            p,
+                        );
+                    }
                     if momentum_resp.clicked() {
                         actions.cycle_daily_goal = true;
                     }
@@ -123,23 +172,76 @@ pub fn render_top_bar(
                     let mins = sprint_remaining_secs / 60;
                     let secs = sprint_remaining_secs % 60;
                     let timer_text = format!("{mins:02}:{secs:02}");
-                    let sprint_accent = if sprint_running {
-                        tokens.accent_amber
+                    let running_t = anim_bool(
+                        ui.ctx(),
+                        egui::Id::unique("sprint_running_blend"),
+                        sprint_running,
+                        DURATION_MEDIUM,
+                    );
+                    let sprint_accent =
+                        blend_color(tokens.accent_sky, tokens.accent_amber, running_t);
+                    let breathe = if sprint_running && motion_enabled(ui.ctx()) {
+                        0.5 + 0.5 * (pulse_wave(ui.ctx(), 2.0) * std::f32::consts::TAU).sin()
                     } else {
-                        tokens.accent_sky
+                        0.0
+                    };
+                    let pill_fill_alpha = (18.0 + 16.0 * running_t + 8.0 * breathe).round() as u8;
+                    let pill_stroke_alpha = (100.0 + 48.0 * running_t + 30.0 * breathe).round() as u8;
+                    let pill_shadow = if running_t > 0.05 {
+                        let a = ((if tokens.is_dark { 46.0 } else { 28.0 })
+                            * running_t
+                            * (0.7 + 0.3 * breathe))
+                            .round() as u8;
+                        Shadow {
+                            offset: [0, 1],
+                            blur: 12,
+                            spread: 0,
+                            color: color_with_alpha(sprint_accent, a),
+                        }
+                    } else {
+                        Shadow::NONE
                     };
 
-                    Frame::new()
-                        .fill(color_with_alpha(
-                            sprint_accent,
-                            if sprint_running { 34 } else { 18 },
+                    let total_secs = u64::from(sprint_minutes.max(1)) * 60;
+                    let target_elapsed_ratio = if total_secs > 0 {
+                        1.0 - (sprint_remaining_secs as f32 / total_secs as f32)
+                    } else {
+                        0.0
+                    }
+                    .clamp(0.0, 1.0);
+                    let smooth_elapsed = anim_f32(
+                        ui.ctx(),
+                        egui::Id::unique("sprint_elapsed_ratio"),
+                        target_elapsed_ratio,
+                        DURATION_SLOW,
+                    );
+
+                    let sprint_frame = Frame::new()
+                        .fill(color_with_alpha(sprint_accent, pill_fill_alpha))
+                        .stroke(Stroke::new(
+                            1.0 + 0.25 * running_t,
+                            color_with_alpha(sprint_accent, pill_stroke_alpha),
                         ))
-                        .stroke(Stroke::new(1.0, color_with_alpha(sprint_accent, 100)))
                         .corner_radius(CornerRadius::same(16))
                         .inner_margin(Margin::symmetric(9, 3))
+                        .shadow(pill_shadow)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
+
+                                if running_t > 0.05 {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(7.0 * running_t, 7.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_pulsing_status_dot(
+                                        ui,
+                                        dot_rect.center(),
+                                        2.8 * running_t,
+                                        sprint_accent,
+                                        sprint_running,
+                                    );
+                                }
 
                                 let play_label = if sprint_running { "Pause" } else { "Focus" };
                                 if ui
@@ -181,7 +283,6 @@ pub fn render_top_bar(
                                     actions.cycle_sprint_duration = true;
                                 }
 
-                                let total_secs = u64::from(sprint_minutes) * 60;
                                 if (sprint_running || sprint_remaining_secs != total_secs)
                                     && ui
                                         .add(
@@ -199,6 +300,24 @@ pub fn render_top_bar(
                                 }
                             });
                         });
+
+                    // Subtle animated sprint elapsed progress underline along bottom of the pill
+                    if smooth_elapsed > 0.005 {
+                        let r = sprint_frame.response.rect;
+                        let inset = 12.0;
+                        let bar_w = (r.width() - inset * 2.0).max(0.0) * smooth_elapsed;
+                        if bar_w > 2.0 {
+                            let line_rect = Rect::from_min_size(
+                                Pos2::new(r.left() + inset, r.bottom() - 2.2),
+                                egui::vec2(bar_w, 1.8),
+                            );
+                            ui.painter().rect_filled(
+                                line_rect,
+                                CornerRadius::same(1),
+                                color_with_alpha(sprint_accent, 210),
+                            );
+                        }
+                    }
 
                     // 3. Theme Toggle pill
                     let theme_label = match theme_mode {
@@ -226,8 +345,31 @@ pub fn render_top_bar(
     actions
 }
 
-fn paint_brand_mark(painter: &egui::Painter, rect: Rect, tokens: &ThemeTokens) {
-    painter.rect_filled(rect, CornerRadius::same(6), tokens.accent_primary);
+fn paint_brand_mark(
+    ui: &Ui,
+    rect: Rect,
+    tokens: &ThemeTokens,
+    hover_t: f32,
+    hover_entered: bool,
+) {
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    if hover_t > 0.01 {
+        paint_elevated_glow(
+            painter,
+            rect,
+            radius,
+            tokens.accent_primary,
+            0.35 + 0.65 * hover_t,
+            tokens.is_dark,
+        );
+    }
+    let bg = blend_color(
+        tokens.accent_primary,
+        lighten_color(tokens.accent_primary, 0.14),
+        hover_t,
+    );
+    painter.rect_filled(rect, radius, bg);
     let inner = rect.shrink(5.0);
     let bar = Rect::from_min_max(inner.min, Pos2::new(inner.right(), inner.top() + 3.0));
     painter.rect_filled(bar, CornerRadius::same(1), tokens.accent_sky);
@@ -254,4 +396,13 @@ fn paint_brand_mark(painter: &egui::Painter, rect: Rect, tokens: &ThemeTokens) {
         egui::Color32::WHITE,
         Stroke::NONE,
     ));
+
+    if let Some(p) = click_pulse(
+        ui.ctx(),
+        egui::Id::unique("brand_mark_sheen"),
+        hover_entered,
+        DURATION_FAST * 2.4,
+    ) {
+        paint_sheen_sweep(painter, rect, radius, p, tokens.is_dark);
+    }
 }

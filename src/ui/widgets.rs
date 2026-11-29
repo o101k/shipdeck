@@ -5,8 +5,13 @@ use egui::{
 
 use crate::model::{MissionStatus, StageKind};
 
+use super::motion::{
+    DURATION_FAST, DURATION_MICRO, DURATION_MEDIUM, DURATION_SLOW, anim_bool, anim_bool_eased,
+    click_pulse, ease_out_back_subtle, motion_enabled, paint_click_ring, paint_elevated_glow,
+    paint_pulsing_status_dot, paint_sheen_sweep, paint_top_specular_edge, pulse_wave,
+};
 use super::theme::{
-    ThemeTokens, color_with_alpha, darken_color, lighten_color, semibold_family,
+    ThemeTokens, blend_color, color_with_alpha, darken_color, lighten_color, semibold_family,
 };
 
 const FOCUS_ANCHOR_ID_KEY: &str = "squaddeck_focus_anchor_state";
@@ -595,23 +600,40 @@ pub fn paint_focus_ring(
     tokens: &ThemeTokens,
     on_filled_accent: bool,
 ) {
-    if !ui.is_rect_visible(rect) {
+    paint_focus_ring_animated(ui, rect, corner_radius, tokens, on_filled_accent, 1.0);
+}
+
+/// Paints a smoothly animated keyboard focus ring (`focus_t` in `0.0..=1.0`) that settles inward
+/// onto `rect` as focus arrives and fades cleanly as focus leaves.
+pub fn paint_focus_ring_animated(
+    ui: &Ui,
+    rect: Rect,
+    corner_radius: CornerRadius,
+    tokens: &ThemeTokens,
+    on_filled_accent: bool,
+    focus_t: f32,
+) {
+    let t = focus_t.clamp(0.0, 1.0);
+    if t <= 0.01 || !ui.is_rect_visible(rect) {
         return;
     }
     let ring_col = tokens.focus_ring_color(on_filled_accent);
+    let settle_extra = (1.0 - t) * 2.5;
+    let halo_alpha = (75.0 * t).round() as u8;
+    let main_alpha = (255.0 * t).round() as u8;
     let painter = ui.painter();
     // Soft outer halo for contrast against any background
     painter.rect_stroke(
-        rect.expand(2.5),
+        rect.expand(2.5 + settle_extra),
         expand_corner_radius(corner_radius, 3),
-        Stroke::new(2.0, color_with_alpha(ring_col, 75)),
+        Stroke::new(2.0, color_with_alpha(ring_col, halo_alpha)),
         StrokeKind::Outside,
     );
     // Crisp primary focus ring
     painter.rect_stroke(
-        rect.expand(1.0),
+        rect.expand(1.0 + settle_extra * 0.65),
         expand_corner_radius(corner_radius, 1),
-        Stroke::new(2.0, ring_col),
+        Stroke::new(2.0, color_with_alpha(ring_col, main_alpha)),
         StrokeKind::Outside,
     );
 }
@@ -621,7 +643,7 @@ pub fn paint_focus_ring(
 /// - Gives keyboard focus on primary pointer click when `focus_on_click` is true so subsequent
 ///   Tab / Shift+Tab navigation continues right from the clicked control
 /// - Scrolls the widget into view when it newly receives keyboard focus (Tab / Shift+Tab / arrows)
-/// - Paints a high-contrast outer focus ring while focused
+/// - Paints a high-contrast animated outer focus ring while focused
 /// - Sets pointing-hand cursor on hover when enabled, or not-allowed cursor when disabled
 pub fn finalize_interactive_response(
     ui: &Ui,
@@ -662,8 +684,14 @@ pub fn finalize_interactive_response_with_options(
     if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
-    if resp.has_focus() {
-        paint_focus_ring(ui, resp.rect, corner_radius, tokens, on_filled_accent);
+    let focus_t = anim_bool(
+        ui.ctx(),
+        resp.id.with("focus_ring"),
+        resp.has_focus(),
+        DURATION_MICRO,
+    );
+    if focus_t > 0.01 {
+        paint_focus_ring_animated(ui, resp.rect, corner_radius, tokens, on_filled_accent, focus_t);
     }
     if resp.enabled() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -673,7 +701,7 @@ pub fn finalize_interactive_response_with_options(
 }
 
 /// Enhances built-in egui widgets (e.g. `Checkbox`, `ComboBox`, `TextEdit`, `menu_button`)
-/// with visual Tab order registration, scroll-into-view on focus, and a matching outer focus ring.
+/// with visual Tab order registration, scroll-into-view on focus, and a matching animated outer focus ring.
 pub fn enhance_standard_focus(
     ui: &Ui,
     resp: &Response,
@@ -684,8 +712,21 @@ pub fn enhance_standard_focus(
     if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
-    if resp.has_focus() {
-        paint_focus_ring(ui, resp.rect, CornerRadius::same(corner_radius), tokens, false);
+    let focus_t = anim_bool(
+        ui.ctx(),
+        resp.id.with("std_focus_ring"),
+        resp.has_focus(),
+        DURATION_MICRO,
+    );
+    if focus_t > 0.01 {
+        paint_focus_ring_animated(
+            ui,
+            resp.rect,
+            CornerRadius::same(corner_radius),
+            tokens,
+            false,
+            focus_t,
+        );
     }
 }
 
@@ -741,6 +782,7 @@ pub struct StyledButton<'a> {
     padding: Vec2,
     selected: Option<bool>,
     selected_accent: Option<Color32>,
+    managed_selected_bg: bool,
     accessible_label: Option<String>,
     focus_on_click: bool,
     focusable: bool,
@@ -762,6 +804,7 @@ impl<'a> StyledButton<'a> {
             padding: Vec2::new(10.0, 5.5),
             selected: None,
             selected_accent: None,
+            managed_selected_bg: false,
             accessible_label: None,
             focus_on_click: true,
             focusable: true,
@@ -821,6 +864,13 @@ impl<'a> StyledButton<'a> {
 
     pub fn selected_accent(mut self, accent: Color32) -> Self {
         self.selected_accent = Some(accent);
+        self
+    }
+
+    /// Suppresses the button's static selected fill/border so a parent segmented control
+    /// can paint a smooth gliding active pill behind the buttons.
+    pub fn managed_selected_bg(mut self, enabled: bool) -> Self {
+        self.managed_selected_bg = enabled;
         self
     }
 
@@ -901,163 +951,192 @@ impl Widget for StyledButton<'_> {
         let pressed = enabled && resp.is_pointer_button_down_on();
         let on_filled_accent = matches!(self.tone, ButtonTone::Primary | ButtonTone::SolidAccent(_));
 
+        let hover_t = anim_bool(ui.ctx(), resp.id.with("btn_hover"), hovered, DURATION_MICRO);
+        let press_t = anim_bool(ui.ctx(), resp.id.with("btn_press"), pressed, 0.075);
+        let sel_t = anim_bool(ui.ctx(), resp.id.with("btn_sel"), is_selected, DURATION_FAST);
+        let click_t = click_pulse(
+            ui.ctx(),
+            resp.id.with("btn_click"),
+            enabled && resp.clicked(),
+            DURATION_SLOW,
+        );
+
+        let prev_hover_id = resp.id.with("btn_prev_hover");
+        let was_hovered = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(prev_hover_id))
+            .unwrap_or(false);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(prev_hover_id, hovered));
+        let hover_entered = hovered && !was_hovered;
+        let sheen_t = if matches!(self.tone, ButtonTone::Primary) {
+            click_pulse(ui.ctx(), resp.id.with("btn_sheen"), hover_entered, 0.44)
+        } else {
+            None
+        };
+
         if ui.is_rect_visible(rect) {
             let sel_accent = self.selected_accent.unwrap_or(tokens.accent_primary);
-            let (mut fill, mut stroke, mut text_col) = match self.tone {
+            let (mut fill, mut stroke, mut text_col, glow_accent) = match self.tone {
                 ButtonTone::Primary => {
                     let base = tokens.accent_primary;
-                    let fill = if pressed {
-                        darken_color(base, 0.18)
-                    } else if hovered {
-                        if tokens.is_dark {
-                            tokens.accent_primary_hover
-                        } else {
-                            darken_color(base, 0.08)
-                        }
+                    let hover_col = if tokens.is_dark {
+                        tokens.accent_primary_hover
                     } else {
-                        base
+                        darken_color(base, 0.08)
                     };
-                    let stroke = if pressed {
-                        Stroke::new(1.5, lighten_color(base, 0.28))
-                    } else if hovered {
-                        Stroke::new(1.2, lighten_color(base, 0.22))
-                    } else {
-                        Stroke::new(1.0, tokens.accent_primary_hover)
-                    };
-                    (fill, stroke, Color32::WHITE)
+                    let press_col = darken_color(base, 0.18);
+                    let fill = blend_color(blend_color(base, hover_col, hover_t), press_col, press_t);
+
+                    let stroke_w = 1.0 + 0.2 * hover_t + 0.3 * press_t;
+                    let stroke_col = blend_color(
+                        blend_color(tokens.accent_primary_hover, lighten_color(base, 0.22), hover_t),
+                        lighten_color(base, 0.28),
+                        press_t,
+                    );
+                    (fill, Stroke::new(stroke_w, stroke_col), Color32::WHITE, Some(base))
                 }
                 ButtonTone::SolidAccent(accent) => {
-                    let fill = if pressed {
-                        darken_color(accent, 0.20)
-                    } else if hovered {
-                        if tokens.is_dark {
-                            lighten_color(accent, 0.11)
-                        } else {
-                            darken_color(accent, 0.09)
-                        }
+                    let hover_col = if tokens.is_dark {
+                        lighten_color(accent, 0.11)
                     } else {
-                        accent
+                        darken_color(accent, 0.09)
                     };
-                    let stroke = if pressed {
-                        Stroke::new(1.4, lighten_color(accent, 0.25))
-                    } else if hovered {
-                        Stroke::new(1.2, lighten_color(accent, 0.20))
-                    } else {
-                        Stroke::new(1.0, darken_color(accent, 0.10))
-                    };
-                    (fill, stroke, Color32::WHITE)
+                    let press_col = darken_color(accent, 0.20);
+                    let fill = blend_color(blend_color(accent, hover_col, hover_t), press_col, press_t);
+
+                    let stroke_w = 1.0 + 0.2 * hover_t + 0.2 * press_t;
+                    let stroke_col = blend_color(
+                        blend_color(darken_color(accent, 0.10), lighten_color(accent, 0.20), hover_t),
+                        lighten_color(accent, 0.25),
+                        press_t,
+                    );
+                    (fill, Stroke::new(stroke_w, stroke_col), Color32::WHITE, Some(accent))
                 }
                 ButtonTone::SoftAccent(accent) => {
-                    let fill = if pressed {
-                        color_with_alpha(accent, if tokens.is_dark { 74 } else { 58 })
-                    } else if hovered {
-                        color_with_alpha(accent, if tokens.is_dark { 52 } else { 38 })
-                    } else if is_selected {
-                        color_with_alpha(accent, if tokens.is_dark { 42 } else { 32 })
+                    let idle_a = if tokens.is_dark { 24 } else { 20 };
+                    let sel_a = if tokens.is_dark { 42 } else { 32 };
+                    let hov_a = if tokens.is_dark { 54 } else { 40 };
+                    let prs_a = if tokens.is_dark { 74 } else { 58 };
+                    let base_fill = blend_color(
+                        color_with_alpha(accent, idle_a),
+                        color_with_alpha(accent, sel_a),
+                        sel_t,
+                    );
+                    let fill = blend_color(
+                        blend_color(base_fill, color_with_alpha(accent, hov_a), hover_t),
+                        color_with_alpha(accent, prs_a),
+                        press_t,
+                    );
+                    let stroke_w = 1.0 + 0.3 * sel_t.max(hover_t) + 0.2 * press_t;
+                    let stroke_col = blend_color(
+                        color_with_alpha(accent, 110),
+                        accent,
+                        sel_t.max(hover_t).max(press_t),
+                    );
+                    let bright = if tokens.is_dark {
+                        lighten_color(accent, 0.15)
                     } else {
-                        color_with_alpha(accent, if tokens.is_dark { 24 } else { 20 })
+                        darken_color(accent, 0.12)
                     };
-                    let stroke = if pressed {
-                        Stroke::new(1.5, accent)
-                    } else if hovered {
-                        Stroke::new(1.25, accent)
-                    } else if is_selected {
-                        Stroke::new(1.3, accent)
-                    } else {
-                        Stroke::new(1.0, color_with_alpha(accent, 110))
-                    };
-                    let text_col = if hovered || pressed {
-                        if tokens.is_dark {
-                            lighten_color(accent, 0.15)
-                        } else {
-                            darken_color(accent, 0.12)
-                        }
-                    } else {
-                        accent
-                    };
-                    (fill, stroke, text_col)
+                    let text_col = blend_color(accent, bright, hover_t.max(press_t));
+                    (fill, Stroke::new(stroke_w, stroke_col), text_col, Some(accent))
                 }
                 ButtonTone::Secondary => {
                     let idle_fill = self.fill_override.unwrap_or(tokens.bg_surface_elevated);
-                    let fill = if is_selected {
-                        if pressed {
-                            color_with_alpha(sel_accent, if tokens.is_dark { 64 } else { 48 })
-                        } else if hovered {
-                            color_with_alpha(sel_accent, if tokens.is_dark { 50 } else { 36 })
-                        } else {
-                            color_with_alpha(sel_accent, if tokens.is_dark { 38 } else { 28 })
-                        }
-                    } else if pressed {
-                        tokens.pressed_surface()
-                    } else if hovered {
-                        tokens.hover_surface()
-                    } else {
-                        idle_fill
-                    };
-                    let stroke = if pressed {
-                        Stroke::new(1.4, sel_accent)
-                    } else if hovered {
-                        Stroke::new(1.15, sel_accent)
-                    } else if is_selected {
-                        Stroke::new(1.25, sel_accent)
-                    } else {
-                        Stroke::new(1.0, tokens.border_subtle)
-                    };
-                    let text_col = if is_selected || hovered || pressed {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_secondary
-                    };
-                    (fill, stroke, text_col)
+                    let sel_idle =
+                        color_with_alpha(sel_accent, if tokens.is_dark { 38 } else { 28 });
+                    let sel_hov =
+                        color_with_alpha(sel_accent, if tokens.is_dark { 52 } else { 38 });
+                    let sel_prs =
+                        color_with_alpha(sel_accent, if tokens.is_dark { 66 } else { 50 });
+
+                    let unsel_fill = blend_color(
+                        blend_color(idle_fill, tokens.hover_surface(), hover_t),
+                        tokens.pressed_surface(),
+                        press_t,
+                    );
+                    let sel_fill = blend_color(
+                        blend_color(sel_idle, sel_hov, hover_t),
+                        sel_prs,
+                        press_t,
+                    );
+                    let fill = blend_color(unsel_fill, sel_fill, sel_t);
+
+                    let active_t = sel_t.max(hover_t).max(press_t);
+                    let stroke_w = 1.0 + 0.25 * sel_t.max(hover_t) + 0.15 * press_t;
+                    let stroke_col = blend_color(tokens.border_subtle, sel_accent, active_t);
+                    let text_col = blend_color(tokens.text_secondary, tokens.text_primary, active_t);
+                    (fill, Stroke::new(stroke_w, stroke_col), text_col, None)
                 }
                 ButtonTone::Ghost => {
-                    let fill = if pressed {
-                        color_with_alpha(sel_accent, if tokens.is_dark { 58 } else { 42 })
-                    } else if is_selected {
-                        if hovered {
-                            color_with_alpha(sel_accent, if tokens.is_dark { 62 } else { 46 })
+                    let hover_tint = color_with_alpha(
+                        tokens.text_primary,
+                        if tokens.is_dark { 18 } else { 14 },
+                    );
+                    let press_fill =
+                        color_with_alpha(sel_accent, if tokens.is_dark { 58 } else { 42 });
+
+                    let (fill, stroke_col) = if self.managed_selected_bg {
+                        // Parent draws the gliding active pill; button only adds subtle hover/press tint.
+                        let unsel_hover = blend_color(Color32::TRANSPARENT, hover_tint, hover_t * (1.0 - sel_t));
+                        let fill = blend_color(unsel_hover, press_fill, press_t);
+                        let stroke_col = blend_color(Color32::TRANSPARENT, sel_accent, press_t * 0.7);
+                        (fill, stroke_col)
+                    } else {
+                        let sel_idle = self.fill_override.unwrap_or_else(|| {
+                            color_with_alpha(sel_accent, if tokens.is_dark { 46 } else { 34 })
+                        });
+                        let sel_hov =
+                            color_with_alpha(sel_accent, if tokens.is_dark { 62 } else { 46 });
+
+                        let unsel_fill = blend_color(Color32::TRANSPARENT, hover_tint, hover_t);
+                        let sel_fill = blend_color(sel_idle, sel_hov, hover_t);
+                        let fill = blend_color(
+                            blend_color(unsel_fill, sel_fill, sel_t),
+                            press_fill,
+                            press_t,
+                        );
+
+                        let stroke_col = blend_color(
+                            blend_color(
+                                Color32::TRANSPARENT,
+                                color_with_alpha(tokens.border_subtle, 220),
+                                hover_t,
+                            ),
+                            color_with_alpha(sel_accent, 150),
+                            sel_t,
+                        );
+                        let stroke_col = blend_color(stroke_col, sel_accent, press_t);
+                        (fill, stroke_col)
+                    };
+                    let stroke_w = if stroke_col.a() == 0 {
+                        0.0
+                    } else {
+                        1.0 + 0.2 * press_t
+                    };
+                    let active_t = sel_t.max(hover_t).max(press_t);
+                    let text_col = blend_color(tokens.text_secondary, tokens.text_primary, active_t);
+                    (
+                        fill,
+                        if stroke_w > 0.0 {
+                            Stroke::new(stroke_w, stroke_col)
                         } else {
-                            self.fill_override.unwrap_or_else(|| {
-                                color_with_alpha(sel_accent, if tokens.is_dark { 46 } else { 34 })
-                            })
-                        }
-                    } else if hovered {
-                        if tokens.is_dark {
-                            color_with_alpha(tokens.text_primary, 18)
-                        } else {
-                            color_with_alpha(tokens.text_primary, 14)
-                        }
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let stroke = if pressed {
-                        Stroke::new(1.2, sel_accent)
-                    } else if is_selected {
-                        Stroke::new(1.0, color_with_alpha(sel_accent, 150))
-                    } else if hovered {
-                        Stroke::new(1.0, color_with_alpha(tokens.border_subtle, 220))
-                    } else {
-                        Stroke::NONE
-                    };
-                    let text_col = if is_selected || hovered || pressed {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_secondary
-                    };
-                    (fill, stroke, text_col)
+                            Stroke::NONE
+                        },
+                        text_col,
+                        None,
+                    )
                 }
             };
 
             if let Some(override_col) = self.text_color_override {
-                text_col = if hovered || pressed {
-                    if tokens.is_dark && override_col != Color32::WHITE {
-                        lighten_color(override_col, 0.14)
-                    } else {
-                        override_col
-                    }
+                let target_col = if tokens.is_dark && override_col != Color32::WHITE {
+                    lighten_color(override_col, 0.14)
                 } else {
                     override_col
                 };
+                text_col = blend_color(override_col, target_col, hover_t.max(press_t));
             }
 
             if !enabled {
@@ -1067,16 +1146,63 @@ impl Widget for StyledButton<'_> {
             }
 
             let radius = CornerRadius::same(self.corner_radius);
-            let paint_rect = if pressed { rect.shrink(0.5) } else { rect };
+            let shrink = press_t * 0.65;
+            let paint_rect = if shrink > 0.01 {
+                rect.shrink(shrink)
+            } else {
+                rect
+            };
             let painter = ui.painter();
+
+            // Soft elevation glow behind primary/solid accent CTAs on hover
+            if enabled
+                && let Some(glow_col) = glow_accent
+            {
+                let glow_strength = if on_filled_accent {
+                    (0.22 + 0.78 * hover_t) * (1.0 - press_t * 0.6)
+                } else {
+                    hover_t * 0.45 * (1.0 - press_t * 0.5)
+                };
+                paint_elevated_glow(
+                    painter,
+                    paint_rect,
+                    radius,
+                    glow_col,
+                    glow_strength,
+                    tokens.is_dark,
+                );
+            }
+
             if fill != Color32::TRANSPARENT {
                 painter.rect_filled(paint_rect, radius, fill);
             }
+
+            // Crisp top specular highlight on filled accent buttons
+            if enabled && on_filled_accent {
+                let top_alpha = ((48.0 + 28.0 * hover_t) * (1.0 - press_t * 0.7)).round() as u8;
+                paint_top_specular_edge(painter, paint_rect, radius, top_alpha);
+            }
+
+            // One-shot glass sheen sweep on Primary CTA hover-enter
+            if let Some(sheen_p) = sheen_t {
+                paint_sheen_sweep(painter, paint_rect, radius, sheen_p, tokens.is_dark);
+            }
+
             if stroke != Stroke::NONE {
                 painter.rect_stroke(paint_rect, radius, stroke, StrokeKind::Inside);
             }
 
-            let press_y = if pressed { 1.0 } else { 0.0 };
+            // Subtle tactile click confirmation ring
+            if let Some(pulse_p) = click_t {
+                let ring_col = match self.tone {
+                    ButtonTone::Primary => tokens.accent_primary,
+                    ButtonTone::SolidAccent(c) | ButtonTone::SoftAccent(c) => c,
+                    ButtonTone::Secondary | ButtonTone::Ghost => sel_accent,
+                };
+                paint_click_ring(painter, paint_rect, radius, ring_col, pulse_p);
+            }
+
+            let press_y = press_t * 1.1;
             let text_pos = Pos2::new(
                 rect.center().x - galley.size().x * 0.5,
                 rect.center().y - galley.size().y * 0.5 + press_y,
@@ -1222,42 +1348,51 @@ fn interactive_card_with_label_id(
     let enabled = ui.is_enabled();
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), resp.id.with("card_hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), resp.id.with("card_press"), pressed, 0.075);
+    let sel_t = anim_bool(ui.ctx(), resp.id.with("card_sel"), is_selected, DURATION_FAST);
+    let click_t = click_pulse(
+        ui.ctx(),
+        resp.id.with("card_click"),
+        enabled && resp.clicked(),
+        DURATION_SLOW,
+    );
 
     let idle_fill = style.idle_fill.unwrap_or(tokens.bg_surface_elevated);
     let idle_border = style.idle_border.unwrap_or(tokens.border_subtle);
 
-    let fill = if pressed {
-        color_with_alpha(style.accent, if tokens.is_dark { 54 } else { 42 })
-    } else if is_selected {
-        color_with_alpha(
-            style.accent,
-            if hovered {
-                if tokens.is_dark { 44 } else { 34 }
-            } else if tokens.is_dark {
-                32
-            } else {
-                24
-            },
-        )
-    } else if hovered {
-        tokens.hover_surface()
-    } else {
-        idle_fill
-    };
+    let unsel_fill = blend_color(idle_fill, tokens.hover_surface(), hover_t);
+    let sel_base = color_with_alpha(style.accent, if tokens.is_dark { 32 } else { 24 });
+    let sel_hov = color_with_alpha(style.accent, if tokens.is_dark { 44 } else { 34 });
+    let sel_fill = blend_color(sel_base, sel_hov, hover_t);
+    let press_fill = color_with_alpha(style.accent, if tokens.is_dark { 54 } else { 42 });
+    let fill = blend_color(blend_color(unsel_fill, sel_fill, sel_t), press_fill, press_t);
 
-    let stroke = if pressed {
-        Stroke::new(style.selected_stroke_width.max(1.5), style.accent)
-    } else if is_selected {
-        Stroke::new(style.selected_stroke_width, style.accent)
-    } else if hovered {
-        Stroke::new(1.2, style.accent)
-    } else {
-        Stroke::new(1.0, idle_border)
-    };
+    let active_t = sel_t.max(hover_t).max(press_t);
+    let stroke_w = 1.0
+        + (style.selected_stroke_width - 1.0).max(0.0) * sel_t
+        + 0.2 * hover_t * (1.0 - sel_t)
+        + 0.25 * press_t;
+    let stroke_col = blend_color(idle_border, style.accent, active_t);
+
+    let glow_intensity = (hover_t * 0.55 + sel_t * 0.40).min(0.85) * (1.0 - press_t * 0.5);
+    if glow_intensity > 0.02 {
+        let shadow_alpha = ((if tokens.is_dark { 42.0 } else { 26.0 }) * glow_intensity).round() as u8;
+        prepared.frame.shadow = egui::Shadow {
+            offset: [0, 2],
+            blur: (8.0 + 6.0 * hover_t).round() as u8,
+            spread: 0,
+            color: color_with_alpha(style.accent, shadow_alpha),
+        };
+    }
 
     prepared.frame.fill = fill;
-    prepared.frame.stroke = stroke;
+    prepared.frame.stroke = Stroke::new(stroke_w, stroke_col);
     prepared.paint(ui);
+
+    if let Some(pulse_p) = click_t {
+        paint_click_ring(ui.painter(), resp.rect, radius, style.accent, pulse_p);
+    }
 
     let fallback_label = accessible_label.unwrap_or("");
     resp.widget_info(|| match style.selected {
@@ -1373,41 +1508,42 @@ pub fn selectable_accent_card(
     let resp = ui.allocate_rect(outer_rect, Sense::click());
     let hovered = resp.enabled() && resp.hovered();
     let pressed = resp.enabled() && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), resp.id.with("acard_hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), resp.id.with("acard_press"), pressed, 0.075);
+    let sel_t = anim_bool(ui.ctx(), resp.id.with("acard_sel"), selected, DURATION_FAST);
+    let muted_t = anim_bool(ui.ctx(), resp.id.with("acard_muted"), muted, DURATION_FAST);
 
-    let fill = if muted {
-        if hovered {
-            tokens.hover_surface()
-        } else {
-            color_with_alpha(tokens.bg_surface, 150)
-        }
-    } else if pressed {
-        color_with_alpha(accent, 52)
-    } else if selected {
-        color_with_alpha(accent, if hovered { 44 } else { 34 })
-    } else if hovered {
-        tokens.hover_surface()
-    } else {
-        tokens.bg_surface_elevated
-    };
-    let border = if selected || pressed {
-        Stroke::new(1.5, accent)
-    } else if hovered {
-        Stroke::new(1.2, accent)
-    } else if muted {
-        Stroke::new(1.0, tokens.border_subtle)
-    } else {
-        Stroke::new(1.0, color_with_alpha(accent, 75))
-    };
-    let strip_color = if muted { tokens.text_muted } else { accent };
+    let active_fill = blend_color(
+        blend_color(tokens.bg_surface_elevated, tokens.hover_surface(), hover_t),
+        blend_color(
+            color_with_alpha(accent, 34),
+            color_with_alpha(accent, 44),
+            hover_t,
+        ),
+        sel_t,
+    );
+    let active_fill = blend_color(active_fill, color_with_alpha(accent, 52), press_t);
+    let muted_fill = blend_color(
+        color_with_alpha(tokens.bg_surface, 150),
+        tokens.hover_surface(),
+        hover_t,
+    );
+    let fill = blend_color(active_fill, muted_fill, muted_t);
+
+    let idle_border = blend_color(color_with_alpha(accent, 75), tokens.border_subtle, muted_t);
+    let border_col = blend_color(idle_border, accent, sel_t.max(hover_t).max(press_t));
+    let border_w = 1.0 + 0.5 * sel_t.max(press_t) + 0.2 * hover_t * (1.0 - sel_t);
+    let strip_color = blend_color(accent, tokens.text_muted, muted_t);
 
     prepared.frame.fill = fill;
-    prepared.frame.stroke = border;
+    prepared.frame.stroke = Stroke::new(border_w, border_col);
     prepared.paint(ui);
 
     let rect = resp.rect;
+    let strip_w = 3.5 + 0.9 * sel_t.max(hover_t * 0.6);
     let strip_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 1.0, rect.top() + 4.0),
-        Pos2::new(rect.left() + 4.5, rect.bottom() - 4.0),
+        Pos2::new(rect.left() + 1.0 + strip_w, rect.bottom() - 4.0),
     );
     ui.painter()
         .rect_filled(strip_rect, CornerRadius::same(2), strip_color);
@@ -1436,6 +1572,16 @@ pub fn pill_chip(
     accent: Color32,
 ) -> Response {
     let enabled = ui.is_enabled();
+    let chip_anim_id = ui.make_persistent_id(("pill_chip_anim", label));
+    let active_t = anim_bool(ui.ctx(), chip_anim_id.with("active"), active, DURATION_FAST);
+    let dot_pop = anim_bool_eased(
+        ui.ctx(),
+        chip_anim_id.with("dot_pop"),
+        active,
+        DURATION_MEDIUM,
+        ease_out_back_subtle,
+    );
+
     let display = if active {
         label.strip_prefix("+ ").unwrap_or(label)
     } else {
@@ -1447,7 +1593,7 @@ pub fn pill_chip(
         .layout_no_wrap(display.to_string(), font_id, Color32::PLACEHOLDER);
 
     let pad = Vec2::new(10.0, 5.0);
-    let dot_space = if active { 13.0 } else { 0.0 };
+    let dot_space = 13.0 * active_t;
     let desired_size = Vec2::new(
         pad.x * 2.0 + dot_space + galley.size().x,
         (pad.y * 2.0 + galley.size().y).max(24.0),
@@ -1457,33 +1603,39 @@ pub fn pill_chip(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label));
 
     let radius = CornerRadius::same(16);
-    if ui.is_rect_visible(rect) {
-        let hovered = enabled && resp.hovered();
-        let pressed = enabled && resp.is_pointer_button_down_on();
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), resp.id.with("chip_hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), resp.id.with("chip_press"), pressed, 0.075);
+    let activate_pulse = click_pulse(
+        ui.ctx(),
+        resp.id.with("chip_activate"),
+        enabled && resp.clicked() && !active,
+        DURATION_SLOW,
+    );
 
-        let mut fill = if pressed {
-            color_with_alpha(accent, if active { 76 } else { 42 })
-        } else if active {
-            color_with_alpha(accent, if hovered { 58 } else { 42 })
-        } else if hovered {
-            color_with_alpha(accent, 22)
-        } else {
-            tokens.bg_surface_elevated
-        };
-        let mut stroke = if pressed {
-            Stroke::new(1.5, accent)
-        } else if active {
-            Stroke::new(1.25, accent)
-        } else if hovered {
-            Stroke::new(1.1, accent)
-        } else {
-            Stroke::new(1.0, tokens.border_subtle)
-        };
-        let mut text_color = if active || hovered || pressed {
-            tokens.text_primary
-        } else {
-            tokens.text_secondary
-        };
+    if ui.is_rect_visible(rect) {
+        let unsel_fill = blend_color(
+            tokens.bg_surface_elevated,
+            color_with_alpha(accent, 22),
+            hover_t,
+        );
+        let sel_fill = blend_color(
+            color_with_alpha(accent, 42),
+            color_with_alpha(accent, 58),
+            hover_t,
+        );
+        let press_fill = blend_color(
+            color_with_alpha(accent, 42),
+            color_with_alpha(accent, 76),
+            active_t,
+        );
+        let mut fill = blend_color(blend_color(unsel_fill, sel_fill, active_t), press_fill, press_t);
+
+        let highlight_t = active_t.max(hover_t).max(press_t);
+        let stroke_w = 1.0 + 0.25 * active_t + 0.1 * hover_t * (1.0 - active_t) + 0.25 * press_t;
+        let mut stroke = Stroke::new(stroke_w, blend_color(tokens.border_subtle, accent, highlight_t));
+        let mut text_color = blend_color(tokens.text_secondary, tokens.text_primary, highlight_t);
 
         if !enabled {
             fill = fill.gamma_multiply(0.45);
@@ -1491,15 +1643,45 @@ pub fn pill_chip(
             text_color = text_color.gamma_multiply(0.48);
         }
 
-        let paint_rect = if pressed { rect.shrink(0.5) } else { rect };
-        let press_y = if pressed { 1.0 } else { 0.0 };
+        let shrink = press_t * 0.6;
+        let paint_rect = if shrink > 0.01 {
+            rect.shrink(shrink)
+        } else {
+            rect
+        };
+        let press_y = press_t * 1.0;
         let painter = ui.painter();
+
+        if enabled && active_t > 0.05 {
+            paint_elevated_glow(
+                painter,
+                paint_rect,
+                radius,
+                accent,
+                active_t * 0.35 * (1.0 - press_t * 0.5),
+                tokens.is_dark,
+            );
+        }
+
         painter.rect_filled(paint_rect, radius, fill);
         painter.rect_stroke(paint_rect, radius, stroke, StrokeKind::Inside);
 
-        if active {
+        if dot_pop > 0.02 {
             let dot_center = Pos2::new(rect.left() + pad.x + 3.5, rect.center().y + press_y);
-            painter.circle_filled(dot_center, 3.2, accent);
+            let dot_alpha = (255.0 * active_t.clamp(0.0, 1.0)).round() as u8;
+            painter.circle_filled(dot_center, 3.2 * dot_pop.max(0.0), color_with_alpha(accent, dot_alpha));
+            if let Some(p) = activate_pulse {
+                let ring_alpha = ((1.0 - p) * 180.0).round() as u8;
+                painter.circle_stroke(
+                    dot_center,
+                    3.2 + p * 7.5,
+                    Stroke::new(1.3, color_with_alpha(accent, ring_alpha)),
+                );
+            }
+        }
+
+        if let Some(p) = activate_pulse {
+            paint_click_ring(painter, paint_rect, radius, accent, p);
         }
 
         let text_pos = Pos2::new(
@@ -1525,6 +1707,7 @@ pub fn status_color(tokens: &ThemeTokens, status: MissionStatus) -> Color32 {
 
 pub fn status_pill(ui: &mut Ui, tokens: &ThemeTokens, status: MissionStatus) {
     let color = status_color(tokens, status);
+    let is_live = matches!(status, MissionStatus::Dispatched | MissionStatus::Reviewing);
     Frame::new()
         .fill(color_with_alpha(color, 32))
         .stroke(Stroke::new(1.0, color_with_alpha(color, 110)))
@@ -1534,7 +1717,7 @@ pub fn status_pill(ui: &mut Ui, tokens: &ThemeTokens, status: MissionStatus) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(7.0, 7.0), Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 3.2, color);
+                paint_pulsing_status_dot(ui, dot_rect.center(), 3.2, color, is_live);
                 ui.label(
                     RichText::new(status.badge_text())
                         .size(10.5)
@@ -1609,6 +1792,27 @@ pub fn animated_progress_bar(
     if clamped > 0.01 {
         let fill_w = (rect.width() * clamped).max(height.min(rect.width()));
         let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+        if clamped >= 0.995 && motion_enabled(ui.ctx()) {
+            paint_elevated_glow(painter, fill_rect, radius, color, 0.55, tokens.is_dark);
+        }
         painter.rect_filled(fill_rect, radius, color);
+
+        // Subtle luminous leading tip highlight while progressing, or gentle celebration sheen at 100%
+        if clamped < 0.99 {
+            let tip_center = Pos2::new(
+                (fill_rect.right() - height * 0.45).max(fill_rect.left() + height * 0.4),
+                fill_rect.center().y,
+            );
+            painter.circle_filled(
+                tip_center,
+                (height * 0.34).max(1.8),
+                color_with_alpha(Color32::WHITE, 120),
+            );
+        } else if motion_enabled(ui.ctx()) {
+            let phase = pulse_wave(ui.ctx(), 2.6);
+            if phase < 0.45 {
+                paint_sheen_sweep(painter, fill_rect, radius, phase / 0.45, tokens.is_dark);
+            }
+        }
     }
 }
