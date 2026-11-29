@@ -752,6 +752,25 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
 
     // 1. Fresh Tab traversal starts in visual left-to-right order across the Top Bar,
     //    then moves top-to-bottom into the Left Rail.
+    // Also verify left-rail layout integrity: PR cards never overlap and bottom nav fits inside viewport.
+    let pr_cards: Vec<egui::Rect> = harness
+        .query_all_by_label_contains("PR Review: ")
+        .map(|n| n.rect())
+        .collect();
+    assert!(pr_cards.len() >= 2, "expected at least two seeded PR cards");
+    assert!(
+        pr_cards[0].bottom() <= pr_cards[1].top(),
+        "Selected PR card ({:?}) must not overlap the next PR card ({:?})",
+        pr_cards[0],
+        pr_cards[1]
+    );
+    let mcp_btn_rect = harness.get_by_label("MCP Server").rect();
+    assert!(
+        mcp_btn_rect.bottom() <= harness.ctx.content_rect().bottom(),
+        "MCP Server nav button ({:?}) must stay within viewport bottom ({})",
+        mcp_btn_rect,
+        harness.ctx.content_rect().bottom()
+    );
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(

@@ -327,13 +327,20 @@ pub fn render_left_rail(
                                 });
                                 finalize_interactive_response(ui, &card_resp, radius, tokens, false);
 
-                                // Render the delete button AFTER the card interaction so it sits on top
-                                // in hit-testing and follows the card cleanly in keyboard Tab order.
+                                // Render the delete button AFTER the card interaction via `new_child`
+                                // so it sits on top in hit-testing, follows the card cleanly in Tab order,
+                                // and does NOT rewind the parent Ui's vertical cursor (unlike `ui.put`).
                                 let mut delete_clicked = false;
                                 if let Some(slot) = delete_slot_rect {
-                                    let del_resp = ui
-                                        .put(
-                                            slot,
+                                    let mut del_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(slot).layout(
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::TopDown,
+                                            ),
+                                        ),
+                                    );
+                                    let del_resp = del_ui
+                                        .add(
                                             StyledButton::new(tokens, "×", ButtonTone::Ghost)
                                                 .font_size(12.0)
                                                 .text_color(tokens.text_muted)
@@ -364,46 +371,41 @@ pub fn render_left_rail(
 
             // 3. Pinned bottom navigation buttons in natural top-to-bottom visual & Tab order:
             // My Repos -> My Templates -> MCP Server
-            let footer_h = 122.0;
-            let extra_gap = (ui.available_height() - footer_h).max(0.0);
-            if extra_gap > 0.0 {
-                ui.add_space(extra_gap);
-            }
-            ui.separator();
-            ui.add_space(6.0);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.separator();
 
-            if nav_button(
-                ui,
-                tokens,
-                &format!("My Repos ({})", repos.len()),
-                in_repos_view,
-            )
-            .clicked()
-            {
-                actions.open_repos = true;
-            }
-            ui.add_space(6.0);
+                if nav_button(
+                    ui,
+                    tokens,
+                    &format!("My Repos ({})", repos.len()),
+                    in_repos_view,
+                )
+                .clicked()
+                {
+                    actions.open_repos = true;
+                }
 
-            if nav_button(
-                ui,
-                tokens,
-                &format!("My Templates ({})", templates.len()),
-                in_templates_view,
-            )
-            .clicked()
-            {
-                actions.open_templates = true;
-            }
-            ui.add_space(6.0);
+                if nav_button(
+                    ui,
+                    tokens,
+                    &format!("My Templates ({})", templates.len()),
+                    in_templates_view,
+                )
+                .clicked()
+                {
+                    actions.open_templates = true;
+                }
 
-            let dot_color = match mcp_status {
-                Some(ServerStatus::Running(_)) => tokens.accent_mint,
-                Some(ServerStatus::PortBusy(_)) => tokens.accent_coral,
-                Some(ServerStatus::Stopped) | None => tokens.text_muted,
-            };
-            if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color).clicked() {
-                actions.open_mcp = true;
-            }
+                let dot_color = match mcp_status {
+                    Some(ServerStatus::Running(_)) => tokens.accent_mint,
+                    Some(ServerStatus::PortBusy(_)) => tokens.accent_coral,
+                    Some(ServerStatus::Stopped) | None => tokens.text_muted,
+                };
+                if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color).clicked() {
+                    actions.open_mcp = true;
+                }
+            });
         });
 
     set_focus_region_bounds(ui.ctx(), None, Some(panel_resp.response.rect.right()));
