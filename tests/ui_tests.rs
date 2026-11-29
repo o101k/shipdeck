@@ -1324,7 +1324,17 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
 
         let second_id = harness.state().data.missions[1].id;
 
-        // Initial seeded selection: PR #1 is selected and active PR banner is visible.
+        let count_labels_containing = |h: &Harness<'_, SquadDeckApp>, needle: &str| {
+            h.query_all_by_role(egui::accesskit::Role::Label)
+                .filter(|n| {
+                    n.accesskit_node()
+                        .value()
+                        .is_some_and(|v| v.contains(needle))
+                })
+                .count()
+        };
+
+        // Initial seeded selection: PR #1 is selected in sidebar and shown in the wizard stepper pill.
         assert_eq!(
             harness
                 .get_by_label(pr1_label)
@@ -1333,7 +1343,15 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             Some(egui::accesskit::Toggled::True),
             "First PR should initially be selected in the sidebar"
         );
-        assert!(harness.query_by_label("ACTIVE PR").is_some());
+        assert!(
+            count_labels_containing(&harness, "Stripe webhook") >= 2,
+            "Active PR title should appear in both the sidebar card and the wizard stepper pill"
+        );
+        assert_eq!(
+            count_labels_containing(&harness, "Accessible auth modal"),
+            1,
+            "Unselected PR title should only appear in the sidebar"
+        );
 
         // Select PR #2 in the sidebar -> updates state and persists to settings.
         harness.get_by_label(pr2_label).click();
@@ -1342,6 +1360,15 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         assert_eq!(
             harness.state().data.settings.selected_mission_id,
             Some(second_id)
+        );
+        assert!(
+            count_labels_containing(&harness, "Accessible auth modal") >= 2,
+            "Newly selected PR title should appear in both sidebar and wizard stepper pill"
+        );
+        assert_eq!(
+            count_labels_containing(&harness, "Stripe webhook"),
+            1,
+            "Previously selected PR title should no longer appear in the wizard stepper pill"
         );
         assert_eq!(
             harness
@@ -1389,12 +1416,14 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             ("My Templates (5)", MainView::Templates),
             ("MCP Server", MainView::McpServer),
         ] {
-            harness.get_by_label(nav_label).click();
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, nav_label)
+                .click();
             harness.run();
             assert_eq!(harness.state().main_view, expected_view);
             assert_eq!(
                 harness
-                    .get_by_label(nav_label)
+                    .get_by_role_and_label(egui::accesskit::Role::Button, nav_label)
                     .accesskit_node()
                     .toggled(),
                 Some(egui::accesskit::Toggled::True),
