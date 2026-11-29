@@ -16,6 +16,9 @@ use super::widgets::{ButtonTone, StyledButton, badge_pill, restore_focus_id, sho
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
+    GoToHome,
+    GoToSquadDeck,
+    GoToPortsConfig,
     NewPrReview,
     CopyPromptAndWrite,
     CopyFullPrompt,
@@ -300,7 +303,7 @@ pub fn render_command_palette(
                         let mut title_label_id = None;
                         prepared.content_ui.horizontal(|ui| {
                             let cat_color = match entry.category {
-                                "ACTION" => tokens.accent_primary,
+                                "APP" | "ACTION" => tokens.accent_primary,
                                 "PR" => tokens.accent_sky,
                                 "REPO" => tokens.accent_mint,
                                 "TEMPLATE" => tokens.accent_amber,
@@ -493,6 +496,24 @@ fn highlighted_layout_job(
 
 fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     let mut out = vec![
+        PaletteEntry {
+            category: "APP",
+            title: "Go to Apps Home".to_string(),
+            subtitle: "All Apps".to_string(),
+            action: PaletteAction::GoToHome,
+        },
+        PaletteEntry {
+            category: "APP",
+            title: "Open SquadDeck".to_string(),
+            subtitle: "PR Reviews & Agent Squads".to_string(),
+            action: PaletteAction::GoToSquadDeck,
+        },
+        PaletteEntry {
+            category: "APP",
+            title: "Open PortsConfig".to_string(),
+            subtitle: "Kill Local TCP Port".to_string(),
+            action: PaletteAction::GoToPortsConfig,
+        },
         PaletteEntry {
             category: "ACTION",
             title: "New PR Review (Step 1)".to_string(),

@@ -5,7 +5,6 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use uuid::Uuid;
 
-use squaddeck::SquadDeckApp;
 use squaddeck::app::MainView;
 use squaddeck::model::{
     AgentReport, AutonomyLevel, FindingSeverity, MissionStatus, OutputTab, ReportFinding,
@@ -14,6 +13,7 @@ use squaddeck::model::{
 use squaddeck::storage::StorageManager;
 use squaddeck::ui::left_rail::SidebarFilter;
 use squaddeck::ui::wizard::WizardStep;
+use squaddeck::{ActiveApp, SquadDeckApp};
 
 struct TempDir {
     path: PathBuf,
@@ -33,9 +33,24 @@ impl Drop for TempDir {
     }
 }
 
-fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
+fn new_home_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
     let storage = StorageManager::with_root(&tmp.path);
     let app = SquadDeckApp::new(storage);
+    Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(
+            |ui, app| {
+                app.render_in_ui(ui);
+            },
+            app,
+        )
+}
+
+fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
+    let storage = StorageManager::with_root(&tmp.path);
+    let mut app = SquadDeckApp::new(storage);
+    app.active_app = ActiveApp::SquadDeck;
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
         .with_accessibility_check(true)
@@ -666,7 +681,27 @@ fn keyboard_navigation_focus_activation_and_step_shortcuts() {
 #[test]
 fn accessibility_audit_passes_across_all_views_and_hover_states() {
     let tmp = TempDir::new("a11y_audit_ui");
-    let mut harness = new_test_harness(&tmp);
+    let mut harness = new_home_harness(&tmp);
+
+    // Home tile screen (Dark + hover on tile)
+    harness.check_accessibility();
+    harness.get_by_label("Open PortsConfig").hover();
+    harness.step();
+    harness.check_accessibility();
+
+    // PortsConfig sub-app + validation error state
+    harness.get_by_label("Open PortsConfig").click();
+    harness.run();
+    harness.check_accessibility();
+    harness.state_mut().ports_state.port_input = "0".to_string();
+    harness.run();
+    harness.get_by_label("Kill Port").click();
+    harness.run();
+    harness.check_accessibility();
+
+    // Switch to SquadDeck via top bar
+    harness.get_by_label("Switch to SquadDeck").click();
+    harness.run();
 
     // Step 3 (Dark) + hover on primary CTA & Daily Momentum pill
     harness.check_accessibility();
@@ -775,31 +810,52 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
+        harness.get_by_label("Apps").is_focused(),
+        "First Tab stop should be the leftmost top-bar switcher pill (Apps)"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Switch to SquadDeck").is_focused(),
+        "Second Tab stop should be Switch to SquadDeck"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.get_by_label("Switch to PortsConfig").is_focused(),
+        "Third Tab stop should be Switch to PortsConfig"
+    );
+
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
         harness
             .get_by_label("Daily PR review goal: 0 of 5")
             .is_focused(),
-        "First Tab stop should be the leftmost top-bar pill (Daily Momentum)"
+        "Fourth Tab stop should be the Daily Momentum pill"
     );
 
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
         harness.get_by_label("Focus 15:00").is_focused(),
-        "Second Tab stop should be Focus timer"
+        "Fifth Tab stop should be Focus timer"
     );
 
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
         harness.get_by_label("15m").is_focused(),
-        "Third Tab stop should be sprint duration"
+        "Sixth Tab stop should be sprint duration"
     );
 
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
         harness.get_by_label("Dark").is_focused(),
-        "Fourth Tab stop should be the rightmost top-bar pill (Theme toggle)"
+        "Seventh Tab stop should be the rightmost top-bar pill (Theme toggle)"
     );
 
     harness.key_press(egui::Key::Tab);
@@ -1016,9 +1072,7 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     harness.key_press(egui::Key::F6);
     harness.run();
     assert!(
-        harness
-            .get_by_label("Daily PR review goal: 0 of 5")
-            .is_focused(),
+        harness.get_by_label("Apps").is_focused(),
         "F6 from MainForm should jump to TopBar workspace"
     );
 
@@ -1181,6 +1235,27 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
         style.animation_time = 0.2;
     });
     harness.run();
+
+    // 0. Home -> PortsConfig -> SquadDeck app switching transitions & PortsConfig validation shake.
+    assert_eq!(harness.state().active_app, ActiveApp::Home);
+    harness.get_by_label("Open PortsConfig").click();
+    let ports_steps = harness.run();
+    assert!(
+        ports_steps >= 3,
+        "Home -> PortsConfig app transition should animate over multiple frames, got {ports_steps}"
+    );
+    assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
+    harness.state_mut().ports_state.port_input = "not-a-port".to_string();
+    harness.run();
+    harness.get_by_label("Kill Port").click();
+    let ports_shake_steps = harness.run();
+    assert!(
+        ports_shake_steps >= 4,
+        "PortsConfig validation shake should animate and settle, got {ports_shake_steps}"
+    );
+    harness.get_by_label("Switch to SquadDeck").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::SquadDeck);
 
     // 1. Dark <-> Light theme crossfade animates across multiple frames and settles cleanly.
     harness.get_by_label("Dark").click();
@@ -1526,5 +1601,108 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
         harness.check_accessibility();
     }
+}
+
+#[test]
+fn multi_app_home_launcher_navigation_and_ports_config_flow() {
+    let tmp = TempDir::new("multi_app_dashboard");
+    let mut harness = new_home_harness(&tmp);
+    harness.run();
+
+    // 1. App launches on the Home multi-app tile screen (no SquadDeck sidebar yet).
+    assert_eq!(harness.state().active_app, ActiveApp::Home);
+    assert!(harness.query_by_label("Your Apps").is_some());
+    assert!(harness.query_by_label("Open SquadDeck").is_some());
+    assert!(harness.query_by_label("Open PortsConfig").is_some());
+    assert!(harness.query_by_label("+ New PR Review").is_none());
+
+    // Tiles do not overlap horizontally and align cleanly side by side.
+    let sd_rect = harness.get_by_label("Open SquadDeck").rect();
+    let pc_rect = harness.get_by_label("Open PortsConfig").rect();
+    assert!(
+        sd_rect.right() <= pc_rect.left(),
+        "SquadDeck tile ({sd_rect:?}) and PortsConfig tile ({pc_rect:?}) should sit side by side without overlapping"
+    );
+
+    // ArrowRight / ArrowLeft move focus between app tiles.
+    harness.get_by_label("Open SquadDeck").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(harness.get_by_label("Open PortsConfig").is_focused());
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    assert!(harness.get_by_label("Open SquadDeck").is_focused());
+
+    // 2. Click PortsConfig tile -> opens PortsConfig in the same window and focuses Port Number.
+    harness.get_by_label("Open PortsConfig").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
+    assert!(harness.query_by_label("Kill a Port").is_some());
+    assert!(
+        harness.get_by_label("Port Number").is_focused(),
+        "Opening PortsConfig should immediately focus the Port Number input"
+    );
+
+    // 3. Invalid port submission displays an inline validation error and returns focus to Port Number.
+    harness.state_mut().ports_state.port_input = "0".to_string();
+    harness.run();
+    harness.get_by_label("Kill Port").click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("Enter a valid port number between 1 and 65535.")
+            .is_some()
+    );
+    assert!(harness.get_by_label("Port Number").is_focused());
+
+    // 4. Quick-fill chip populates the input and clears validation error.
+    harness.get_by_label("Use port 3000").click();
+    harness.run();
+    assert_eq!(harness.state().ports_state.port_input, "3000");
+    assert!(harness.state().ports_state.validation_error.is_none());
+    assert!(harness.get_by_label("Port Number").is_focused());
+
+    // 5. F6 cycles cleanly between MainForm and TopBar even when no sidebar is rendered.
+    harness.key_press(egui::Key::F6);
+    harness.run();
+    assert!(harness.get_by_label("Apps").is_focused());
+    harness.key_press(egui::Key::F6);
+    harness.run();
+    assert!(harness.get_by_label("Port Number").is_focused());
+
+    // 6. Navigate back to Home via <- All Apps, then into SquadDeck via its tile.
+    harness.get_by_label("<- All Apps").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::Home);
+    assert!(harness.get_by_label("Open SquadDeck").is_focused());
+
+    harness.get_by_label("Open SquadDeck").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::SquadDeck);
+    assert!(harness.query_by_label("+ New PR Review").is_some());
+
+    // 7. Top bar switcher lets you jump directly between sub-apps while preserving state.
+    harness.get_by_label("Switch to PortsConfig").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
+    assert_eq!(
+        harness.state().ports_state.port_input, "3000",
+        "PortsConfig input state should persist across sub-app switches"
+    );
+
+    // 8. Command palette can jump between apps from anywhere.
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    harness.state_mut().command_palette.query = "Go to Apps Home".to_string();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::Home);
+
+    harness.check_accessibility();
 }
 
