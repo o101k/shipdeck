@@ -95,6 +95,7 @@ impl FeedbackEngine {
                 1 => ParticleShape::Ribbon,
                 _ => ParticleShape::Spark,
             };
+            let init_angle = self.next_f32() * std::f32::consts::TAU;
             self.particles.push(Particle {
                 pos: origin,
                 vel,
@@ -102,7 +103,7 @@ impl FeedbackEngine {
                 size,
                 age: 0.0,
                 lifetime,
-                angle: self.next_f32() * std::f32::consts::TAU,
+                angle: init_angle,
                 angular_vel: spin,
                 shape,
             });
