@@ -47,6 +47,15 @@ pub struct SimpleTemplatesState {
     confirm_delete_gen: u64,
 }
 
+impl SimpleTemplatesState {
+    pub fn with_selected(selected_template_id: Option<Uuid>) -> Self {
+        Self {
+            selected_template_id,
+            ..Default::default()
+        }
+    }
+}
+
 pub struct SimpleTemplatesActions {
     pub dirty: bool,
     pub toast: Option<(String, Color32)>,

@@ -35,6 +35,15 @@ pub struct SimpleReposState {
     confirm_delete_gen: u64,
 }
 
+impl SimpleReposState {
+    pub fn with_selected(selected_repo_id: Option<Uuid>) -> Self {
+        Self {
+            selected_repo_id,
+            ..Default::default()
+        }
+    }
+}
+
 pub struct SimpleReposActions {
     pub dirty: bool,
     pub toast: Option<(String, Color32)>,

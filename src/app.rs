@@ -111,14 +111,9 @@ impl SquadDeckApp {
             feedback.push_toast(warn, Color32::from_rgb(0xF5, 0x9E, 0x0B));
         }
 
-        let repos_state = SimpleReposState {
-            selected_repo_id: data.repos.first().map(|r| r.id),
-            ..Default::default()
-        };
-        let templates_state = SimpleTemplatesState {
-            selected_template_id: data.templates.first().map(|t| t.id),
-            ..Default::default()
-        };
+        let repos_state = SimpleReposState::with_selected(data.repos.first().map(|r| r.id));
+        let templates_state =
+            SimpleTemplatesState::with_selected(data.templates.first().map(|t| t.id));
 
         let known_missions_mtime = file_mtime(&storage.missions_index_path());
         let known_stats_mtime = file_mtime(&storage.stats_path());
