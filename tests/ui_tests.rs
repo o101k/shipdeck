@@ -1897,3 +1897,124 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
     harness.check_accessibility();
 }
 
+#[test]
+fn rich_text_editor_command_a_selects_entire_multiline_document() {
+    let tmp = TempDir::new("rich_editor_select_all_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // Open Wizard Step 1 -> + Add a New Repo to access a multi-block WYSIWYG rich editor
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.get_by_label("+ Add a New Repo").click();
+    harness.run();
+
+    let initial_md = "## Checks\n- Run tests\n- Verify auth";
+    harness.state_mut().wizard_state.new_repo_guidance = initial_md.to_string();
+    harness.run();
+
+    // Focus the middle block (block 2) and press Cmd/Ctrl+A
+    let block2 = harness.get_by_label("New Repo Verification Guidance (block 2)");
+    block2.scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("New Repo Verification Guidance (block 2)")
+        .click();
+    harness.run();
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+
+    // 1. Copy while all blocks are selected copies the entire multi-block Markdown document
+    harness.event(egui::Event::Copy);
+    harness.step();
+    assert!(
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == initial_md)),
+        "Cmd/Ctrl+A followed by Copy should copy the full multi-block document, got: {:?}",
+        harness.output().platform_output.commands
+    );
+
+    // 2. Formatting while still selected applies across all blocks (Cmd/Ctrl+B)
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    harness.run();
+    assert_eq!(
+        harness.state().wizard_state.new_repo_guidance,
+        "## **Checks**\n- **Run tests**\n- **Verify auth**"
+    );
+
+    // 3. Backspace while all blocks are selected clears the entire document (not just one line)
+    harness.key_press(egui::Key::Backspace);
+    harness.run();
+    assert_eq!(harness.state().wizard_state.new_repo_guidance, "");
+
+    // 4. Typing after Cmd/Ctrl+A replaces all blocks with the new text
+    harness.state_mut().wizard_state.new_repo_guidance = "Line one\nLine two\nLine three".to_string();
+    harness.run();
+    harness
+        .get_by_label("New Repo Verification Guidance (block 3)")
+        .click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.event(egui::Event::Text("Fresh start".to_string()));
+    harness.run();
+    assert_eq!(harness.state().wizard_state.new_repo_guidance, "Fresh start");
+
+    // 5. Pasting after Cmd/Ctrl+A replaces the entire document with parsed multi-block Markdown
+    harness.state_mut().wizard_state.new_repo_guidance = "Alpha\nBeta\nGamma".to_string();
+    harness.run();
+    harness
+        .get_by_label("New Repo Verification Guidance (block 2)")
+        .click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.event(egui::Event::Paste("# Title\n- Bullet one".to_string()));
+    harness.run();
+    assert_eq!(
+        harness.state().wizard_state.new_repo_guidance,
+        "# Title\n- Bullet one"
+    );
+
+    // 6. Cut after Cmd/Ctrl+A copies the entire document and clears every block
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.event(egui::Event::Cut);
+    harness.step();
+    assert!(
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == "# Title\n- Bullet one")),
+        "Cmd/Ctrl+A followed by Cut should copy the full multi-block document"
+    );
+    harness.run();
+    assert_eq!(harness.state().wizard_state.new_repo_guidance, "");
+
+    // 7. ArrowRight collapses the whole-document selection to the end so Backspace deletes one char
+    harness.state_mut().wizard_state.new_repo_guidance = "First\nSecond".to_string();
+    harness.run();
+    harness
+        .get_by_label("New Repo Verification Guidance (block 2)")
+        .click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    harness.key_press(egui::Key::Backspace);
+    harness.run();
+    assert_eq!(
+        harness.state().wizard_state.new_repo_guidance,
+        "First\nSecon"
+    );
+
+    harness.check_accessibility();
+}
+

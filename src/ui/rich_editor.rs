@@ -503,16 +503,7 @@ impl RichDoc {
         let Some(block) = self.blocks.get_mut(block_idx) else {
             return;
         };
-        let same = matches!(
-            (&block.kind, &target),
-            (BlockKind::Heading(_), BlockKind::Heading(_))
-                | (BlockKind::BulletItem, BlockKind::BulletItem)
-                | (BlockKind::NumberedItem, BlockKind::NumberedItem)
-                | (BlockKind::CheckItem { .. }, BlockKind::CheckItem { .. })
-                | (BlockKind::Quote, BlockKind::Quote)
-                | (BlockKind::CodeBlock { .. }, BlockKind::CodeBlock { .. })
-        );
-        if same {
+        if same_block_kind(&block.kind, &target) {
             block.kind = BlockKind::Paragraph;
         } else {
             if matches!(target, BlockKind::CodeBlock { .. }) {
@@ -521,6 +512,117 @@ impl RichDoc {
                 }
             }
             block.kind = target;
+        }
+    }
+
+    /// Resets the document to a single empty plain paragraph.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Replaces the entire document with a single plain paragraph containing `text`
+    /// styled uniformly with `style`.
+    pub fn replace_all_with_text(&mut self, text: &str, style: InlineStyle) {
+        let len = text.chars().count();
+        self.blocks = vec![RichBlock {
+            kind: BlockKind::Paragraph,
+            text: text.to_string(),
+            styles: vec![style; len],
+        }];
+    }
+
+    /// Replaces the entire document by parsing pasted Markdown text.
+    pub fn replace_all_with_markdown(&mut self, md: &str) {
+        let normalized = md.replace("\r\n", "\n").replace('\r', "\n");
+        *self = Self::from_markdown(&normalized);
+    }
+
+    /// Computes the effective inline style across the entire document (ignoring code blocks
+    /// and empty blocks). A flag is `true` only when at least one non-code character exists
+    /// and every such character has that flag enabled.
+    pub fn effective_inline_style_all(&self) -> InlineStyle {
+        let mut any_chars = false;
+        let mut all_bold = true;
+        let mut all_italic = true;
+        let mut all_code = true;
+        for block in &self.blocks {
+            if matches!(block.kind, BlockKind::CodeBlock { .. }) {
+                continue;
+            }
+            for &style in &block.styles {
+                any_chars = true;
+                all_bold &= style.bold;
+                all_italic &= style.italic;
+                all_code &= style.code;
+            }
+        }
+        if any_chars {
+            InlineStyle {
+                bold: all_bold,
+                italic: all_italic,
+                code: all_code,
+            }
+        } else {
+            InlineStyle::default()
+        }
+    }
+
+    /// Toggles an inline style across every non-code block in the document.
+    /// Returns the new target state (`true` = turned on, `false` = turned off).
+    pub fn toggle_inline_style_all(&mut self, kind: InlineToggle) -> bool {
+        let mut any_chars = false;
+        let mut all_on = true;
+        for block in &self.blocks {
+            if matches!(block.kind, BlockKind::CodeBlock { .. }) {
+                continue;
+            }
+            for &s in &block.styles {
+                any_chars = true;
+                if !kind.get(s) {
+                    all_on = false;
+                }
+            }
+        }
+        let target = !any_chars || !all_on;
+        for block in &mut self.blocks {
+            if matches!(block.kind, BlockKind::CodeBlock { .. }) {
+                continue;
+            }
+            for s in &mut block.styles {
+                kind.set(s, target);
+            }
+        }
+        target
+    }
+
+    /// Toggles the block kind across the entire document.
+    /// If every block already matches `target`, all blocks revert to `Paragraph`;
+    /// otherwise all blocks convert to `target` (merging into a single block for `CodeBlock`).
+    pub fn toggle_block_kind_all(&mut self, target: BlockKind) {
+        let all_same = !self.blocks.is_empty()
+            && self
+                .blocks
+                .iter()
+                .all(|b| same_block_kind(&b.kind, &target));
+        if all_same {
+            for block in &mut self.blocks {
+                block.kind = BlockKind::Paragraph;
+            }
+            return;
+        }
+
+        if matches!(target, BlockKind::CodeBlock { .. }) {
+            let combined = self
+                .blocks
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.blocks = vec![RichBlock::plain(target, combined)];
+        } else {
+            for block in &mut self.blocks {
+                block.kind = target.clone();
+            }
         }
     }
 
@@ -558,6 +660,8 @@ struct RichEditorUiState {
     last_synced_markdown: String,
     active_block: usize,
     last_selection: Option<(usize, usize)>,
+    /// True when the user pressed Cmd/Ctrl+A to select the entire multi-block document.
+    all_selected: bool,
     typing_style: InlineStyle,
     /// When set, forces focus + cursor selection onto `(block_idx, start, end)` on the next paint.
     pending_focus: Option<(usize, usize, usize)>,
@@ -593,6 +697,7 @@ pub fn rich_text_editor(
             .active_block
             .min(ui_state.doc.blocks.len().saturating_sub(1));
         ui_state.last_selection = None;
+        ui_state.all_selected = false;
     }
 
     // Detect which block (if any) currently owns keyboard focus.
@@ -614,16 +719,57 @@ pub fn rich_text_editor(
     }
 
     let is_focused = focused_block.is_some();
-    let active_idx = ui_state
+    let mut active_idx = ui_state
         .active_block
         .min(ui_state.doc.blocks.len().saturating_sub(1));
 
     let mut result = RichEditorResponse::default();
     let mut doc_mutated = false;
     let mut pending_action: Option<FormatAction> = None;
+    let mut just_selected_all = false;
+    let mut consumed_all_selection_edit = false;
 
-    // Keyboard formatting shortcuts while any block in this editor has focus.
+    // Keyboard shortcuts while any block in this editor has focus.
     if is_focused {
+        // Cmd/Ctrl+A selects the entire multi-block document instead of just the focused line.
+        let select_all_pressed = ui.input_mut(|i| {
+            let mut matched = false;
+            i.events.retain(|ev| {
+                let is_select_all = matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command_only()
+                );
+                if is_select_all {
+                    matched = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            matched
+        });
+
+        if select_all_pressed && !ui_state.doc.is_completely_empty() {
+            ui_state.all_selected = true;
+            just_selected_all = true;
+            ui_state.typing_style = ui_state.doc.effective_inline_style_all();
+            let active_block_id = block_edit_id(base_id, active_idx);
+            let active_len = ui_state.doc.blocks[active_idx].char_len();
+            let mut te_state = TextEditState::load(ui.ctx(), active_block_id).unwrap_or_default();
+            te_state.cursor.set_char_range(Some(CCursorRange::two(
+                CCursor::new(0),
+                CCursor::new(active_len),
+            )));
+            te_state.store(ui.ctx(), active_block_id);
+            ui_state.last_selection = Some((active_len, 0));
+            ui.ctx().request_repaint();
+        }
+
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, egui::Key::B)) {
             pending_action = Some(FormatAction::Bold);
         } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, egui::Key::I)) {
@@ -631,15 +777,130 @@ pub fn rich_text_editor(
         } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, egui::Key::E)) {
             pending_action = Some(FormatAction::InlineCode);
         }
+
+        // Handle whole-document copy / cut / paste / delete / replace / collapse when all blocks
+        // are selected, before the focused single-block TextEdit can intercept those events.
+        if ui_state.all_selected && pending_action.is_none() {
+            let submit_singleline_on_plain_enter =
+                config.submit_on_singleline_enter && ui_state.doc.is_single_plain_paragraph();
+            let commands = ui.input_mut(|i| {
+                extract_whole_doc_commands(&mut i.events, submit_singleline_on_plain_enter)
+            });
+            for cmd in commands {
+                match cmd {
+                    WholeDocCommand::Copy => {
+                        ui.ctx().copy_text(ui_state.doc.to_markdown());
+                    }
+                    WholeDocCommand::Cut => {
+                        ui.ctx().copy_text(ui_state.doc.to_markdown());
+                        ui_state.doc.clear();
+                        ui_state.all_selected = false;
+                        ui_state.typing_style = InlineStyle::default();
+                        ui_state.pending_focus = Some((0, 0, 0));
+                        doc_mutated = true;
+                        consumed_all_selection_edit = true;
+                    }
+                    WholeDocCommand::Paste(pasted) => {
+                        if !pasted.is_empty() {
+                            ui_state.doc.replace_all_with_markdown(&pasted);
+                            ui_state.all_selected = false;
+                            ui_state.typing_style = InlineStyle::default();
+                            let last_idx = ui_state.doc.blocks.len().saturating_sub(1);
+                            let last_end = ui_state.doc.blocks[last_idx].char_len();
+                            ui_state.pending_focus = Some((last_idx, last_end, last_end));
+                            doc_mutated = true;
+                            consumed_all_selection_edit = true;
+                        }
+                    }
+                    WholeDocCommand::InsertText(inserted) => {
+                        ui_state
+                            .doc
+                            .replace_all_with_text(&inserted, ui_state.typing_style);
+                        let _ = ui_state.doc.blocks[0].try_apply_markdown_shortcut();
+                        let end = ui_state.doc.blocks[0].char_len();
+                        ui_state.all_selected = false;
+                        ui_state.pending_focus = Some((0, end, end));
+                        doc_mutated = true;
+                        consumed_all_selection_edit = true;
+                    }
+                    WholeDocCommand::Delete => {
+                        ui_state.doc.clear();
+                        ui_state.all_selected = false;
+                        ui_state.typing_style = InlineStyle::default();
+                        ui_state.pending_focus = Some((0, 0, 0));
+                        doc_mutated = true;
+                        consumed_all_selection_edit = true;
+                    }
+                    WholeDocCommand::Enter { submit_singleline } => {
+                        if submit_singleline {
+                            result.submitted = true;
+                        } else {
+                            ui_state.doc.clear();
+                            ui_state.all_selected = false;
+                            ui_state.typing_style = InlineStyle::default();
+                            ui_state.pending_focus = Some((0, 0, 0));
+                            doc_mutated = true;
+                            consumed_all_selection_edit = true;
+                        }
+                    }
+                    WholeDocCommand::CollapseStart => {
+                        ui_state.all_selected = false;
+                        ui_state.pending_focus = Some((0, 0, 0));
+                        consumed_all_selection_edit = true;
+                    }
+                    WholeDocCommand::CollapseEnd => {
+                        ui_state.all_selected = false;
+                        let last_idx = ui_state.doc.blocks.len().saturating_sub(1);
+                        let last_end = ui_state.doc.blocks[last_idx].char_len();
+                        ui_state.pending_focus = Some((last_idx, last_end, last_end));
+                        consumed_all_selection_edit = true;
+                    }
+                    WholeDocCommand::ClearForPreedit => {
+                        ui_state.doc.clear();
+                        ui_state.all_selected = false;
+                        ui_state.typing_style = InlineStyle::default();
+                        ui_state.pending_focus = Some((0, 0, 0));
+                        doc_mutated = true;
+                        consumed_all_selection_edit = true;
+                    }
+                    WholeDocCommand::ClearSelectionOnly => {
+                        ui_state.all_selected = false;
+                    }
+                }
+            }
+            active_idx = ui_state
+                .active_block
+                .min(ui_state.doc.blocks.len().saturating_sub(1));
+            ui_state.active_block = active_idx;
+        }
     }
 
     // Determine effective toolbar highlight state for the active block / selection.
-    let active_block_kind = ui_state.doc.blocks[active_idx].kind.clone();
-    let effective_inline = effective_inline_style(
-        &ui_state.doc.blocks[active_idx],
-        ui_state.last_selection,
-        ui_state.typing_style,
-    );
+    let active_block_kind: Option<BlockKind> = if ui_state.all_selected {
+        let first = ui_state.doc.blocks.first().map(|b| &b.kind);
+        if let Some(first_kind) = first
+            && ui_state
+                .doc
+                .blocks
+                .iter()
+                .all(|b| same_block_kind(&b.kind, first_kind))
+        {
+            Some(first_kind.clone())
+        } else {
+            None
+        }
+    } else {
+        Some(ui_state.doc.blocks[active_idx].kind.clone())
+    };
+    let effective_inline = if ui_state.all_selected {
+        ui_state.doc.effective_inline_style_all()
+    } else {
+        effective_inline_style(
+            &ui_state.doc.blocks[active_idx],
+            ui_state.last_selection,
+            ui_state.typing_style,
+        )
+    };
 
     let focus_t = anim_bool(
         ui.ctx(),
@@ -667,15 +928,15 @@ pub fn rich_text_editor(
             // Compact WYSIWYG formatting toolbar with active state indicators and WAI-ARIA APG
             // roving tabindex (1 single Tab stop across the entire toolbar; ArrowLeft/Right/Home/End
             // navigate between tools).
-            let in_code_block = matches!(active_block_kind, BlockKind::CodeBlock { .. });
+            let in_code_block = matches!(active_block_kind, Some(BlockKind::CodeBlock { .. }));
             let is_tool_enabled = |idx: usize| !in_code_block || idx >= 3;
             let mut roving_idx = ui_state.toolbar_roving_idx.min(8);
             if !is_tool_enabled(roving_idx) {
                 roving_idx = 3;
             }
-            if let Some(cur) =
-                (0..9).find(|&i| ui.ctx().memory(|m| m.has_focus(toolbar_btn_id(base_id, i))))
-            {
+            let toolbar_focused_idx = (0..9)
+                .find(|&i| ui.ctx().memory(|m| m.has_focus(toolbar_btn_id(base_id, i))));
+            if let Some(cur) = toolbar_focused_idx {
                 roving_idx = cur;
                 let next_tool = ui.input_mut(|i| {
                     if i.consume_key(Modifiers::NONE, egui::Key::ArrowRight) {
@@ -776,7 +1037,7 @@ pub fn rich_text_editor(
                             roving_idx == 3,
                             "H",
                             ToolbarGlyphStyle::Bold,
-                            matches!(active_block_kind, BlockKind::Heading(_)),
+                            matches!(active_block_kind, Some(BlockKind::Heading(_))),
                             "Heading",
                         )
                         .clicked()
@@ -791,7 +1052,7 @@ pub fn rich_text_editor(
                             roving_idx == 4,
                             "•",
                             ToolbarGlyphStyle::Regular,
-                            active_block_kind == BlockKind::BulletItem,
+                            active_block_kind == Some(BlockKind::BulletItem),
                             "Bullet list",
                         )
                         .clicked()
@@ -806,7 +1067,7 @@ pub fn rich_text_editor(
                             roving_idx == 5,
                             "1.",
                             ToolbarGlyphStyle::Mono,
-                            active_block_kind == BlockKind::NumberedItem,
+                            active_block_kind == Some(BlockKind::NumberedItem),
                             "Numbered list",
                         )
                         .clicked()
@@ -821,7 +1082,7 @@ pub fn rich_text_editor(
                             roving_idx == 6,
                             "[ ]",
                             ToolbarGlyphStyle::Mono,
-                            matches!(active_block_kind, BlockKind::CheckItem { .. }),
+                            matches!(active_block_kind, Some(BlockKind::CheckItem { .. })),
                             "Checklist",
                         )
                         .clicked()
@@ -836,7 +1097,7 @@ pub fn rich_text_editor(
                             roving_idx == 7,
                             ">",
                             ToolbarGlyphStyle::Mono,
-                            active_block_kind == BlockKind::Quote,
+                            active_block_kind == Some(BlockKind::Quote),
                             "Quote",
                         )
                         .clicked()
@@ -851,7 +1112,7 @@ pub fn rich_text_editor(
                             roving_idx == 8,
                             "{ }",
                             ToolbarGlyphStyle::Mono,
-                            matches!(active_block_kind, BlockKind::CodeBlock { .. }),
+                            matches!(active_block_kind, Some(BlockKind::CodeBlock { .. })),
                             "Code block",
                         )
                         .clicked()
@@ -868,84 +1129,137 @@ pub fn rich_text_editor(
             ui.painter()
                 .rect_filled(div_rect, CornerRadius::ZERO, tokens.border_subtle);
 
-            // Apply toolbar / keyboard formatting action to the active block
+            // Apply toolbar / keyboard formatting action to the active block (or entire document
+            // when all blocks are selected via Cmd/Ctrl+A).
             if let Some(action) = pending_action {
                 let idx = ui_state
                     .active_block
                     .min(ui_state.doc.blocks.len().saturating_sub(1));
-                let block_len = ui_state.doc.blocks[idx].char_len();
-                let (sel_a, sel_b) = ui_state
-                    .last_selection
-                    .map(|(a, b)| (a.min(block_len), b.min(block_len)))
-                    .unwrap_or((block_len, block_len));
 
-                match action {
-                    FormatAction::Bold => {
-                        apply_inline_toggle_action(
-                            &mut ui_state,
-                            idx,
-                            sel_a,
-                            sel_b,
-                            InlineToggle::Bold,
-                            &mut doc_mutated,
-                        );
-                    }
-                    FormatAction::Italic => {
-                        apply_inline_toggle_action(
-                            &mut ui_state,
-                            idx,
-                            sel_a,
-                            sel_b,
-                            InlineToggle::Italic,
-                            &mut doc_mutated,
-                        );
-                    }
-                    FormatAction::InlineCode => {
-                        apply_inline_toggle_action(
-                            &mut ui_state,
-                            idx,
-                            sel_a,
-                            sel_b,
-                            InlineToggle::Code,
-                            &mut doc_mutated,
-                        );
-                    }
-                    FormatAction::Heading => {
-                        ui_state.doc.toggle_block_kind(idx, BlockKind::Heading(2));
-                        ui_state.pending_focus = Some((idx, sel_a, sel_b));
-                        doc_mutated = true;
-                    }
-                    FormatAction::BulletList => {
-                        ui_state.doc.toggle_block_kind(idx, BlockKind::BulletItem);
-                        ui_state.pending_focus = Some((idx, sel_a, sel_b));
-                        doc_mutated = true;
-                    }
-                    FormatAction::NumberList => {
-                        ui_state.doc.toggle_block_kind(idx, BlockKind::NumberedItem);
-                        ui_state.pending_focus = Some((idx, sel_a, sel_b));
-                        doc_mutated = true;
-                    }
-                    FormatAction::Checklist => {
-                        ui_state
-                            .doc
-                            .toggle_block_kind(idx, BlockKind::CheckItem { checked: false });
-                        ui_state.pending_focus = Some((idx, sel_a, sel_b));
-                        doc_mutated = true;
-                    }
-                    FormatAction::Quote => {
-                        ui_state.doc.toggle_block_kind(idx, BlockKind::Quote);
-                        ui_state.pending_focus = Some((idx, sel_a, sel_b));
-                        doc_mutated = true;
-                    }
-                    FormatAction::CodeBlock => {
-                        ui_state.doc.toggle_block_kind(
-                            idx,
-                            BlockKind::CodeBlock {
+                if ui_state.all_selected {
+                    match action {
+                        FormatAction::Bold => {
+                            let target = ui_state.doc.toggle_inline_style_all(InlineToggle::Bold);
+                            ui_state.typing_style.bold = target;
+                            doc_mutated = true;
+                        }
+                        FormatAction::Italic => {
+                            let target = ui_state.doc.toggle_inline_style_all(InlineToggle::Italic);
+                            ui_state.typing_style.italic = target;
+                            doc_mutated = true;
+                        }
+                        FormatAction::InlineCode => {
+                            let target = ui_state.doc.toggle_inline_style_all(InlineToggle::Code);
+                            ui_state.typing_style.code = target;
+                            doc_mutated = true;
+                        }
+                        FormatAction::Heading => {
+                            ui_state.doc.toggle_block_kind_all(BlockKind::Heading(2));
+                            doc_mutated = true;
+                        }
+                        FormatAction::BulletList => {
+                            ui_state.doc.toggle_block_kind_all(BlockKind::BulletItem);
+                            doc_mutated = true;
+                        }
+                        FormatAction::NumberList => {
+                            ui_state.doc.toggle_block_kind_all(BlockKind::NumberedItem);
+                            doc_mutated = true;
+                        }
+                        FormatAction::Checklist => {
+                            ui_state
+                                .doc
+                                .toggle_block_kind_all(BlockKind::CheckItem { checked: false });
+                            doc_mutated = true;
+                        }
+                        FormatAction::Quote => {
+                            ui_state.doc.toggle_block_kind_all(BlockKind::Quote);
+                            doc_mutated = true;
+                        }
+                        FormatAction::CodeBlock => {
+                            ui_state.doc.toggle_block_kind_all(BlockKind::CodeBlock {
                                 lang: String::new(),
-                            },
-                        );
-                        ui_state.pending_focus = Some((idx, sel_a, sel_b));
-                        doc_mutated = true;
+                            });
+                            doc_mutated = true;
+                        }
+                    }
+                    let target_idx = idx.min(ui_state.doc.blocks.len().saturating_sub(1));
+                    let target_len = ui_state.doc.blocks[target_idx].char_len();
+                    ui_state.pending_focus = Some((target_idx, 0, target_len));
+                } else {
+                    let block_len = ui_state.doc.blocks[idx].char_len();
+                    let (sel_a, sel_b) = ui_state
+                        .last_selection
+                        .map(|(a, b)| (a.min(block_len), b.min(block_len)))
+                        .unwrap_or((block_len, block_len));
+
+                    match action {
+                        FormatAction::Bold => {
+                            apply_inline_toggle_action(
+                                &mut ui_state,
+                                idx,
+                                sel_a,
+                                sel_b,
+                                InlineToggle::Bold,
+                                &mut doc_mutated,
+                            );
+                        }
+                        FormatAction::Italic => {
+                            apply_inline_toggle_action(
+                                &mut ui_state,
+                                idx,
+                                sel_a,
+                                sel_b,
+                                InlineToggle::Italic,
+                                &mut doc_mutated,
+                            );
+                        }
+                        FormatAction::InlineCode => {
+                            apply_inline_toggle_action(
+                                &mut ui_state,
+                                idx,
+                                sel_a,
+                                sel_b,
+                                InlineToggle::Code,
+                                &mut doc_mutated,
+                            );
+                        }
+                        FormatAction::Heading => {
+                            ui_state.doc.toggle_block_kind(idx, BlockKind::Heading(2));
+                            ui_state.pending_focus = Some((idx, sel_a, sel_b));
+                            doc_mutated = true;
+                        }
+                        FormatAction::BulletList => {
+                            ui_state.doc.toggle_block_kind(idx, BlockKind::BulletItem);
+                            ui_state.pending_focus = Some((idx, sel_a, sel_b));
+                            doc_mutated = true;
+                        }
+                        FormatAction::NumberList => {
+                            ui_state.doc.toggle_block_kind(idx, BlockKind::NumberedItem);
+                            ui_state.pending_focus = Some((idx, sel_a, sel_b));
+                            doc_mutated = true;
+                        }
+                        FormatAction::Checklist => {
+                            ui_state
+                                .doc
+                                .toggle_block_kind(idx, BlockKind::CheckItem { checked: false });
+                            ui_state.pending_focus = Some((idx, sel_a, sel_b));
+                            doc_mutated = true;
+                        }
+                        FormatAction::Quote => {
+                            ui_state.doc.toggle_block_kind(idx, BlockKind::Quote);
+                            ui_state.pending_focus = Some((idx, sel_a, sel_b));
+                            doc_mutated = true;
+                        }
+                        FormatAction::CodeBlock => {
+                            ui_state.doc.toggle_block_kind(
+                                idx,
+                                BlockKind::CodeBlock {
+                                    lang: String::new(),
+                                },
+                            );
+                            ui_state.pending_focus = Some((idx, sel_a, sel_b));
+                            doc_mutated = true;
+                        }
                     }
                 }
             }
@@ -964,6 +1278,8 @@ pub fn rich_text_editor(
                     let total_blocks = ui_state.doc.blocks.len();
                     let is_single_plain = ui_state.doc.is_single_plain_paragraph();
                     let show_root_hint = ui_state.doc.is_completely_empty();
+                    let mut any_block_focused_after = false;
+                    let mut clear_all_selected_after_loop = false;
 
                     for idx in 0..total_blocks {
                         let kind_snapshot = ui_state.doc.blocks[idx].kind.clone();
@@ -991,7 +1307,11 @@ pub fn rich_text_editor(
                         };
 
                         // Intercept block-level keys BEFORE TextEdit processes them
-                        if block_focused && post_op.is_none() {
+                        if block_focused
+                            && post_op.is_none()
+                            && !ui_state.all_selected
+                            && !consumed_all_selection_edit
+                        {
                             let (cur_a, cur_b) = current_cursor
                                 .unwrap_or((ui_state.doc.blocks[idx].char_len(), ui_state.doc.blocks[idx].char_len()));
                             let collapsed = cur_a == cur_b;
@@ -1079,19 +1399,44 @@ pub fn rich_text_editor(
                             })
                         };
 
+                        let block_opts = BlockRenderOpts {
+                            edit_id: block_id,
+                            numbered_index: numbered_counter,
+                            hint_text: block_hint,
+                            accessible_label: acc_label_owned.as_deref(),
+                            paint_unfocused_all_selection: ui_state.all_selected && !block_focused,
+                        };
+
                         let (edit_resp, new_cursor, checkbox_toggled) = render_wysiwyg_block(
                             ui,
                             tokens,
                             &mut ui_state.doc.blocks[idx],
-                            block_id,
-                            numbered_counter,
-                            block_hint,
-                            acc_label_owned.as_deref(),
+                            &block_opts,
                         );
+
+                        if ui_state.all_selected
+                            && total_blocks > 1
+                            && ui_state.doc.blocks[idx].text.is_empty()
+                        {
+                            let h = edit_resp.rect.height().max(14.0);
+                            let empty_sel_rect = egui::Rect::from_min_size(
+                                edit_resp.rect.min,
+                                egui::vec2(h * 0.5, h),
+                            );
+                            ui.painter().rect_filled(
+                                empty_sel_rect,
+                                CornerRadius::same(2),
+                                ui.visuals().selection.bg_fill,
+                            );
+                        }
 
                         register_focusable(ui, &edit_resp);
                         if edit_resp.gained_focus() {
                             edit_resp.scroll_to_me(None);
+                        }
+
+                        if edit_resp.gained_focus() || edit_resp.has_focus() {
+                            any_block_focused_after = true;
                         }
 
                         if checkbox_toggled {
@@ -1113,12 +1458,36 @@ pub fn rich_text_editor(
                             ui.ctx().request_repaint();
                         }
 
+                        if ui_state.all_selected {
+                            if checkbox_toggled
+                                || edit_resp.clicked()
+                                || edit_resp.drag_started()
+                                || edit_resp.is_pointer_button_down_on()
+                                || (edit_resp.gained_focus()
+                                    && !just_selected_all
+                                    && pending_action.is_none())
+                            {
+                                clear_all_selected_after_loop = true;
+                            } else if edit_resp.has_focus()
+                                && !just_selected_all
+                                && pending_action.is_none()
+                                && ui_state.pending_focus.is_none()
+                            {
+                                let block_len = ui_state.doc.blocks[idx].char_len();
+                                let still_full_block = new_cursor
+                                    .is_some_and(|(a, b)| a.min(b) == 0 && a.max(b) == block_len);
+                                if !still_full_block || edit_resp.changed() {
+                                    clear_all_selected_after_loop = true;
+                                }
+                            }
+                        }
+
                         if edit_resp.gained_focus() || edit_resp.has_focus() {
                             ui_state.active_block = idx;
                             if let Some((a, b)) = new_cursor {
                                 let moved = ui_state.last_selection != Some((a, b));
                                 ui_state.last_selection = Some((a, b));
-                                if moved && !edit_resp.changed() {
+                                if moved && !edit_resp.changed() && !ui_state.all_selected {
                                     ui_state.typing_style = style_at_caret(
                                         &ui_state.doc.blocks[idx],
                                         a.min(b),
@@ -1126,6 +1495,16 @@ pub fn rich_text_editor(
                                 }
                             }
                         }
+                    }
+
+                    if ui_state.all_selected
+                        && (clear_all_selected_after_loop
+                            || (!any_block_focused_after
+                                && toolbar_focused_idx.is_none()
+                                && ui_state.pending_focus.is_none()))
+                    {
+                        ui_state.all_selected = false;
+                        ui.ctx().request_repaint();
                     }
 
                     // Apply deferred structural block operation (Enter / Backspace / Arrow nav)
@@ -1181,6 +1560,7 @@ pub fn rich_text_editor(
                         if filler_resp.clicked() {
                             let last_idx = ui_state.doc.blocks.len().saturating_sub(1);
                             let end = ui_state.doc.blocks[last_idx].char_len();
+                            ui_state.all_selected = false;
                             ui_state.pending_focus = Some((last_idx, end, end));
                         }
                     }
@@ -1215,7 +1595,7 @@ pub fn rich_text_editor(
         te_state.store(ui.ctx(), target_id);
         ui.memory_mut(|m| m.request_focus(target_id));
         ui_state.active_block = target_idx;
-        ui_state.last_selection = Some((clamped_start, clamped_end));
+        ui_state.last_selection = Some((clamped_end, clamped_start));
         ui.ctx().request_repaint();
     }
 
@@ -1238,6 +1618,170 @@ enum BlockPostOp {
     FocusPrev(usize),
     FocusNext(usize),
     RefocusAt(usize, usize),
+}
+
+enum WholeDocCommand {
+    Copy,
+    Cut,
+    Paste(String),
+    InsertText(String),
+    Delete,
+    Enter { submit_singleline: bool },
+    CollapseStart,
+    CollapseEnd,
+    ClearForPreedit,
+    ClearSelectionOnly,
+}
+
+fn extract_whole_doc_commands(
+    events: &mut Vec<egui::Event>,
+    submit_singleline_on_plain_enter: bool,
+) -> Vec<WholeDocCommand> {
+    let old_events = std::mem::take(events);
+    let mut kept = Vec::with_capacity(old_events.len());
+    let mut commands = Vec::new();
+    let mut still_all_selected = true;
+    let mut absorb_text_after_clear = false;
+
+    for ev in old_events {
+        if !still_all_selected {
+            if absorb_text_after_clear {
+                match ev {
+                    egui::Event::Text(s) if !s.is_empty() && s != "\n" && s != "\r" => {
+                        if let Some(WholeDocCommand::InsertText(buf)) = commands.last_mut() {
+                            buf.push_str(&s);
+                        } else {
+                            commands.push(WholeDocCommand::InsertText(s));
+                        }
+                        continue;
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(s)) if !s.is_empty() => {
+                        if let Some(WholeDocCommand::InsertText(buf)) = commands.last_mut() {
+                            buf.push_str(&s);
+                        } else {
+                            commands.push(WholeDocCommand::InsertText(s));
+                        }
+                        continue;
+                    }
+                    other => {
+                        kept.push(other);
+                        continue;
+                    }
+                }
+            }
+            kept.push(ev);
+            continue;
+        }
+
+        match ev {
+            egui::Event::Copy => {
+                commands.push(WholeDocCommand::Copy);
+            }
+            egui::Event::Cut => {
+                commands.push(WholeDocCommand::Cut);
+                still_all_selected = false;
+                absorb_text_after_clear = true;
+            }
+            egui::Event::Paste(text) => {
+                commands.push(WholeDocCommand::Paste(text));
+                still_all_selected = false;
+            }
+            egui::Event::Text(s) if !s.is_empty() && s != "\n" && s != "\r" => {
+                commands.push(WholeDocCommand::InsertText(s));
+                still_all_selected = false;
+                absorb_text_after_clear = true;
+            }
+            egui::Event::Ime(egui::ImeEvent::Commit(s)) if !s.is_empty() => {
+                commands.push(WholeDocCommand::InsertText(s));
+                still_all_selected = false;
+                absorb_text_after_clear = true;
+            }
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text,
+                active_range_chars,
+            }) if !text.is_empty() => {
+                commands.push(WholeDocCommand::ClearForPreedit);
+                still_all_selected = false;
+                kept.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+                    text,
+                    active_range_chars,
+                }));
+            }
+            egui::Event::Key {
+                key: egui::Key::Backspace | egui::Key::Delete,
+                pressed: true,
+                ..
+            } => {
+                commands.push(WholeDocCommand::Delete);
+                still_all_selected = false;
+                absorb_text_after_clear = true;
+            }
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.command => {
+                let submit_singleline = submit_singleline_on_plain_enter && modifiers.is_none();
+                commands.push(WholeDocCommand::Enter { submit_singleline });
+                still_all_selected = false;
+                absorb_text_after_clear = !submit_singleline;
+            }
+            egui::Event::Key {
+                key: egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::Home,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                still_all_selected = false;
+                if modifiers.shift {
+                    commands.push(WholeDocCommand::ClearSelectionOnly);
+                    kept.push(ev);
+                } else {
+                    commands.push(WholeDocCommand::CollapseStart);
+                }
+            }
+            egui::Event::Key {
+                key: egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::End,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                still_all_selected = false;
+                if modifiers.shift {
+                    commands.push(WholeDocCommand::ClearSelectionOnly);
+                    kept.push(ev);
+                } else {
+                    commands.push(WholeDocCommand::CollapseEnd);
+                }
+            }
+            other => kept.push(other),
+        }
+    }
+
+    *events = kept;
+    commands
+}
+
+fn same_block_kind(a: &BlockKind, b: &BlockKind) -> bool {
+    matches!(
+        (a, b),
+        (BlockKind::Paragraph, BlockKind::Paragraph)
+            | (BlockKind::Heading(_), BlockKind::Heading(_))
+            | (BlockKind::BulletItem, BlockKind::BulletItem)
+            | (BlockKind::NumberedItem, BlockKind::NumberedItem)
+            | (BlockKind::CheckItem { .. }, BlockKind::CheckItem { .. })
+            | (BlockKind::Quote, BlockKind::Quote)
+            | (BlockKind::CodeBlock { .. }, BlockKind::CodeBlock { .. })
+    )
+}
+
+struct BlockRenderOpts<'a> {
+    edit_id: Id,
+    numbered_index: usize,
+    hint_text: &'a str,
+    accessible_label: Option<&'a str>,
+    paint_unfocused_all_selection: bool,
 }
 
 fn block_edit_id(base_id: Id, idx: usize) -> Id {
@@ -1306,10 +1850,7 @@ fn render_wysiwyg_block(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     block: &mut RichBlock,
-    edit_id: Id,
-    numbered_index: usize,
-    hint_text: &str,
-    accessible_label: Option<&str>,
+    opts: &BlockRenderOpts<'_>,
 ) -> (egui::Response, Option<(usize, usize)>, bool) {
     let mut checkbox_toggled = false;
     let kind = block.kind.clone();
@@ -1323,7 +1864,7 @@ fn render_wysiwyg_block(
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
+                    render_block_text_edit(ui, tokens, block, opts)
                 });
             let (resp, cur) = inner.inner;
             (resp, cur, false)
@@ -1340,7 +1881,7 @@ fn render_wysiwyg_block(
                 })
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
+                    render_block_text_edit(ui, tokens, block, opts)
                 });
             let rect = inner.response.rect;
             ui.painter().rect_filled(
@@ -1365,7 +1906,7 @@ fn render_wysiwyg_block(
                             .strong()
                             .color(tokens.accent_primary),
                     );
-                    render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
+                    render_block_text_edit(ui, tokens, block, opts)
                 })
                 .inner;
             (resp, cur, false)
@@ -1376,12 +1917,12 @@ fn render_wysiwyg_block(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new(format!("{numbered_index}."))
+                        RichText::new(format!("{}.", opts.numbered_index))
                             .size(12.5)
                             .strong()
                             .color(tokens.accent_primary),
                     );
-                    render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
+                    render_block_text_edit(ui, tokens, block, opts)
                 })
                 .inner;
             (resp, cur, false)
@@ -1399,7 +1940,7 @@ fn render_wysiwyg_block(
                     if cb_resp.changed() {
                         checkbox_toggled = true;
                     }
-                    render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label)
+                    render_block_text_edit(ui, tokens, block, opts)
                 })
                 .inner;
             if checkbox_toggled {
@@ -1408,8 +1949,7 @@ fn render_wysiwyg_block(
             (resp, cur, checkbox_toggled)
         }
         BlockKind::Heading(_) | BlockKind::Paragraph => {
-            let (resp, cur) =
-                render_block_text_edit(ui, tokens, block, edit_id, hint_text, accessible_label);
+            let (resp, cur) = render_block_text_edit(ui, tokens, block, opts);
             (resp, cur, false)
         }
     }
@@ -1419,28 +1959,37 @@ fn render_block_text_edit(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     block: &mut RichBlock,
-    edit_id: Id,
-    hint_text: &str,
-    accessible_label: Option<&str>,
+    opts: &BlockRenderOpts<'_>,
 ) -> (egui::Response, Option<(usize, usize)>) {
     let tokens_copy = *tokens;
     let kind_copy = block.kind.clone();
     let styles_copy = block.styles.clone();
+    let paint_unfocused_all_selection = opts.paint_unfocused_all_selection;
 
     let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
         let job = build_block_layout_job(buf.as_str(), &kind_copy, &styles_copy, &tokens_copy, wrap_width);
-        ui.painter().layout_job(job)
+        let mut galley = ui.painter().layout_job(job);
+        if paint_unfocused_all_selection && !buf.as_str().is_empty() {
+            let all_range = CCursorRange::select_all(&galley);
+            egui::text_selection::visuals::paint_text_selection(
+                &mut galley,
+                ui.visuals(),
+                &all_range,
+                None,
+            );
+        }
+        galley
     };
 
     let mut te = egui::TextEdit::multiline(&mut block.text)
-        .id(edit_id)
+        .id(opts.edit_id)
         .desired_rows(1)
         .desired_width(f32::INFINITY)
         .frame(Frame::NONE)
         .layouter(&mut layouter);
 
-    if !hint_text.is_empty() {
-        te = te.hint_text(hint_text);
+    if !opts.hint_text.is_empty() {
+        te = te.hint_text(opts.hint_text);
     }
 
     // Only CodeBlock lets egui insert raw newlines on Enter; all other blocks
@@ -1453,7 +2002,7 @@ fn render_block_text_edit(
     }
 
     let output = te.show(ui);
-    if let Some(label) = accessible_label {
+    if let Some(label) = opts.accessible_label {
         output.response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label)
         });
