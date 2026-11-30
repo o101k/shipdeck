@@ -17,6 +17,7 @@ use super::motion::{
 };
 use super::rich_editor::{
     RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
+    starts_with_structured_block,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
@@ -1283,12 +1284,14 @@ fn render_step2_checks(
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_top(|ui| {
-                            ui.label(
-                                RichText::new("•")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(tokens.accent_amber),
-                            );
+                            if !starts_with_structured_block(check) {
+                                ui.label(
+                                    RichText::new("•")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(tokens.accent_amber),
+                                );
+                            }
                             let content_w = (ui.available_width() - 34.0).max(160.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(content_w, 0.0),

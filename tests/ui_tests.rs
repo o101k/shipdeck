@@ -2133,3 +2133,52 @@ fn wizard_extra_check_shift_enter_inserts_newline_instead_of_submitting() {
     harness.check_accessibility();
 }
 
+#[test]
+fn submitted_extra_checks_render_wysiwyg_rich_text_without_raw_markdown() {
+    let tmp = TempDir::new("submitted_rich_text_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // Navigate to Step 2 -> Section 3 ("Add Extra Check")
+    harness.get_by_label("2. What to Check").click();
+    harness.run();
+
+    // Submit a rich multi-block note containing heading, bold, inline code, checklist, quote, and code block
+    harness.state_mut().wizard_state.new_extra_check =
+        "## Auth Checks\n- Verify **JWT** in `auth.rs`\n- [ ] Check *replay* guard\n> Keep diff minimal\n```rust\nassert!(ok);\n```"
+            .to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+
+    // Submitted item renders clean WYSIWYG visible text with zero raw Markdown syntax markers
+    assert!(harness.query_by_label("Auth Checks").is_some());
+    assert!(harness.query_by_label("Verify JWT in auth.rs").is_some());
+    assert!(harness.query_by_label("Check replay guard").is_some());
+    assert!(harness.query_by_label("Keep diff minimal").is_some());
+    assert!(harness.query_by_label("assert!(ok);").is_some());
+
+    assert!(harness.query_by_label("## Auth Checks").is_none());
+    assert!(harness.query_by_label("- Verify **JWT** in `auth.rs`").is_none());
+    assert!(harness.query_by_label("- [ ] Check *replay* guard").is_none());
+    assert!(harness.query_by_label("> Keep diff minimal").is_none());
+
+    // Submit a two-line plain note and verify lines stay stacked vertically (not collapsed)
+    harness.state_mut().wizard_state.new_extra_check = "Alpha line\nBeta line".to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+
+    let alpha_rect = harness.get_by_label("Alpha line").rect();
+    let beta_rect = harness.get_by_label("Beta line").rect();
+    assert!(
+        beta_rect.min.y >= alpha_rect.max.y,
+        "Multi-line submitted notes should render on separate rows (alpha={alpha_rect:?}, beta={beta_rect:?})"
+    );
+
+    harness.check_accessibility();
+}
+

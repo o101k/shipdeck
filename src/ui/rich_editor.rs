@@ -1,12 +1,9 @@
-use std::sync::{Arc, Mutex};
-
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
     AsIdSalt, Color32, CornerRadius, FontFamily, FontId, Frame, Id, KeyboardShortcut, Margin,
-    Modifiers, RichText, Sense, Stroke, Ui,
+    Modifiers, RichText, Sense, Stroke, StrokeKind, Ui,
 };
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use super::motion::{DURATION_MICRO, anim_bool};
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, semibold_family};
@@ -2171,20 +2168,163 @@ pub fn build_block_layout_job(
     job
 }
 
-/// Renders read-only rich Markdown (CommonMark + GFM tables, lists, links,
-/// strikethrough, blockquotes, and code blocks) via `egui_commonmark`.
-pub fn render_rich_markdown(ui: &mut Ui, _tokens: &ThemeTokens, text: &str) {
-    let cache = shared_commonmark_cache(ui.ctx());
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    CommonMarkViewer::new().show(ui, &mut guard, text);
+/// Returns true when the first block parsed from `text` is a structured block
+/// (heading, bullet/numbered list, checklist, quote, or code block) rather than a plain paragraph.
+pub fn starts_with_structured_block(text: &str) -> bool {
+    !matches!(
+        RichDoc::from_markdown(text).blocks.first().map(|b| &b.kind),
+        Some(BlockKind::Paragraph) | None
+    )
 }
 
-fn shared_commonmark_cache(ctx: &egui::Context) -> Arc<Mutex<CommonMarkCache>> {
-    let id = Id::unique("squaddeck_commonmark_cache");
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_insert_with(id, || Arc::new(Mutex::new(CommonMarkCache::default())))
-            .clone()
-    })
+/// Renders read-only rich Markdown using the exact same WYSIWYG typography,
+/// inline formatting (real SemiBold, italics, inline code pills, template vars),
+/// and block styling as [`rich_text_editor`].
+pub fn render_rich_markdown(ui: &mut Ui, tokens: &ThemeTokens, text: &str) {
+    let doc = RichDoc::from_markdown(text);
+    let prev_spacing_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 4.0;
+
+    let mut numbered_counter: usize = 0;
+    for block in &doc.blocks {
+        if block.kind == BlockKind::NumberedItem {
+            numbered_counter += 1;
+        } else {
+            numbered_counter = 0;
+        }
+        render_readonly_block(ui, tokens, block, numbered_counter);
+    }
+
+    ui.spacing_mut().item_spacing.y = prev_spacing_y;
+}
+
+fn render_readonly_block(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    block: &RichBlock,
+    numbered_index: usize,
+) {
+    match &block.kind {
+        BlockKind::CodeBlock { .. } => {
+            Frame::new()
+                .fill(tokens.bg_canvas)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if block.text.is_empty() {
+                        ui.add_space(14.0);
+                    } else {
+                        render_readonly_block_text(ui, tokens, block);
+                    }
+                });
+        }
+        BlockKind::Quote => {
+            let inner = Frame::new()
+                .fill(color_with_alpha(tokens.accent_primary, 14))
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(Margin {
+                    left: 12,
+                    right: 8,
+                    top: 4,
+                    bottom: 4,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    render_readonly_block_text(ui, tokens, block);
+                });
+            let rect = inner.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 1.0, rect.top() + 2.0),
+                    egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
+                ),
+                CornerRadius::same(2),
+                tokens.accent_primary,
+            );
+        }
+        BlockKind::BulletItem => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("•")
+                        .size(13.5)
+                        .strong()
+                        .color(tokens.accent_primary),
+                );
+                render_readonly_block_text(ui, tokens, block);
+            });
+        }
+        BlockKind::NumberedItem => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!("{numbered_index}."))
+                        .size(12.5)
+                        .strong()
+                        .color(tokens.accent_primary),
+                );
+                render_readonly_block_text(ui, tokens, block);
+            });
+        }
+        BlockKind::CheckItem { checked } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(2.0);
+                paint_readonly_checkbox(ui, tokens, *checked);
+                render_readonly_block_text(ui, tokens, block);
+            });
+        }
+        BlockKind::Heading(_) => {
+            render_readonly_block_text(ui, tokens, block);
+        }
+        BlockKind::Paragraph => {
+            if block.text.is_empty() {
+                ui.add_space(10.0);
+            } else {
+                render_readonly_block_text(ui, tokens, block);
+            }
+        }
+    }
+}
+
+fn render_readonly_block_text(ui: &mut Ui, tokens: &ThemeTokens, block: &RichBlock) {
+    let wrap_width = ui.available_width().max(40.0);
+    let job = build_block_layout_job(
+        &block.text,
+        &block.kind,
+        &block.styles,
+        tokens,
+        wrap_width,
+    );
+    ui.add(egui::Label::new(job).wrap());
+}
+
+fn paint_readonly_checkbox(ui: &mut Ui, tokens: &ThemeTokens, checked: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), Sense::hover());
+    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0));
+    if checked {
+        ui.painter()
+            .rect_filled(box_rect, CornerRadius::same(3), tokens.accent_primary);
+        let p1 = egui::pos2(box_rect.left() + 3.0, box_rect.top() + 6.8);
+        let p2 = egui::pos2(box_rect.left() + 5.6, box_rect.top() + 9.6);
+        let p3 = egui::pos2(box_rect.left() + 10.2, box_rect.top() + 3.8);
+        ui.painter()
+            .line_segment([p1, p2], Stroke::new(1.7, Color32::WHITE));
+        ui.painter()
+            .line_segment([p2, p3], Stroke::new(1.7, Color32::WHITE));
+    } else {
+        ui.painter().rect(
+            box_rect,
+            CornerRadius::same(3),
+            tokens.bg_input,
+            Stroke::new(1.2, tokens.border_subtle),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 fn toolbar_btn_id(base_id: Id, idx: usize) -> Id {
