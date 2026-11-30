@@ -2018,3 +2018,118 @@ fn rich_text_editor_command_a_selects_entire_multiline_document() {
     harness.check_accessibility();
 }
 
+#[test]
+fn wizard_extra_check_shift_enter_inserts_newline_instead_of_submitting() {
+    let tmp = TempDir::new("wizard_extra_check_shift_enter");
+    let mut harness = new_test_harness(&tmp);
+
+    // Navigate to Step 2 ("What should your agent check?") -> Section 3 ("Add Extra Check")
+    harness.get_by_label("2. What to Check").click();
+    harness.run();
+    let mission_id = harness.state().selected_mission_id.expect("selected mission");
+    let initial_checks = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap()
+        .extra_checks
+        .len();
+
+    harness.get_by_label("Add Extra Check").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add Extra Check").click();
+    harness.run();
+
+    // Type line 1 and press Shift+Enter -> must create a new line, NOT submit!
+    harness.event(egui::Event::Text("First check line".to_string()));
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    harness.run();
+
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap()
+            .extra_checks
+            .len(),
+        initial_checks,
+        "Shift+Enter must not submit the single-line extra check"
+    );
+    assert_eq!(
+        harness.state().wizard_state.new_extra_check,
+        "First check line\n"
+    );
+
+    // Type line 2; now in multi-line mode, plain Enter adds line 3 instead of submitting
+    harness.event(egui::Event::Text("Second check line".to_string()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.event(egui::Event::Text("Third check line".to_string()));
+    harness.run();
+    assert_eq!(
+        harness.state().wizard_state.new_extra_check,
+        "First check line\nSecond check line\nThird check line"
+    );
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap()
+            .extra_checks
+            .len(),
+        initial_checks
+    );
+
+    // Clicking Add submits the multi-line note and clears the draft
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    let checks_after_add = &harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap()
+        .extra_checks;
+    assert_eq!(checks_after_add.len(), initial_checks + 1);
+    assert_eq!(
+        checks_after_add.last().unwrap(),
+        "First check line\nSecond check line\nThird check line"
+    );
+    assert_eq!(harness.state().wizard_state.new_extra_check, "");
+
+    // Plain Enter on a fresh single-line note still submits immediately
+    harness.get_by_label("Add Extra Check").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add Extra Check").click();
+    harness.run();
+    harness.event(egui::Event::Text("Single line check".to_string()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let checks_after_enter = &harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap()
+        .extra_checks;
+    assert_eq!(checks_after_enter.len(), initial_checks + 2);
+    assert_eq!(checks_after_enter.last().unwrap(), "Single line check");
+
+    harness.check_accessibility();
+}
+

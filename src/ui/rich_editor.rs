@@ -1320,19 +1320,21 @@ pub fn rich_text_editor(
                                 let singleline_submit =
                                     config.submit_on_singleline_enter && is_single_plain;
 
-                                if singleline_submit
-                                    && ui.input_mut(|i| {
-                                        i.consume_key(Modifiers::NONE, egui::Key::Enter)
-                                    })
-                                {
-                                    result.submitted = true;
-                                } else {
-                                    let split_key = if singleline_submit {
-                                        Modifiers::SHIFT
+                                // Check Shift+Enter with exact modifiers before plain Enter;
+                                // egui's `consume_key(Modifiers::NONE, ...)` uses
+                                // `matches_logically`, which ignores extra Shift/Alt modifiers
+                                // and would otherwise swallow Shift+Enter as a plain submit.
+                                if ui.input_mut(|i| {
+                                    consume_exact_key(i, Modifiers::SHIFT, egui::Key::Enter)
+                                }) {
+                                    post_op =
+                                        Some(BlockPostOp::SplitEnter(idx, cur_a.min(cur_b)));
+                                } else if ui.input_mut(|i| {
+                                    consume_exact_key(i, Modifiers::NONE, egui::Key::Enter)
+                                }) {
+                                    if singleline_submit {
+                                        result.submitted = true;
                                     } else {
-                                        Modifiers::NONE
-                                    };
-                                    if ui.input_mut(|i| i.consume_key(split_key, egui::Key::Enter)) {
                                         post_op =
                                             Some(BlockPostOp::SplitEnter(idx, cur_a.min(cur_b)));
                                     }
@@ -1344,7 +1346,7 @@ pub fn rich_text_editor(
                                 && cur_a == 0
                                 && (kind_snapshot != BlockKind::Paragraph || idx > 0)
                                 && ui.input_mut(|i| {
-                                    i.consume_key(Modifiers::NONE, egui::Key::Backspace)
+                                    consume_exact_key(i, Modifiers::NONE, egui::Key::Backspace)
                                 })
                             {
                                 post_op = Some(BlockPostOp::BackspaceAtStart(idx));
@@ -1355,7 +1357,7 @@ pub fn rich_text_editor(
                                 && cur_a == 0
                                 && idx > 0
                                 && ui.input_mut(|i| {
-                                    i.consume_key(Modifiers::NONE, egui::Key::ArrowUp)
+                                    consume_exact_key(i, Modifiers::NONE, egui::Key::ArrowUp)
                                 })
                             {
                                 post_op = Some(BlockPostOp::FocusPrev(idx));
@@ -1366,7 +1368,7 @@ pub fn rich_text_editor(
                                 && cur_a >= ui_state.doc.blocks[idx].char_len()
                                 && idx + 1 < total_blocks
                                 && ui.input_mut(|i| {
-                                    i.consume_key(Modifiers::NONE, egui::Key::ArrowDown)
+                                    consume_exact_key(i, Modifiers::NONE, egui::Key::ArrowDown)
                                 })
                             {
                                 post_op = Some(BlockPostOp::FocusNext(idx));
@@ -1761,6 +1763,28 @@ fn extract_whole_doc_commands(
 
     *events = kept;
     commands
+}
+
+fn consume_exact_key(input: &mut egui::InputState, modifiers: Modifiers, key: egui::Key) -> bool {
+    let mut matched = false;
+    input.events.retain(|ev| {
+        let is_match = matches!(
+            ev,
+            egui::Event::Key {
+                key: ev_key,
+                pressed: true,
+                modifiers: ev_mods,
+                ..
+            } if *ev_key == key && ev_mods.matches_exact(modifiers)
+        );
+        if is_match {
+            matched = true;
+            false
+        } else {
+            true
+        }
+    });
+    matched
 }
 
 fn same_block_kind(a: &BlockKind, b: &BlockKind) -> bool {
