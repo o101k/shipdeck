@@ -52,6 +52,10 @@ pub fn render_mission_markdown(
         mission.dispatch_style.description()
     ));
 
+    out.push_str(
+        "- **Orchestrator & Model Policy:** The model currently selected in this chat is the Lead Orchestrator. For each subagent, use its specified model and effort where listed (falling back to the harness's default model if a requested model does not exist or is unavailable), and never assign any subagent a model higher than the model selected in this chat.\n",
+    );
+
     if let Some(tpl) = template {
         let directive = substitute_vars(&tpl.orchestrator_system_directive, mission, repo);
         if !directive.trim().is_empty() {
@@ -241,6 +245,26 @@ pub fn render_mission_markdown(
                         step.role,
                         substitute_vars(&step.objective, mission, repo)
                     ));
+                    let (step_model, step_effort) =
+                        super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
+                    match (&step_model, &step_effort) {
+                        (Some(model), Some(eff)) => {
+                            out.push_str(&format!(
+                                "  - **Model & Effort:** `{model}` (effort: `{eff}`) _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
+                            ));
+                        }
+                        (Some(model), None) => {
+                            out.push_str(&format!(
+                                "  - **Model:** `{model}` _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
+                            ));
+                        }
+                        (None, Some(eff)) => {
+                            out.push_str(&format!(
+                                "  - **Effort:** `{eff}` _(use the harness's default model; never higher than the model selected in this chat)_\n"
+                            ));
+                        }
+                        (None, None) => {}
+                    }
                     if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
                         let resolved = substitute_vars(step_custom, mission, repo);
                         out.push_str(&format!(
@@ -301,10 +325,23 @@ pub fn render_mission_markdown(
                         edit_perm,
                         step.max_iterations.max(1)
                     ));
-                    out.push_str(&format!(
-                        "- **Model Hint:** `{}`\n",
-                        step.model_hint.directive_hint()
-                    ));
+                    let (step_model, step_effort) =
+                        super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
+                    if let Some(model) = &step_model {
+                        out.push_str(&format!(
+                            "- **Model:** `{model}` _(if it does not exist or is unavailable in your harness, fall back to the harness's default model; never higher than the model selected in this chat)_\n"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "- **Model Hint:** `{}` _(use the harness's default model; never higher than the model selected in this chat)_\n",
+                            step.model_hint.directive_hint()
+                        ));
+                    }
+                    if let Some(eff) = &step_effort {
+                        out.push_str(&format!(
+                            "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
+                        ));
+                    }
                     out.push_str(&format!(
                         "- **Objective:**{}\n",
                         format_labeled_value(

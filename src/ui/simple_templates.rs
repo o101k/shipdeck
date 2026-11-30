@@ -409,6 +409,18 @@ pub fn render_simple_templates(
                                                 )
                                                 .selectable(false),
                                             );
+                                            if let Some(summary) =
+                                                tpl.steps[idx].model_effort_summary()
+                                            {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("· {summary}"))
+                                                            .size(11.0)
+                                                            .color(tokens.accent_sky),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            }
                                         });
                                     },
                                 );
@@ -548,6 +560,57 @@ pub fn render_simple_templates(
                                         actions.dirty = true;
                                     }
                                 });
+
+                                ui.add_space(8.0);
+                                ui.columns(2, |cols| {
+                                    let model_lbl = cols[0].label(
+                                        RichText::new("Model Name (Plain English)")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(tokens.text_secondary),
+                                    );
+                                    let model_resp = cols[0]
+                                        .add(
+                                            egui::TextEdit::singleline(&mut step.model_name)
+                                                .hint_text(
+                                                    "e.g. Claude Sonnet 4.6, GPT-5.4 (blank = default)",
+                                                )
+                                                .desired_width(f32::INFINITY),
+                                        )
+                                        .labelled_by(model_lbl.id);
+                                    enhance_standard_focus(&cols[0], &model_resp, 6, tokens);
+                                    if model_resp.changed() {
+                                        actions.dirty = true;
+                                    }
+
+                                    let effort_lbl = cols[1].label(
+                                        RichText::new("Effort (Plain English)")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(tokens.text_secondary),
+                                    );
+                                    let effort_resp = cols[1]
+                                        .add(
+                                            egui::TextEdit::singleline(&mut step.effort)
+                                                .hint_text(
+                                                    "e.g. high, medium, low (blank = default)",
+                                                )
+                                                .desired_width(f32::INFINITY),
+                                        )
+                                        .labelled_by(effort_lbl.id);
+                                    enhance_standard_focus(&cols[1], &effort_resp, 6, tokens);
+                                    if effort_resp.changed() {
+                                        actions.dirty = true;
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Optional: falls back to the harness's default model if unavailable, and never exceeds the model selected in your chat.",
+                                    )
+                                    .size(10.5)
+                                    .color(tokens.text_muted),
+                                );
 
                                 ui.add_space(8.0);
                                 ui.label(
@@ -846,6 +909,8 @@ pub fn render_simple_templates(
                                             wave: next_wave.clamp(1, 9),
                                             stage_kind: bp.default_stage_kind,
                                             model_hint: bp.default_model_hint,
+                                            model_name: String::new(),
+                                            effort: String::new(),
                                             objective: bp.objective.clone(),
                                             output_contract: bp.output_contract.clone(),
                                             guardrails: bp.guardrails.clone(),
@@ -892,6 +957,8 @@ pub fn render_simple_templates(
                             wave: next_wave.clamp(1, 9),
                             stage_kind: StageKind::Parallel,
                             model_hint: ModelHint::Balanced,
+                            model_name: String::new(),
+                            effort: String::new(),
                             objective: "Review the current changes in {{REPO_NAME}} for regressions."
                                 .to_string(),
                             output_contract: "Concise checklist with file:line proof.".to_string(),
@@ -980,7 +1047,7 @@ pub fn render_simple_templates(
     if let Some(step_id) = removed_step_id {
         for m in &mut data.missions {
             m.disabled_step_ids.retain(|id| *id != step_id);
-            m.clear_step_custom_instructions(sel_id, step_id);
+            m.clear_step_customization(sel_id, step_id);
         }
     }
 
