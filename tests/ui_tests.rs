@@ -1497,7 +1497,8 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
 
         // Switch to My Repos, My Templates, and MCP Server:
-        // Both the active sidebar nav button AND the selected PR card stay selected simultaneously.
+        // Only the active sidebar nav button should show as selected (matching the panel),
+        // while the remembered PR card is NOT shown as selected until we return to its panel.
         for (nav_label, expected_view) in [
             ("My Repos (3)", MainView::Repos),
             ("My Templates (5)", MainView::Templates),
@@ -1508,6 +1509,11 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
                 .click();
             harness.run();
             assert_eq!(harness.state().main_view, expected_view);
+            assert_eq!(
+                harness.state().selected_mission_id,
+                Some(second_id),
+                "Remembered PR id should still persist while viewing {nav_label}"
+            );
             assert_eq!(
                 harness
                     .get_by_role_and_label(egui::accesskit::Role::Button, nav_label)
@@ -1521,25 +1527,46 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
                     .get_by_label(pr2_label)
                     .accesskit_node()
                     .toggled(),
-                Some(egui::accesskit::Toggled::True),
-                "Selected PR must remain selected in sidebar while viewing {nav_label}"
+                Some(egui::accesskit::Toggled::False),
+                "PR card must NOT appear selected in sidebar while viewing {nav_label}"
+            );
+            assert_eq!(
+                harness
+                    .get_by_label(pr1_label)
+                    .accesskit_node()
+                    .toggled(),
+                Some(egui::accesskit::Toggled::False),
+                "Other PR cards must remain unselected while viewing {nav_label}"
             );
         }
 
-        // Clicking the selected PR card from MCP Server returns directly to its wizard.
-        harness.get_by_label(pr2_label).click();
+        // Switching sidebar filter to Done while viewing MCP Server does NOT pin a
+        // hidden-selected PR banner because the PR is not currently displayed in the panel.
+        let pinned_label =
+            "Current PR (hidden by filter): Accessible auth modal & keyboard focus trap";
+        harness.get_by_label("Done 0").click();
+        harness.run();
+        assert!(
+            harness.query_by_label(pinned_label).is_none(),
+            "Hidden-PR banner must not appear when a non-PR view is shown in the panel"
+        );
+
+        // Returning via "<- Back to PR" shows PR #2 in the panel again, deselects MCP Server,
+        // and now pins the hidden-selected PR indicator since filter is Done.
+        harness.get_by_label("<- Back to PR").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
             MainView::Wizard(WizardStep::Step2Checks)
         );
-
-        // Switching sidebar filter to Done hides PR #2 from the filtered list,
-        // but pins a clickable Current PR indicator at the top of the sidebar.
-        harness.get_by_label("Done 0").click();
-        harness.run();
-        let pinned_label =
-            "Current PR (hidden by filter): Accessible auth modal & keyboard focus trap";
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "MCP Server")
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::False),
+            "MCP Server nav button should deselect when returning to the PR wizard"
+        );
         let pinned = harness.get_by_label(pinned_label);
         assert_eq!(
             pinned.accesskit_node().toggled(),
@@ -1554,6 +1581,39 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
                 .accesskit_node()
                 .toggled(),
             Some(egui::accesskit::Toggled::True),
+        );
+
+        // Clicking the PR card directly from My Templates returns to its wizard and selects it again.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "My Templates (5)")
+            .click();
+        harness.run();
+        assert_eq!(
+            harness
+                .get_by_label(pr2_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::False),
+        );
+        harness.get_by_label(pr2_label).click();
+        harness.run();
+        assert_eq!(
+            harness.state().main_view,
+            MainView::Wizard(WizardStep::Step2Checks)
+        );
+        assert_eq!(
+            harness
+                .get_by_label(pr2_label)
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True),
+        );
+        assert_eq!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "My Templates (5)")
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::False),
         );
 
         harness.check_accessibility();
@@ -2380,6 +2440,126 @@ fn submitted_extra_checks_render_wysiwyg_rich_text_without_raw_markdown() {
     assert!(
         beta_rect.min.y >= alpha_rect.max.y,
         "Multi-line submitted notes should render on separate rows (alpha={alpha_rect:?}, beta={beta_rect:?})"
+    );
+
+    harness.check_accessibility();
+}
+
+#[test]
+fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
+    use squaddeck::ui::widgets::is_keyboard_focus_visible;
+
+    let tmp = TempDir::new("mouse_focus_visible_ui");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. Fresh launch has no visible keyboard focus ring.
+    assert!(!is_keyboard_focus_visible(&harness.ctx));
+
+    // 2. Clicking buttons, cards, and nav items with the mouse does NOT show the focus ring,
+    //    even while preserving logical focus for subsequent Tab/arrow continuation.
+    harness.get_by_label("Autonomous").click();
+    harness.run();
+    assert!(harness.get_by_label("Autonomous").is_focused());
+    assert!(
+        !is_keyboard_focus_visible(&harness.ctx),
+        "Clicking a card with the mouse must not display an active focus ring"
+    );
+
+    harness.get_by_label("Dark").click();
+    harness.run();
+    assert!(
+        !is_keyboard_focus_visible(&harness.ctx),
+        "Clicking a top-bar button with the mouse must not display an active focus ring"
+    );
+
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert!(harness.get_by_label("Select Repo: acme-api-rust").is_focused());
+    assert!(
+        !is_keyboard_focus_visible(&harness.ctx),
+        "Mouse-triggered form transition must not display a focus ring on the next step's entry card"
+    );
+
+    // 3. Pressing Tab immediately switches to keyboard focus visibility.
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        is_keyboard_focus_visible(&harness.ctx),
+        "Pressing Tab must show the keyboard focus ring"
+    );
+
+    // 4. Clicking again with the mouse immediately clears the visible focus ring.
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    harness.run();
+    assert!(
+        !is_keyboard_focus_visible(&harness.ctx),
+        "Clicking with the mouse must clear the visible focus ring"
+    );
+
+    // 5. Clicking a card in a horizontal group then pressing ArrowRight turns the ring back on.
+    harness.get_by_label("3. Copy & Send").click();
+    harness.run();
+    harness.get_by_label("Autonomous").click();
+    harness.run();
+    assert!(!is_keyboard_focus_visible(&harness.ctx));
+
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(harness.get_by_label("Guided").is_focused());
+    assert!(
+        is_keyboard_focus_visible(&harness.ctx),
+        "Arrow-key navigation in a horizontal group must show the keyboard focus ring"
+    );
+
+    // 6. Clicking a built-in checkbox with the mouse toggles it without leaving it active-focused.
+    harness.get_by_label("MCP Server").click();
+    harness.run();
+    assert!(!is_keyboard_focus_visible(&harness.ctx));
+
+    let cb_label = "Auto-start background server when SquadDeck opens";
+    let before = harness.state().data.settings.mcp_autostart;
+    harness.get_by_label(cb_label).scroll_to_me();
+    harness.run();
+    harness.get_by_label(cb_label).click();
+    harness.run();
+    assert_eq!(harness.state().data.settings.mcp_autostart, !before);
+    assert!(
+        !harness.get_by_label(cb_label).is_focused(),
+        "Mouse-clicking a checkbox must not leave it stuck in egui's active-focus style"
+    );
+    assert!(!is_keyboard_focus_visible(&harness.ctx));
+
+    // 7. F6 workspace cycling shows the keyboard focus ring; mouse click clears it again.
+    harness.key_press(egui::Key::F6);
+    harness.run();
+    assert!(
+        is_keyboard_focus_visible(&harness.ctx),
+        "F6 workspace cycling must show the keyboard focus ring"
+    );
+
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    assert!(!is_keyboard_focus_visible(&harness.ctx));
+
+    // 8. Guarded delete opened by mouse does not show ring on Cancel; Escape restores with ring.
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+    harness.get_by_label("Delete Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Repo").click();
+    harness.run();
+    assert!(harness.get_by_label("Cancel").is_focused());
+    assert!(!is_keyboard_focus_visible(&harness.ctx));
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.get_by_label("Delete Repo").is_focused());
+    assert!(
+        is_keyboard_focus_visible(&harness.ctx),
+        "Escape focus restoration must show the keyboard focus ring"
     );
 
     harness.check_accessibility();

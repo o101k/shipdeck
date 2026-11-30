@@ -8,7 +8,8 @@ use egui::{
 use super::motion::{DURATION_MICRO, anim_bool};
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, StyledButton, enhance_checkbox_focus, paint_focus_ring_animated, register_focusable,
+    ButtonTone, StyledButton, enhance_checkbox_focus, is_keyboard_focus_visible,
+    paint_focus_ring_animated, register_focusable, set_keyboard_focus_visible,
 };
 
 /// Configuration for [`rich_text_editor`].
@@ -905,6 +906,12 @@ pub fn rich_text_editor(
         is_focused,
         DURATION_MICRO,
     );
+    let ring_focus_t = anim_bool(
+        ui.ctx(),
+        base_id.with("rich_editor_focus_ring"),
+        is_focused && is_keyboard_focus_visible(ui.ctx()),
+        DURATION_MICRO,
+    );
     let border_color = blend_color(tokens.border_subtle, tokens.border_focus, focus_t);
     let border_width = 1.0 + 0.45 * focus_t;
     let toolbar_bg = if tokens.is_dark {
@@ -953,6 +960,7 @@ pub fn rich_text_editor(
                 {
                     roving_idx = target;
                     let target_id = toolbar_btn_id(base_id, target);
+                    set_keyboard_focus_visible(ui.ctx(), true);
                     ui.memory_mut(|m| {
                         m.request_focus(target_id);
                         m.move_focus(egui::FocusDirection::None);
@@ -1566,14 +1574,14 @@ pub fn rich_text_editor(
                 });
         });
 
-    if focus_t > 0.01 {
+    if ring_focus_t > 0.01 {
         paint_focus_ring_animated(
             ui,
             frame_resp.response.rect,
             CornerRadius::same(9),
             tokens,
             false,
-            focus_t,
+            ring_focus_t,
         );
     }
 
