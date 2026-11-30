@@ -1033,6 +1033,65 @@ fn rich_doc_wysiwyg_parsing_editing_and_layout_preserve_clean_text() {
 }
 
 #[test]
+fn rich_doc_whole_document_selection_operations() {
+    use squaddeck::ui::rich_editor::{BlockKind, InlineStyle, InlineToggle, RichDoc};
+
+    // 1. Toggle inline styles across all non-code blocks while leaving code blocks plain
+    let mut doc = RichDoc::from_markdown("## Checks\n- Run tests\n```bash\ncargo test\n```");
+    assert_eq!(doc.effective_inline_style_all(), InlineStyle::default());
+
+    let turned_on = doc.toggle_inline_style_all(InlineToggle::Bold);
+    assert!(turned_on);
+    assert!(doc.effective_inline_style_all().bold);
+    assert_eq!(
+        doc.to_markdown(),
+        "## **Checks**\n- **Run tests**\n```bash\ncargo test\n```"
+    );
+
+    let turned_off = doc.toggle_inline_style_all(InlineToggle::Bold);
+    assert!(!turned_off);
+    assert!(!doc.effective_inline_style_all().bold);
+    assert_eq!(
+        doc.to_markdown(),
+        "## Checks\n- Run tests\n```bash\ncargo test\n```"
+    );
+
+    // 2. Toggle block kind across all blocks (convert all -> bullets, then back -> paragraphs)
+    let mut list_doc = RichDoc::from_markdown("Alpha\nBeta\nGamma");
+    list_doc.toggle_block_kind_all(BlockKind::BulletItem);
+    assert_eq!(list_doc.to_markdown(), "- Alpha\n- Beta\n- Gamma");
+    list_doc.toggle_block_kind_all(BlockKind::BulletItem);
+    assert_eq!(list_doc.to_markdown(), "Alpha\nBeta\nGamma");
+
+    // 3. Converting all blocks to CodeBlock merges lines into one code block
+    list_doc.toggle_block_kind_all(BlockKind::CodeBlock {
+        lang: String::new(),
+    });
+    assert_eq!(list_doc.blocks.len(), 1);
+    assert_eq!(list_doc.to_markdown(), "```\nAlpha\nBeta\nGamma\n```");
+
+    // 4. Replace all with pasted Markdown (normalizing CRLF), plain text, and clear
+    list_doc.replace_all_with_markdown("# Title\r\n- Item 1\r\n- Item 2");
+    assert_eq!(list_doc.blocks.len(), 3);
+    assert_eq!(list_doc.to_markdown(), "# Title\n- Item 1\n- Item 2");
+
+    list_doc.replace_all_with_text(
+        "Fresh",
+        InlineStyle {
+            bold: true,
+            italic: false,
+            code: false,
+        },
+    );
+    assert_eq!(list_doc.blocks.len(), 1);
+    assert_eq!(list_doc.to_markdown(), "**Fresh**");
+
+    list_doc.clear();
+    assert!(list_doc.is_completely_empty());
+    assert_eq!(list_doc.to_markdown(), "");
+}
+
+#[test]
 fn rich_markdown_in_verification_and_checks_compiles_cleanly() {
     let tmp = TempDir::new("rich_compile");
     let data = seed_initial_data();
