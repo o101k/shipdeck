@@ -1898,21 +1898,28 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 }
 
 #[test]
-fn template_plain_english_model_and_effort_inputs_persist_and_show_in_wizard() {
-    let tmp = TempDir::new("tpl_model_effort_ui");
+fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
+    let tmp = TempDir::new("agent_model_effort_ui");
     let mut harness = new_test_harness(&tmp);
 
-    // 1. Open My Templates and enter plain-English Model Name and Effort
+    // 1. Open My Templates, expand first agent (Diff Cartographer), enter plain-English Model Name & Effort
     harness.get_by_label("My Templates (5)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
+
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("Edit button on first agent")
+        .click();
+    harness.run();
 
     harness.get_by_label("Model Name (Plain English)").click();
     harness.run();
     harness
         .input_mut()
         .events
-        .push(egui::Event::Text("Claude Opus 4.6".to_string()));
+        .push(egui::Event::Text("Claude Sonnet 4.6".to_string()));
     harness.run();
 
     harness.get_by_label("Effort (Plain English)").click();
@@ -1920,14 +1927,17 @@ fn template_plain_english_model_and_effort_inputs_persist_and_show_in_wizard() {
     harness
         .input_mut()
         .events
-        .push(egui::Event::Text("high reasoning".to_string()));
+        .push(egui::Event::Text("medium".to_string()));
     harness.run();
 
-    assert_eq!(harness.state().data.templates[0].model_name, "Claude Opus 4.6");
-    assert_eq!(harness.state().data.templates[0].effort, "high reasoning");
+    assert_eq!(
+        harness.state().data.templates[0].steps[0].model_name,
+        "Claude Sonnet 4.6"
+    );
+    assert_eq!(harness.state().data.templates[0].steps[0].effort, "medium");
     harness.check_accessibility();
 
-    // 2. Duplicating the template preserves its model_name and effort
+    // 2. Duplicating the template preserves per-agent model_name and effort
     harness.get_by_label("Duplicate").click();
     harness.run();
     let dup = harness
@@ -1936,32 +1946,21 @@ fn template_plain_english_model_and_effort_inputs_persist_and_show_in_wizard() {
         .templates
         .last()
         .expect("duplicated template");
-    assert_eq!(dup.model_name, "Claude Opus 4.6");
-    assert_eq!(dup.effort, "high reasoning");
+    assert_eq!(dup.steps[0].model_name, "Claude Sonnet 4.6");
+    assert_eq!(dup.steps[0].effort, "medium");
 
-    // 3. Reloading from disk confirms persistence
+    // 3. Reloading from disk confirms template agent persistence
     let reloaded = StorageManager::with_root(&tmp.path)
         .load_or_seed()
         .expect("reload templates")
         .0;
-    assert_eq!(reloaded.templates[0].model_name, "Claude Opus 4.6");
-    assert_eq!(reloaded.templates[0].effort, "high reasoning");
-
-    // 4. Wizard Step 2 displays the template's model & effort summary on its card
-    harness.get_by_label("<- Back to PR").click();
-    harness.run();
-    harness.get_by_label("2. What to Check").click();
-    harness.run();
-    assert!(
-        harness
-            .query_all_by_label("Model: Claude Opus 4.6 · Effort: high reasoning")
-            .next()
-            .is_some(),
-        "expected configured model & effort summary on template card in Step 2"
+    assert_eq!(
+        reloaded.templates[0].steps[0].model_name,
+        "Claude Sonnet 4.6"
     );
-    harness.check_accessibility();
+    assert_eq!(reloaded.templates[0].steps[0].effort, "medium");
 
-    // 5. Compiled prompt for a mission using the template contains model, effort & fallback
+    // 4. Open Wizard Step 2 on the PR, expand Customize subagents -> shows inherited template model/effort
     let tpl_id = harness.state().data.templates[0].id;
     let sel_id = harness.state().selected_mission_id.expect("selected mission");
     harness
@@ -1974,21 +1973,130 @@ fn template_plain_english_model_and_effort_inputs_persist_and_show_in_wizard() {
         .template_id = Some(tpl_id);
     harness.run();
 
+    harness.get_by_label("<- Back to PR").click();
+    harness.run();
+    harness.get_by_label("2. What to Check").click();
+    harness.run();
+
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("· Model: Claude Sonnet 4.6 · Effort: medium")
+            .is_some(),
+        "expected inherited agent model & effort summary on PR subagent row"
+    );
+
+    // 5. Customize Diff Cartographer's own PR copy of Model and Effort
+    harness
+        .get_by_label("Customize Diff Cartographer for this PR")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Customize Diff Cartographer for this PR")
+        .click();
+    harness.run();
+
+    // Select-all + replace Model for this PR only
+    harness.get_by_label("Model:").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Model:").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("GPT-5.4".to_string()));
+    harness.run();
+
+    // Select-all + replace Effort for this PR only
+    harness.get_by_label("Effort:").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("high reasoning".to_string()));
+    harness.run();
+
+    // Shared template step stays untouched; PR copy has its own override!
+    assert_eq!(
+        harness.state().data.templates[0].steps[0].model_name,
+        "Claude Sonnet 4.6"
+    );
+    assert_eq!(harness.state().data.templates[0].steps[0].effort, "medium");
+    {
+        let step0 = &harness.state().data.templates[0].steps[0];
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == sel_id)
+            .unwrap();
+        assert_eq!(m.effective_step_model_name(tpl_id, step0), Some("GPT-5.4"));
+        assert_eq!(
+            m.effective_step_effort(tpl_id, step0),
+            Some("high reasoning")
+        );
+    }
+    harness.check_accessibility();
+
+    // 6. Compiled prompt reflects PR override + chat orchestrator + ceiling + fallback
     let compiled = harness
         .state()
         .compiled_selected()
         .expect("compiled mission");
-    assert!(compiled.mission_md.contains("- **Model:** `Claude Opus 4.6`"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("The model currently selected in this chat is the Lead Orchestrator")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("never assign any subagent a model higher than the model selected in this chat")
+    );
+    assert!(compiled.mission_md.contains("- **Model:** `GPT-5.4`"));
+    assert!(compiled.mission_md.contains("- **Effort:** `high reasoning`"));
     assert!(
         compiled
             .mission_md
             .contains("fall back to the harness's default model")
     );
-    assert!(compiled.mission_md.contains("- **Effort:** `high reasoning`"));
     assert!(
         compiled
             .one_liner
-            .contains("Model: Claude Opus 4.6 (fallback to harness default if unavailable), Effort: high reasoning")
+            .contains("Act as the orchestrator using the model selected in this chat")
     );
+
+    // 7. Resetting reverts the PR copy back to the shared template agent's values
+    harness
+        .get_by_label("Clear PR customization for Diff Cartographer")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Clear PR customization for Diff Cartographer")
+        .click();
+    harness.run();
+    {
+        let step0 = &harness.state().data.templates[0].steps[0];
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == sel_id)
+            .unwrap();
+        assert_eq!(
+            m.effective_step_model_name(tpl_id, step0),
+            Some("Claude Sonnet 4.6")
+        );
+        assert_eq!(m.effective_step_effort(tpl_id, step0), Some("medium"));
+    }
 }
 

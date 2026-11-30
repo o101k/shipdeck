@@ -108,24 +108,9 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
         if !tpl.description.trim().is_empty() {
             out.push_str(&format!("{}\n\n", tpl.description.trim()));
         }
-
-        let (model_name, effort) =
-            super::resolved_template_model_and_effort(Some(tpl), &dummy_mission, Some(repo));
-        if let Some(model) = &model_name {
-            out.push_str(&format!(
-                "- **Model:** `{model}` _(fall back to the harness's default model if this model does not exist or is unavailable)_\n"
-            ));
-        } else if effort.is_some() {
-            out.push_str("- **Model:** Harness default\n");
-        }
-        if let Some(eff) = &effort {
-            out.push_str(&format!(
-                "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
-            ));
-        }
-        if model_name.is_some() || effort.is_some() {
-            out.push('\n');
-        }
+        out.push_str(
+            "- _Orchestrator & Model Policy:_ The model currently selected in the chat acts as the Lead Orchestrator. Use each subagent's specified model and effort where listed (falling back to the harness's default model if a requested model does not exist), and never assign any subagent a model higher than the model selected in the chat.\n\n",
+        );
 
         let mut waves: BTreeMap<u8, Vec<&SubagentStep>> = BTreeMap::new();
         for step in &tpl.steps {
@@ -142,6 +127,16 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
                     step.role,
                     substitute_vars(&step.objective, &dummy_mission, Some(repo))
                 ));
+                let (step_model, step_effort) =
+                    super::resolved_step_defaults(step, &dummy_mission, Some(repo));
+                if let Some(model) = &step_model {
+                    out.push_str(&format!(
+                        "  - _Model:_ `{model}` (fall back to the harness's default model if unavailable; never higher than the chat's selected model)\n"
+                    ));
+                }
+                if let Some(eff) = &step_effort {
+                    out.push_str(&format!("  - _Effort:_ `{eff}`\n"));
+                }
                 if !step.guardrails.trim().is_empty() {
                     out.push_str(&format!(
                         "  - _Guardrails:_ {}\n",

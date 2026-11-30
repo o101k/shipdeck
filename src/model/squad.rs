@@ -3,48 +3,7 @@ use uuid::Uuid;
 
 use super::{ModelHint, StageKind};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SubagentStep {
-    pub id: Uuid,
-    pub blueprint_id: Option<Uuid>,
-    pub name: String,
-    pub role: String,
-    pub badge_code: String,
-    pub accent_hex: String,
-    pub wave: u8,
-    pub stage_kind: StageKind,
-    pub model_hint: ModelHint,
-    pub objective: String,
-    pub output_contract: String,
-    pub guardrails: String,
-    pub can_edit_files: bool,
-    pub max_iterations: u8,
-}
-
-impl Default for SubagentStep {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            blueprint_id: None,
-            name: String::new(),
-            role: String::new(),
-            badge_code: "STEP".to_string(),
-            accent_hex: String::new(),
-            wave: 1,
-            stage_kind: StageKind::Parallel,
-            model_hint: ModelHint::Balanced,
-            objective: String::new(),
-            output_contract: String::new(),
-            guardrails: String::new(),
-            can_edit_files: false,
-            max_iterations: 1,
-        }
-    }
-}
-
-/// Result of resolving a template's plain-English model preference against a harness's
-/// available models.
+/// Result of resolving a plain-English model preference against a harness's available models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedHarnessModel<'a> {
     /// Matched a model available in the harness.
@@ -65,44 +24,100 @@ impl<'a> ResolvedHarnessModel<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OrchestrationTemplate {
-    pub id: Uuid,
-    pub name: String,
-    pub slug: String,
-    pub description: String,
-    pub category: String,
-    /// Optional plain-English model name (e.g. `"Claude Opus 4.6"`, `"gpt-5.4"`).
-    /// Blank or unknown models fall back to the harness's default model.
-    pub model_name: String,
-    /// Optional plain-English reasoning/effort preference (e.g. `"high"`, `"medium"`, `"max"`).
-    pub effort: String,
-    pub orchestrator_system_directive: String,
-    pub steps: Vec<SubagentStep>,
-    pub final_output_contract: String,
-    pub is_sample: bool,
+/// Formats a compact human-readable summary of an agent's model and effort,
+/// or `None` when neither is configured.
+pub fn format_model_effort_summary(
+    model_name: Option<&str>,
+    effort: Option<&str>,
+) -> Option<String> {
+    let model = model_name.map(str::trim).filter(|s| !s.is_empty());
+    let effort = effort.map(str::trim).filter(|s| !s.is_empty());
+    match (model, effort) {
+        (Some(m), Some(e)) => Some(format!("Model: {m} · Effort: {e}")),
+        (Some(m), None) => Some(format!("Model: {m}")),
+        (None, Some(e)) => Some(format!("Model: Harness default · Effort: {e}")),
+        (None, None) => None,
+    }
 }
 
-impl Default for OrchestrationTemplate {
+/// Resolves an optional plain-English (or raw ID) model name against `available_models`,
+/// falling back to `default_model` if unset or not present in the harness.
+pub fn resolve_model_for_harness<'a>(
+    requested_model: Option<&str>,
+    available_models: &[&'a str],
+    default_model: &'a str,
+) -> ResolvedHarnessModel<'a> {
+    let Some(requested) = requested_model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ResolvedHarnessModel::FallbackDefault(default_model);
+    };
+
+    if let Some(&exact) = available_models
+        .iter()
+        .find(|m| m.trim().eq_ignore_ascii_case(requested))
+    {
+        return ResolvedHarnessModel::Matched(exact);
+    }
+
+    let requested_tokens = normalize_model_tokens(requested);
+    if !requested_tokens.is_empty()
+        && let Some(&matched) = available_models
+            .iter()
+            .find(|m| normalize_model_tokens(m) == requested_tokens)
+    {
+        return ResolvedHarnessModel::Matched(matched);
+    }
+
+    ResolvedHarnessModel::FallbackDefault(default_model)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentStep {
+    pub id: Uuid,
+    pub blueprint_id: Option<Uuid>,
+    pub name: String,
+    pub role: String,
+    pub badge_code: String,
+    pub accent_hex: String,
+    pub wave: u8,
+    pub stage_kind: StageKind,
+    pub model_hint: ModelHint,
+    /// Optional plain-English model name for this subagent (e.g. `"Claude Sonnet 4.6"`, `"gpt-5.4"`).
+    /// Blank or unknown models fall back to the harness's default model; never higher than the chat's selected model.
+    pub model_name: String,
+    /// Optional plain-English effort/reasoning level for this subagent (e.g. `"high"`, `"medium"`, `"low"`).
+    pub effort: String,
+    pub objective: String,
+    pub output_contract: String,
+    pub guardrails: String,
+    pub can_edit_files: bool,
+    pub max_iterations: u8,
+}
+
+impl Default for SubagentStep {
     fn default() -> Self {
         Self {
             id: Uuid::new_v4(),
+            blueprint_id: None,
             name: String::new(),
-            slug: String::new(),
-            description: String::new(),
-            category: "General".to_string(),
+            role: String::new(),
+            badge_code: "STEP".to_string(),
+            accent_hex: String::new(),
+            wave: 1,
+            stage_kind: StageKind::Parallel,
+            model_hint: ModelHint::Balanced,
             model_name: String::new(),
             effort: String::new(),
-            orchestrator_system_directive: String::new(),
-            steps: Vec::new(),
-            final_output_contract: String::new(),
-            is_sample: false,
+            objective: String::new(),
+            output_contract: String::new(),
+            guardrails: String::new(),
+            can_edit_files: false,
+            max_iterations: 1,
         }
     }
 }
 
-impl OrchestrationTemplate {
+impl SubagentStep {
     /// Returns the trimmed plain-English model name, if non-empty.
     pub fn model_name_trimmed(&self) -> Option<&str> {
         let trimmed = self.model_name.trim();
@@ -123,15 +138,10 @@ impl OrchestrationTemplate {
         }
     }
 
-    /// Formats a compact human-readable summary of the template's model and effort,
+    /// Formats a compact human-readable summary of this subagent's model and effort,
     /// or `None` when neither is configured.
     pub fn model_effort_summary(&self) -> Option<String> {
-        match (self.model_name_trimmed(), self.effort_trimmed()) {
-            (Some(model), Some(effort)) => Some(format!("Model: {model} · Effort: {effort}")),
-            (Some(model), None) => Some(format!("Model: {model}")),
-            (None, Some(effort)) => Some(format!("Model: Harness default · Effort: {effort}")),
-            (None, None) => None,
-        }
+        format_model_effort_summary(self.model_name_trimmed(), self.effort_trimmed())
     }
 
     /// Resolves `self.model_name` (plain English or raw ID) against `available_models`,
@@ -141,27 +151,37 @@ impl OrchestrationTemplate {
         available_models: &[&'a str],
         default_model: &'a str,
     ) -> ResolvedHarnessModel<'a> {
-        let Some(requested) = self.model_name_trimmed() else {
-            return ResolvedHarnessModel::FallbackDefault(default_model);
-        };
+        resolve_model_for_harness(self.model_name_trimmed(), available_models, default_model)
+    }
+}
 
-        if let Some(&exact) = available_models
-            .iter()
-            .find(|m| m.trim().eq_ignore_ascii_case(requested))
-        {
-            return ResolvedHarnessModel::Matched(exact);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrchestrationTemplate {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub description: String,
+    pub category: String,
+    pub orchestrator_system_directive: String,
+    pub steps: Vec<SubagentStep>,
+    pub final_output_contract: String,
+    pub is_sample: bool,
+}
+
+impl Default for OrchestrationTemplate {
+    fn default() -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: String::new(),
+            slug: String::new(),
+            description: String::new(),
+            category: "General".to_string(),
+            orchestrator_system_directive: String::new(),
+            steps: Vec::new(),
+            final_output_contract: String::new(),
+            is_sample: false,
         }
-
-        let requested_tokens = normalize_model_tokens(requested);
-        if !requested_tokens.is_empty()
-            && let Some(&matched) = available_models
-                .iter()
-                .find(|m| normalize_model_tokens(m) == requested_tokens)
-        {
-            return ResolvedHarnessModel::Matched(matched);
-        }
-
-        ResolvedHarnessModel::FallbackDefault(default_model)
     }
 }
 

@@ -1314,10 +1314,10 @@ fn per_pr_subagent_customization_compiles_after_generic_objective_and_round_trip
 }
 
 #[test]
-fn template_model_and_effort_compile_fallback_and_toml_compat() {
-    use squaddeck::model::{OrchestrationTemplate, ResolvedHarnessModel};
+fn per_agent_model_and_effort_compile_pr_overrides_fallback_and_toml_compat() {
+    use squaddeck::model::{OrchestrationTemplate, ResolvedHarnessModel, SubagentStep};
 
-    let tmp = TempDir::new("tpl_model_effort");
+    let tmp = TempDir::new("agent_model_effort");
     let manager = StorageManager::with_root(&tmp.path);
     let (mut data, warnings) = manager.load_or_seed().expect("seed");
     assert!(warnings.is_empty());
@@ -1335,15 +1335,15 @@ fn template_model_and_effort_compile_fallback_and_toml_compat() {
         .unwrap()
         .clone();
 
-    // 1. Default sample templates have blank model & effort -> fall back to harness default
-    assert!(tpl.model_name.is_empty());
-    assert!(tpl.effort.is_empty());
-    assert_eq!(tpl.model_effort_summary(), None);
+    // 1. Default sample subagent steps have blank model & effort -> fall back to harness default
+    assert!(tpl.steps[0].model_name.is_empty());
+    assert!(tpl.steps[0].effort.is_empty());
+    assert_eq!(tpl.steps[0].model_effort_summary(), None);
 
     let available = ["claude-opus-4-6", "claude-sonnet-4-6", "gpt-5.4", "gemini-2.5-pro"];
     let harness_default = "claude-sonnet-4-6";
 
-    let blank_resolved = tpl.resolve_model_for_harness(&available, harness_default);
+    let blank_resolved = tpl.steps[0].resolve_model_for_harness(&available, harness_default);
     assert_eq!(
         blank_resolved,
         ResolvedHarnessModel::FallbackDefault(harness_default)
@@ -1351,34 +1351,34 @@ fn template_model_and_effort_compile_fallback_and_toml_compat() {
     assert!(blank_resolved.is_fallback());
     assert_eq!(blank_resolved.model_id(), harness_default);
 
-    // 2. Plain-English model names match normalized harness IDs
-    tpl.model_name = "Claude Opus 4.6".to_string();
+    // 2. Plain-English model names on each agent match normalized harness IDs
+    tpl.steps[0].model_name = "Claude Opus 4.6".to_string();
     assert_eq!(
-        tpl.resolve_model_for_harness(&available, harness_default),
+        tpl.steps[0].resolve_model_for_harness(&available, harness_default),
         ResolvedHarnessModel::Matched("claude-opus-4-6")
     );
 
-    tpl.model_name = "GPT 5.4".to_string();
+    tpl.steps[0].model_name = "GPT 5.4".to_string();
     assert_eq!(
-        tpl.resolve_model_for_harness(&available, harness_default),
+        tpl.steps[0].resolve_model_for_harness(&available, harness_default),
         ResolvedHarnessModel::Matched("gpt-5.4")
     );
 
-    tpl.model_name = "gpt5.4".to_string();
+    tpl.steps[0].model_name = "gpt5.4".to_string();
     assert_eq!(
-        tpl.resolve_model_for_harness(&available, harness_default),
+        tpl.steps[0].resolve_model_for_harness(&available, harness_default),
         ResolvedHarnessModel::Matched("gpt-5.4")
     );
 
-    tpl.model_name = "GEMINI-2.5-PRO".to_string();
+    tpl.steps[0].model_name = "GEMINI-2.5-PRO".to_string();
     assert_eq!(
-        tpl.resolve_model_for_harness(&available, harness_default),
+        tpl.steps[0].resolve_model_for_harness(&available, harness_default),
         ResolvedHarnessModel::Matched("gemini-2.5-pro")
     );
 
     // 3. Non-existent model falls back cleanly to the harness default model
-    tpl.model_name = "Imaginary Ultra 9000".to_string();
-    let missing_resolved = tpl.resolve_model_for_harness(&available, harness_default);
+    tpl.steps[0].model_name = "Imaginary Ultra 9000".to_string();
+    let missing_resolved = tpl.steps[0].resolve_model_for_harness(&available, harness_default);
     assert_eq!(
         missing_resolved,
         ResolvedHarnessModel::FallbackDefault(harness_default)
@@ -1386,14 +1386,21 @@ fn template_model_and_effort_compile_fallback_and_toml_compat() {
     assert!(missing_resolved.is_fallback());
     assert_eq!(missing_resolved.model_id(), harness_default);
 
-    // 4. Compiled outputs include plain-English model, effort, and fallback guidance across autonomy modes
-    tpl.model_name = "Claude Opus 4.6".to_string();
-    tpl.effort = "high reasoning".to_string();
+    // 4. Configure distinct plain-English model & effort on different agents in the template
+    tpl.steps[0].model_name = "Claude Sonnet 4.6".to_string();
+    tpl.steps[0].effort = "low".to_string();
+    tpl.steps[1].model_name = "Claude Opus 4.6".to_string();
+    tpl.steps[1].effort = "high reasoning".to_string();
     assert_eq!(
-        tpl.model_effort_summary().as_deref(),
+        tpl.steps[0].model_effort_summary().as_deref(),
+        Some("Model: Claude Sonnet 4.6 · Effort: low")
+    );
+    assert_eq!(
+        tpl.steps[1].model_effort_summary().as_deref(),
         Some("Model: Claude Opus 4.6 · Effort: high reasoning")
     );
 
+    // 5. Compiled outputs emit per-agent model & effort, chat-as-orchestrator, model ceiling, and fallback
     let catalog = focus_chips_catalog();
     let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
     for autonomy in [AutonomyLevel::Autonomous, AutonomyLevel::Guided, AutonomyLevel::Strict] {
@@ -1404,90 +1411,169 @@ fn template_model_and_effort_compile_fallback_and_toml_compat() {
             ..Default::default()
         };
         let compiled = compile_mission(&mission, Some(&repo), Some(&tpl), &catalog, &tmp.path, now);
-        assert!(compiled.mission_md.contains("- **Model:** `Claude Opus 4.6`"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("The model currently selected in this chat is the Lead Orchestrator")
+        );
+        assert!(
+            compiled
+                .mission_md
+                .contains("never assign any subagent a model higher than the model selected in this chat")
+        );
         assert!(
             compiled
                 .mission_md
                 .contains("fall back to the harness's default model")
         );
-        assert!(compiled.mission_md.contains("- **Effort:** `high reasoning`"));
+        assert!(compiled.mission_md.contains("`Claude Sonnet 4.6`"));
+        assert!(compiled.mission_md.contains("`low`"));
+        assert!(compiled.mission_md.contains("`Claude Opus 4.6`"));
+        assert!(compiled.mission_md.contains("`high reasoning`"));
+
         assert!(
             compiled
                 .one_liner
-                .contains("Model: Claude Opus 4.6 (fallback to harness default if unavailable), Effort: high reasoning")
+                .contains("Act as the orchestrator using the model selected in this chat")
+        );
+        assert!(
+            compiled
+                .one_liner
+                .contains("no subagent model should be higher than the model selected in this chat")
         );
         assert!(
             compiled
                 .mcp_prompt
-                .contains("Model: Claude Opus 4.6 (fall back to the harness's default model if unavailable); Effort: high reasoning.")
+                .contains("Act as the orchestrator using the model selected in this chat")
         );
         assert!(
             compiled
                 .full_prompt
-                .contains("Preferred Model: `Claude Opus 4.6` (fall back to the harness's default model if unavailable) | Effort: `high reasoning`")
+                .contains("The model currently selected in this chat is the Lead Orchestrator")
+        );
+        assert!(
+            compiled
+                .full_prompt
+                .contains("never assign any subagent a model higher than the model selected in this chat")
         );
     }
 
     let agents_md = render_agents_md(&repo, Some(&tpl));
-    assert!(agents_md.contains("- **Model:** `Claude Opus 4.6`"));
-    assert!(agents_md.contains("fall back to the harness's default model"));
-    assert!(agents_md.contains("- **Effort:** `high reasoning`"));
+    assert!(agents_md.contains("The model currently selected in the chat acts as the Lead Orchestrator"));
+    assert!(agents_md.contains("never assign any subagent a model higher than the model selected in the chat"));
+    assert!(agents_md.contains("_Model:_ `Claude Sonnet 4.6`"));
+    assert!(agents_md.contains("_Effort:_ `low`"));
+    assert!(agents_md.contains("_Model:_ `Claude Opus 4.6`"));
+    assert!(agents_md.contains("_Effort:_ `high reasoning`"));
 
-    // 5. Effort-only template explicitly references harness default model
-    let mut effort_only = tpl.clone();
-    effort_only.model_name.clear();
-    effort_only.effort = "medium".to_string();
-    assert_eq!(
-        effort_only.model_effort_summary().as_deref(),
-        Some("Model: Harness default · Effort: medium")
-    );
-    let mission = Mission {
+    // 6. Per-PR customization overrides an agent's model & effort without mutating the shared template
+    let mut pr_mission = Mission {
+        id: Uuid::new_v4(),
         repo_id: Some(repo.id),
-        template_id: Some(effort_only.id),
+        template_id: Some(tpl.id),
         ..Default::default()
     };
-    let compiled_effort = compile_mission(
-        &mission,
-        Some(&repo),
-        Some(&effort_only),
-        &catalog,
-        &tmp.path,
-        now,
+    pr_mission.set_step_custom_model_name(tpl.id, &tpl.steps[0], "GPT-5.4".to_string());
+    pr_mission.set_step_custom_effort(tpl.id, &tpl.steps[0], "medium".to_string());
+    // Also override step 1 to empty string -> explicitly clears to harness default on this PR
+    pr_mission.set_step_custom_model_name(tpl.id, &tpl.steps[1], String::new());
+
+    assert_eq!(tpl.steps[0].model_name, "Claude Sonnet 4.6");
+    assert_eq!(tpl.steps[1].model_name, "Claude Opus 4.6");
+    assert_eq!(
+        pr_mission.effective_step_model_name(tpl.id, &tpl.steps[0]),
+        Some("GPT-5.4")
     );
-    assert!(compiled_effort.mission_md.contains("- **Model:** Harness default"));
-    assert!(compiled_effort.mission_md.contains("- **Effort:** `medium`"));
-    assert!(
-        compiled_effort
-            .one_liner
-            .contains("Effort: medium (harness default model)")
+    assert_eq!(
+        pr_mission.effective_step_effort(tpl.id, &tpl.steps[0]),
+        Some("medium")
     );
-    assert!(
-        compiled_effort
-            .mcp_prompt
-            .contains("Effort: medium (use the harness's default model).")
+    assert_eq!(
+        pr_mission.effective_step_model_name(tpl.id, &tpl.steps[1]),
+        None
+    );
+    assert_eq!(
+        pr_mission.resolve_step_model_for_harness(
+            tpl.id,
+            &tpl.steps[0],
+            &available,
+            harness_default
+        ),
+        ResolvedHarnessModel::Matched("gpt-5.4")
+    );
+    assert_eq!(
+        pr_mission.resolve_step_model_for_harness(
+            tpl.id,
+            &tpl.steps[1],
+            &available,
+            harness_default
+        ),
+        ResolvedHarnessModel::FallbackDefault(harness_default)
+    );
+    assert_eq!(pr_mission.customized_step_count(&tpl), 2);
+
+    let compiled_pr =
+        compile_mission(&pr_mission, Some(&repo), Some(&tpl), &catalog, &tmp.path, now);
+    assert!(compiled_pr.mission_md.contains("- **Model:** `GPT-5.4`"));
+    assert!(compiled_pr.mission_md.contains("- **Effort:** `medium`"));
+    assert!(!compiled_pr.mission_md.contains("`Claude Sonnet 4.6`"));
+    assert!(!compiled_pr.mission_md.contains("`Claude Opus 4.6`"));
+    assert!(compiled_pr.one_liner.contains("Custom agents: 2"));
+
+    // Resetting step customization reverts back to shared template values and prunes empty entries
+    pr_mission.clear_step_customization(tpl.id, tpl.steps[0].id);
+    pr_mission.clear_step_customization(tpl.id, tpl.steps[1].id);
+    assert!(!pr_mission.template_customizations.contains_key(&tpl.id));
+    assert_eq!(
+        pr_mission.effective_step_model_name(tpl.id, &tpl.steps[0]),
+        Some("Claude Sonnet 4.6")
     );
 
-    // 6. Persist via StorageManager and reload cleanly
-    data.templates[0].model_name = "Claude Opus 4.6".to_string();
-    data.templates[0].effort = "high reasoning".to_string();
-    manager.save_all(&data).expect("save templates");
+    // 7. Persist both template per-agent settings and PR overrides via StorageManager
+    data.templates[0].steps[0].model_name = "Claude Sonnet 4.6".to_string();
+    data.templates[0].steps[0].effort = "low".to_string();
+    pr_mission.set_step_custom_model_name(tpl.id, &tpl.steps[0], "GPT-5.4".to_string());
+    pr_mission.set_step_custom_effort(tpl.id, &tpl.steps[0], "high".to_string());
+    data.missions.insert(0, pr_mission.clone());
+    manager.save_all(&data).expect("save templates and missions");
     let (reloaded, warnings2) = manager.load_or_seed().expect("reload");
     assert!(warnings2.is_empty());
-    assert_eq!(reloaded.templates[0].model_name, "Claude Opus 4.6");
-    assert_eq!(reloaded.templates[0].effort, "high reasoning");
+    assert_eq!(reloaded.templates[0].steps[0].model_name, "Claude Sonnet 4.6");
+    assert_eq!(reloaded.templates[0].steps[0].effort, "low");
+    let reloaded_m = reloaded
+        .missions
+        .iter()
+        .find(|m| m.id == pr_mission.id)
+        .expect("reloaded mission");
+    assert_eq!(
+        reloaded_m.effective_step_model_name(tpl.id, &reloaded.templates[0].steps[0]),
+        Some("GPT-5.4")
+    );
+    assert_eq!(
+        reloaded_m.effective_step_effort(tpl.id, &reloaded.templates[0].steps[0]),
+        Some("high")
+    );
 
-    // 7. Backwards-compatible TOML deserialization when model_name/effort are omitted
+    // 8. Backwards-compatible TOML deserialization when step model_name/effort are omitted
+    let legacy_step_toml = r#"
+id = "00000004-0000-4000-8000-000000000199"
+name = "Legacy Scout"
+role = "Reviewer"
+"#;
+    let parsed_step: SubagentStep =
+        toml::from_str(legacy_step_toml).expect("parse legacy subagent step");
+    assert!(parsed_step.model_name.is_empty());
+    assert!(parsed_step.effort.is_empty());
+
     let legacy_tpl_toml = r#"
 id = "00000003-0000-4000-8000-000000000099"
 name = "Legacy Template"
 slug = "legacy-template"
-description = "Old format without model or effort"
+description = "Old format"
 category = "PR Review"
 "#;
-    let parsed_tpl: OrchestrationTemplate =
+    let _parsed_tpl: OrchestrationTemplate =
         toml::from_str(legacy_tpl_toml).expect("parse legacy template");
-    assert!(parsed_tpl.model_name.is_empty());
-    assert!(parsed_tpl.effort.is_empty());
 }
 
 

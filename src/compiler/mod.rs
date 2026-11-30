@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
-use crate::model::{FocusChip, Mission, OrchestrationTemplate, RepoProfile};
+use crate::model::{FocusChip, Mission, OrchestrationTemplate, RepoProfile, SubagentStep};
 use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::mission_filename;
 
@@ -80,22 +81,41 @@ pub fn compile_mission(
     }
 }
 
-/// Resolves a template's optional plain-English `model_name` and `effort`
+/// Resolves a subagent step's effective plain-English `model_name` and `effort`
+/// (layering any per-PR override from `mission` over the template step),
 /// with variable substitution applied.
-pub(crate) fn resolved_template_model_and_effort(
-    template: Option<&OrchestrationTemplate>,
+pub(crate) fn resolved_step_model_and_effort(
+    mission: &Mission,
+    template_id: Uuid,
+    step: &SubagentStep,
+    repo: Option<&RepoProfile>,
+) -> (Option<String>, Option<String>) {
+    let model = mission
+        .effective_step_model_name(template_id, step)
+        .map(|m| substitute_vars(m, mission, repo))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let effort = mission
+        .effective_step_effort(template_id, step)
+        .map(|e| substitute_vars(e, mission, repo))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (model, effort)
+}
+
+/// Resolves a template step's default plain-English `model_name` and `effort`
+/// (without per-PR overrides, e.g. for `AGENTS.md` export).
+pub(crate) fn resolved_step_defaults(
+    step: &SubagentStep,
     mission: &Mission,
     repo: Option<&RepoProfile>,
 ) -> (Option<String>, Option<String>) {
-    let Some(tpl) = template else {
-        return (None, None);
-    };
-    let model = tpl
+    let model = step
         .model_name_trimmed()
         .map(|m| substitute_vars(m, mission, repo))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let effort = tpl
+    let effort = step
         .effort_trimmed()
         .map(|e| substitute_vars(e, mission, repo))
         .map(|s| s.trim().to_string())

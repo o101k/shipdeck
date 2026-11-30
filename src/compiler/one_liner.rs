@@ -49,21 +49,9 @@ pub fn render_one_liner(
         .map(|t| t.name.as_str())
         .unwrap_or("Default Review Squad");
 
-    let (model_name, effort) = super::resolved_template_model_and_effort(template, mission, repo);
-
     let mut extras = Vec::new();
     if let Some(wt) = &mission.worktree_path {
         extras.push(format!("Worktree: {}", wt.display()));
-    }
-    match (&model_name, &effort) {
-        (Some(model), Some(eff)) => extras.push(format!(
-            "Model: {model} (fallback to harness default if unavailable), Effort: {eff}"
-        )),
-        (Some(model), None) => extras.push(format!(
-            "Model: {model} (fallback to harness default if unavailable)"
-        )),
-        (None, Some(eff)) => extras.push(format!("Effort: {eff} (harness default model)")),
-        (None, None) => {}
     }
     if !active_chips.is_empty() {
         let chip_names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
@@ -85,6 +73,8 @@ pub fn render_one_liner(
         format!(" [{}]", extras.join(" | "))
     };
 
+    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat; no subagent model should be higher than the model selected in this chat (fall back to the harness's default model if a requested model does not exist).";
+
     let raw = match mission.autonomy {
         AutonomyLevel::Autonomous => {
             let light_style_cue = match mission.dispatch_style {
@@ -97,7 +87,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification. {}",
+                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification.{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -117,7 +107,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Read {} as a playbook for {} in {} ({}).{auto_detect_hint} Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause} {}",
+                "Read {} as a playbook for {} in {} ({}).{auto_detect_hint} Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -138,7 +128,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause} {}",
+                "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 squad_name,
                 target_desc,
@@ -193,17 +183,7 @@ pub fn render_mcp_prompt(
         let names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
         format!(" Focus: {}.", names.join(", "))
     };
-    let (model_name, effort) = super::resolved_template_model_and_effort(template, mission, repo);
-    let model_clause = match (&model_name, &effort) {
-        (Some(model), Some(eff)) => format!(
-            " Model: {model} (fall back to the harness's default model if unavailable); Effort: {eff}."
-        ),
-        (Some(model), None) => format!(
-            " Model: {model} (fall back to the harness's default model if unavailable)."
-        ),
-        (None, Some(eff)) => format!(" Effort: {eff} (use the harness's default model)."),
-        (None, None) => String::new(),
-    };
+    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat; no subagent model should be higher than the model selected in this chat (fall back to the harness's default model if a requested model does not exist).";
     let how = match mission.autonomy {
         AutonomyLevel::Autonomous => {
             "Treat it as context & goals and decide your own subagent split and depth."
@@ -215,7 +195,7 @@ pub fn render_mcp_prompt(
     };
 
     let raw = format!(
-        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{auto_detect_hint}{worktree_clause}{focus}{model_clause} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
+        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{auto_detect_hint}{worktree_clause}{focus}{orchestrator_rule} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
         mission.id, squad_name, target_desc, repo_label
     );
     substitute_vars(&raw, mission, repo)
