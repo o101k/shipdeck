@@ -60,6 +60,12 @@ pub fn render_one_liner(
     if !mission.extra_checks.is_empty() {
         extras.push(format!("Extra checks: {}", mission.extra_checks.len()));
     }
+    if let Some(tpl) = template {
+        let custom_steps = mission.customized_step_count(tpl);
+        if custom_steps > 0 {
+            extras.push(format!("Custom agents: {custom_steps}"));
+        }
+    }
 
     let extras_clause = if extras.is_empty() {
         String::new()

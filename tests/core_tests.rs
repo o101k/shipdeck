@@ -7,13 +7,13 @@ use uuid::Uuid;
 use squaddeck::compiler::{compile_mission, render_agents_md};
 use squaddeck::fuzzy::fuzzy_match;
 use squaddeck::model::{
-    AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoCommands, RepoProfile,
-    RepoVar,
+    AgentReport, AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoCommands,
+    RepoProfile, RepoVar, ReportVerdict,
 };
 use squaddeck::presets::{
     focus_chips_catalog, merge_sample_presets, seed_initial_data,
     repos::REPO_ACME_API_RUST,
-    templates::TPL_DEEP_PR_REVIEW,
+    templates::{TPL_BUGFIX_HUNTER, TPL_DEEP_PR_REVIEW},
 };
 use squaddeck::storage::mission_writer::{mission_filename, write_mission_file};
 use squaddeck::storage::toml_store::{load_toml_safe, write_toml_atomic};
@@ -1106,6 +1106,211 @@ hide_done_in_queue = false
     let parsed: squaddeck::model::AppSettings =
         toml::from_str(legacy_settings_toml).expect("parse legacy settings");
     assert_eq!(parsed.selected_mission_id, None);
+}
+
+#[test]
+fn per_pr_subagent_customization_compiles_after_generic_objective_and_round_trips_toml() {
+    let tmp = TempDir::new("tpl_custom");
+    let manager = StorageManager::with_root(&tmp.path);
+    let (mut data, warnings) = manager.load_or_seed().expect("seed");
+    assert!(warnings.is_empty());
+
+    let mut repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap()
+        .clone();
+    repo.custom_vars.push(RepoVar {
+        key: "MIGRATION_CMD".to_string(),
+        value: "sqlx migrate info".to_string(),
+    });
+
+    let deep_tpl = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap()
+        .clone();
+    let bugfix_tpl = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_BUGFIX_HUNTER)
+        .unwrap()
+        .clone();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 11, 29, 12, 0, 0).unwrap();
+
+    let mut mission = Mission {
+        id: Uuid::new_v4(),
+        title: "PR #612: Idempotent webhook retries".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(deep_tpl.id),
+        extra_checks: vec!["General PR check: verify retry jitter bounds.".to_string()],
+        reports: vec![AgentReport {
+            agent: "Reviewer".to_string(),
+            verdict: ReportVerdict::Comment,
+            summary: "Initial pass.".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // Customize individual subagents independently across two different squads on the SAME PR
+    let sec_step = &deep_tpl.steps[1];
+    mission.set_step_custom_instructions(
+        deep_tpl.id,
+        sec_step.id,
+        "Double-check HMAC constant-time comparison in {{REPO_NAME}}.\n- Run `{{MIGRATION_CMD}}`"
+            .to_string(),
+    );
+    let repro_step = &bugfix_tpl.steps[0];
+    mission.set_step_custom_instructions(
+        bugfix_tpl.id,
+        repro_step.id,
+        "Reproduce the duplicate-credit race condition under concurrent webhooks.".to_string(),
+    );
+
+    assert!(mission.has_template_customization_for(&deep_tpl));
+    assert!(mission.has_template_customization_for(&bugfix_tpl));
+    assert_eq!(mission.customized_step_count(&deep_tpl), 1);
+    assert_eq!(mission.customized_step_count(&bugfix_tpl), 1);
+
+    // 1. Guided mode: subagent PR-specific instructions appear right after that subagent's generic objective
+    let compiled_deep = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(&deep_tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    let sec_obj_pos = compiled_deep
+        .mission_md
+        .find("Audit auth boundaries, signature checks")
+        .expect("security auditor generic objective");
+    let sec_custom_pos = compiled_deep
+        .mission_md
+        .find("- **PR-Specific Instructions:**")
+        .expect("security auditor PR-specific instructions");
+    assert!(
+        sec_obj_pos < sec_custom_pos,
+        "Subagent PR-specific instructions must appear after its generic objective"
+    );
+    assert!(
+        compiled_deep
+            .mission_md
+            .contains("Double-check HMAC constant-time comparison in acme-api-rust.")
+    );
+    assert!(
+        compiled_deep
+            .mission_md
+            .contains("  - Run `sqlx migrate info`")
+    );
+    assert!(
+        compiled_deep
+            .mission_md
+            .contains("General PR check: verify retry jitter bounds.")
+    );
+    assert!(compiled_deep.one_liner.contains("Custom agents: 1"));
+    // Bugfix Hunter's subagent customization must NOT leak into Deep PR Review Squad output
+    assert!(
+        !compiled_deep
+            .mission_md
+            .contains("Reproduce the duplicate-credit race condition")
+    );
+
+    // 2. Autonomous mode emits subagent PR-specific focus cleanly with no strict boilerplate
+    mission.autonomy = AutonomyLevel::Autonomous;
+    let compiled_auto = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(&deep_tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(
+        compiled_auto
+            .mission_md
+            .contains("  - **PR-Specific Focus:**")
+    );
+    assert!(
+        compiled_auto
+            .mission_md
+            .contains("Double-check HMAC constant-time comparison in acme-api-rust.")
+    );
+    assert!(!compiled_auto.mission_md.contains("Mandatory"));
+
+    // 3. Switching active squad to Bugfix Hunter emits Bugfix Hunter's subagent customization only
+    mission.autonomy = AutonomyLevel::Guided;
+    mission.template_id = Some(bugfix_tpl.id);
+    let compiled_bugfix = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(&bugfix_tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    let repro_obj_pos = compiled_bugfix
+        .mission_md
+        .find("Reproduce the bug, trace state flow")
+        .expect("repro tracer generic objective");
+    let repro_custom_pos = compiled_bugfix
+        .mission_md
+        .find("- **PR-Specific Instructions:** Reproduce the duplicate-credit race condition under concurrent webhooks.")
+        .expect("repro tracer PR-specific instructions");
+    assert!(repro_obj_pos < repro_custom_pos);
+    assert!(
+        !compiled_bugfix
+            .mission_md
+            .contains("Double-check HMAC constant-time comparison")
+    );
+
+    // 4. Full StorageManager TOML round-trip (with reports + nested BTreeMap customizations)
+    data.missions.insert(0, mission.clone());
+    manager
+        .save_all(&data)
+        .expect("save with template customizations");
+    let (reloaded, reload_warnings) = manager.load_or_seed().expect("reload");
+    assert!(reload_warnings.is_empty());
+    let reloaded_mission = reloaded
+        .missions
+        .iter()
+        .find(|m| m.id == mission.id)
+        .expect("reloaded mission");
+    assert_eq!(reloaded_mission, &mission);
+    assert_eq!(
+        reloaded_mission.step_custom_instructions(deep_tpl.id, sec_step.id),
+        Some(
+            "Double-check HMAC constant-time comparison in {{REPO_NAME}}.\n- Run `{{MIGRATION_CMD}}`"
+        )
+    );
+    assert_eq!(
+        reloaded_mission.step_custom_instructions(bugfix_tpl.id, repro_step.id),
+        Some("Reproduce the duplicate-credit race condition under concurrent webhooks.")
+    );
+
+    // 5. Clearing subagent instructions prunes empty entries cleanly
+    let mut cleared = mission.clone();
+    cleared.clear_step_custom_instructions(bugfix_tpl.id, repro_step.id);
+    assert!(!cleared.template_customizations.contains_key(&bugfix_tpl.id));
+    cleared.clear_step_custom_instructions(deep_tpl.id, sec_step.id);
+    assert!(!cleared.template_customizations.contains_key(&deep_tpl.id));
+    assert!(!cleared.has_template_customization_for(&deep_tpl));
+
+    // Uncustomized squad does not emit "Custom agents:" in one-liner
+    cleared.template_id = Some(deep_tpl.id);
+    let compiled_plain = compile_mission(
+        &cleared,
+        Some(&repo),
+        Some(&deep_tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(!compiled_plain.one_liner.contains("Custom agents:"));
 }
 
 

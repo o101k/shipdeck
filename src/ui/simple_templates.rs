@@ -227,6 +227,7 @@ pub fn render_simple_templates(
     };
 
     let mut delete_tpl_now = false;
+    let mut removed_step_id: Option<Uuid> = None;
 
     let tpl_switch_t = transition_progress(
         ui.ctx(),
@@ -811,6 +812,7 @@ pub fn render_simple_templates(
                     if state.expanded_step_id == Some(removed.id) {
                         state.expanded_step_id = None;
                     }
+                    removed_step_id = Some(removed.id);
                     actions.dirty = true;
                     actions.toast =
                         Some((format!("Removed {}", removed.name), tokens.accent_coral));
@@ -975,12 +977,27 @@ pub fn render_simple_templates(
             });
         });
 
+    if let Some(step_id) = removed_step_id {
+        for m in &mut data.missions {
+            m.disabled_step_ids.retain(|id| *id != step_id);
+            m.clear_step_custom_instructions(sel_id, step_id);
+        }
+    }
+
     if delete_tpl_now && data.templates.len() > 1 {
+        let deleted_step_ids: Vec<Uuid> = data
+            .templates
+            .iter()
+            .find(|t| t.id == sel_id)
+            .map(|t| t.steps.iter().map(|s| s.id).collect())
+            .unwrap_or_default();
         data.templates.retain(|t| t.id != sel_id);
         for m in &mut data.missions {
+            m.template_customizations.remove(&sel_id);
+            m.disabled_step_ids
+                .retain(|id| !deleted_step_ids.contains(id));
             if m.template_id == Some(sel_id) {
                 m.template_id = data.templates.first().map(|t| t.id);
-                m.disabled_step_ids.clear();
             }
         }
         state.selected_template_id = data.templates.first().map(|t| t.id);

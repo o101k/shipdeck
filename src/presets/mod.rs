@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::Utc;
 use uuid::Uuid;
@@ -109,6 +109,7 @@ pub fn sample_missions() -> Vec<Mission> {
             dispatched_at: Some(now),
             completed_at: None,
             reports: Vec::new(),
+            template_customizations: BTreeMap::new(),
         },
         Mission {
             id: MISSION_SAMPLE_MODAL,
@@ -134,6 +135,7 @@ pub fn sample_missions() -> Vec<Mission> {
             dispatched_at: None,
             completed_at: None,
             reports: Vec::new(),
+            template_customizations: BTreeMap::new(),
         },
         Mission {
             id: MISSION_SAMPLE_INGRESS,
@@ -160,6 +162,7 @@ pub fn sample_missions() -> Vec<Mission> {
             dispatched_at: Some(now),
             completed_at: None,
             reports: Vec::new(),
+            template_customizations: BTreeMap::new(),
         },
     ]
 }

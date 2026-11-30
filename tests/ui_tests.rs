@@ -129,6 +129,8 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     harness.get_by_label("+ Edge Cases").click();
     harness.run();
 
+    harness.get_by_label("Add Extra Check").scroll_to_me();
+    harness.run();
     harness.get_by_label("Add Extra Check").click();
     harness.run();
     harness.state_mut().wizard_state.new_extra_check =
@@ -139,7 +141,17 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     // Expand subagent customization and turn one agent Off
     harness
         .get_by_label("Customize subagents for this PR v")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
         .click();
+    harness.run();
+    harness
+        .get_all_by_label("On")
+        .next()
+        .expect("On button for first subagent")
+        .scroll_to_me();
     harness.run();
     harness
         .get_all_by_label("On")
@@ -1702,6 +1714,185 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     harness.key_press(egui::Key::Enter);
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::Home);
+
+    harness.check_accessibility();
+}
+
+#[test]
+fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
+    let tmp = TempDir::new("per_pr_subagent_custom_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // Start a fresh PR review and select a repo -> Step 2 (Deep PR Review Squad selected by default)
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    let mission_id = harness.state().selected_mission_id.expect("new mission");
+
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    // Whole-PR instructions stay in Section 3 (no duplicate whole-squad textbox in Section 1)
+    assert!(
+        harness
+            .query_by_label("Template PR-Specific Instructions")
+            .is_none()
+    );
+
+    let deep_tpl_id = harness.state().data.templates[0].id;
+    let deep_step0_id = harness.state().data.templates[0].steps[0].id;
+    let bugfix_tpl_id = harness.state().data.templates[1].id;
+    let bugfix_step0_id = harness.state().data.templates[1].steps[0].id;
+
+    // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this PR
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Customize Diff Cartographer for this PR")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Customize Diff Cartographer for this PR")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("PR-Specific Instructions for Diff Cartographer")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("PR-Specific Instructions for Diff Cartographer")
+        .click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Map all billing callers".to_string()));
+    harness.run();
+
+    // Stored per-PR on the mission without mutating the shared squad template,
+    // and the expanded panel stays compact (no vertical whitespace blowup when Reset button appears)
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(
+            m.step_custom_instructions(deep_tpl_id, deep_step0_id),
+            Some("Map all billing callers")
+        );
+        assert!(
+            !harness.state().data.templates[0].steps[0]
+                .objective
+                .contains("Map all billing callers")
+        );
+        let row0_rect = harness
+            .get_by_label("Customize Diff Cartographer for this PR")
+            .rect();
+        let row1_rect = harness
+            .get_by_label("Customize Security & Auth Auditor for this PR")
+            .rect();
+        let expanded_span = row1_rect.min.y - row0_rect.max.y;
+        assert!(
+            expanded_span < 220.0,
+            "Expanded subagent customization panel should stay compact, got {expanded_span:.1}px"
+        );
+    }
+
+    // 2. Switch to Bugfix & Regression Hunter on the SAME PR and customize its subagent independently
+    harness
+        .get_by_label("Select Template: Bugfix & Regression Hunter")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Select Template: Bugfix & Regression Hunter")
+        .click();
+    harness.run();
+
+    harness
+        .get_by_label("Customize Repro & Root Cause Tracer for this PR")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Customize Repro & Root Cause Tracer for this PR")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("PR-Specific Instructions for Repro & Root Cause Tracer")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("PR-Specific Instructions for Repro & Root Cause Tracer")
+        .click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Isolate duplicate charge race".to_string()));
+    harness.run();
+
+    // 3. Switch back to Deep PR Review Squad: both squads keep their separate per-PR subagent instructions
+    harness
+        .get_by_label("Select Template: Deep PR Review Squad")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Select Template: Deep PR Review Squad")
+        .click();
+    harness.run();
+
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(
+            m.step_custom_instructions(deep_tpl_id, deep_step0_id),
+            Some("Map all billing callers")
+        );
+        assert_eq!(
+            m.step_custom_instructions(bugfix_tpl_id, bugfix_step0_id),
+            Some("Isolate duplicate charge race")
+        );
+    }
+
+    // 4. Advance to Step 3 and verify summary badge + compiled prompt
+    harness
+        .get_by_label("Next: Generate Prompt ->")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    assert!(harness.query_by_label("1 custom agent").is_some());
+    let compiled = harness.state().compiled_selected().expect("compiled");
+    let obj_pos = compiled
+        .mission_md
+        .find("Auto-detect the current branch/diff")
+        .expect("diff cartographer generic objective");
+    let custom_pos = compiled
+        .mission_md
+        .find("- **PR-Specific Instructions:** Map all billing callers")
+        .expect("diff cartographer PR-specific instructions");
+    assert!(obj_pos < custom_pos);
+    assert!(
+        !compiled
+            .mission_md
+            .contains("Isolate duplicate charge race")
+    );
 
     harness.check_accessibility();
 }

@@ -23,14 +23,18 @@ use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, calm_status_label,
     claim_focus_slot, claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
     handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by, pill_chip,
-    request_focus_slot, right_aligned_horizontal, section_card, shortcut_label, stage_color,
-    status_color,
+    request_focus_slot, restore_focus_id, right_aligned_horizontal, section_card, shortcut_label,
+    stage_color, status_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
 const FOCUS_SLOT_ADD_REPO_NAME: &str = "wizard_add_repo_name";
 const FOCUS_SLOT_SUBAGENTS_TOGGLE: &str = "wizard_subagents_toggle";
 const FOCUS_SLOT_SUBAGENTS_FIRST: &str = "wizard_subagents_first";
+
+fn step_note_btn_id(step_id: Uuid) -> egui::Id {
+    egui::Id::unique(("wizard_step_note_btn", step_id))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WizardStep {
@@ -69,6 +73,7 @@ pub struct WizardState {
     pub new_repo_guidance: String,
     pub new_extra_check: String,
     pub customize_subagents_open: bool,
+    pub expanded_step_note: Option<(Uuid, Uuid)>,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -182,6 +187,7 @@ pub fn render_wizard(
     let mission_changed = prev_mission.is_some() && prev_mission != Some(mission_id);
     if mission_changed {
         state.step_slide_dir = 0.0;
+        state.expanded_step_note = None;
     } else if let Some(prev) = prev_step
         && prev != step
     {
@@ -567,7 +573,7 @@ fn render_step1_repo(
                             mission.template_id = repo
                                 .default_template_id
                                 .or_else(|| data.templates.first().map(|t| t.id));
-                            mission.disabled_step_ids.clear();
+                            state.expanded_step_note = None;
                         }
                         actions.dirty = true;
                         actions.next_step = Some(WizardStep::Step2Checks);
@@ -823,6 +829,7 @@ fn render_step2_checks(
                 for (col_idx, tpl) in pair.iter().enumerate() {
                     let ui = &mut cols[col_idx];
                     let is_selected = mission.template_id == Some(tpl.id);
+                    let has_custom = mission.has_template_customization_for(tpl);
                     let card_resp = interactive_card(
                         ui,
                         tokens,
@@ -856,6 +863,9 @@ fn render_step2_checks(
                                                 tokens.accent_sky
                                             },
                                         );
+                                        if has_custom {
+                                            badge_pill(ui, "Custom", tokens.accent_mint);
+                                        }
                                     },
                                 );
                             });
@@ -876,7 +886,7 @@ fn render_step2_checks(
                     }
                     if card_resp.clicked() && mission.template_id != Some(tpl.id) {
                         mission.template_id = Some(tpl.id);
-                        mission.disabled_step_ids.clear();
+                        state.expanded_step_note = None;
                         actions.dirty = true;
                     }
                 }
@@ -884,14 +894,18 @@ fn render_step2_checks(
             ui.add_space(4.0);
         }
 
-        // Collapsible subagent customization toggle (collapsed by default)
+        // Collapsible per-PR subagent customization for the selected squad
         if let Some(tpl) = mission
             .template_id
             .and_then(|tid| templates_snapshot.iter().find(|t| t.id == tid))
         {
             if state.customize_subagents_open && consume_escape_in_workspace(ui) {
-                state.customize_subagents_open = false;
-                request_focus_slot(ui.ctx(), FOCUS_SLOT_SUBAGENTS_TOGGLE);
+                if let Some((_, exp_step_id)) = state.expanded_step_note.take() {
+                    restore_focus_id(ui.ctx(), step_note_btn_id(exp_step_id));
+                } else {
+                    state.customize_subagents_open = false;
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_SUBAGENTS_TOGGLE);
+                }
             }
 
             let arrow = if state.customize_subagents_open {
@@ -904,10 +918,14 @@ fn render_step2_checks(
                 .iter()
                 .filter(|s| mission.disabled_step_ids.contains(&s.id))
                 .count();
-            let toggle_text = if muted_count > 0 {
-                format!("Customize subagents for this PR ({muted_count} muted) {arrow}")
-            } else {
-                format!("Customize subagents for this PR {arrow}")
+            let step_custom_count = mission.customized_step_count(tpl);
+            let toggle_text = match (muted_count, step_custom_count) {
+                (0, 0) => format!("Customize subagents for this PR {arrow}"),
+                (m, 0) => format!("Customize subagents for this PR ({m} muted) {arrow}"),
+                (0, c) => format!("Customize subagents for this PR ({c} customized) {arrow}"),
+                (m, c) => {
+                    format!("Customize subagents for this PR ({m} muted, {c} customized) {arrow}")
+                }
             };
 
             let sub_toggle_resp = ui.add(
@@ -922,6 +940,8 @@ fn render_step2_checks(
                 state.customize_subagents_open = !state.customize_subagents_open;
                 if state.customize_subagents_open {
                     request_focus_slot(ui.ctx(), FOCUS_SLOT_SUBAGENTS_FIRST);
+                } else {
+                    state.expanded_step_note = None;
                 }
             }
 
@@ -938,8 +958,21 @@ fn render_step2_checks(
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
+                            ui.label(
+                                RichText::new(
+                                    "Customize individual agents for this PR only — shared squad templates stay untouched.",
+                                )
+                                .size(11.0)
+                                .color(tokens.text_muted),
+                            );
+                            ui.add_space(6.0);
                             for (step_idx, step) in tpl.steps.iter().enumerate() {
                                 let is_muted = mission.disabled_step_ids.contains(&step.id);
+                                let has_step_note = mission
+                                    .step_custom_instructions(tpl.id, step.id)
+                                    .is_some();
+                                let is_note_open =
+                                    state.expanded_step_note == Some((tpl.id, step.id));
                                 let muted_t = anim_bool(
                                     ui.ctx(),
                                     egui::Id::unique(("subagent_muted_t", step.id)),
@@ -964,6 +997,9 @@ fn render_step2_checks(
                                             .size(11.5)
                                             .color(tokens.text_muted),
                                     );
+                                    if has_step_note {
+                                        badge_pill(ui, "Custom", tokens.accent_mint);
+                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -1009,9 +1045,176 @@ fn render_step2_checks(
                                                 }
                                                 actions.dirty = true;
                                             }
+
+                                            let note_btn_text = if is_note_open {
+                                                "Done"
+                                            } else if has_step_note {
+                                                "Edit"
+                                            } else {
+                                                "Customize"
+                                            };
+                                            let note_tone = if has_step_note || is_note_open {
+                                                ButtonTone::SoftAccent(tokens.accent_mint)
+                                            } else {
+                                                ButtonTone::Ghost
+                                            };
+                                            if ui
+                                                .add(
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        note_btn_text,
+                                                        note_tone,
+                                                    )
+                                                    .id(step_note_btn_id(step.id))
+                                                    .font_size(11.0)
+                                                    .selected(is_note_open)
+                                                    .corner_radius(10)
+                                                    .padding(egui::vec2(8.0, 3.0))
+                                                    .accessible_label(format!(
+                                                        "Customize {} for this PR",
+                                                        step.name
+                                                    )),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "Add PR-specific instructions for {} right after its generic description",
+                                                    step.name
+                                                ))
+                                                .clicked()
+                                            {
+                                                if is_note_open {
+                                                    state.expanded_step_note = None;
+                                                } else {
+                                                    state.expanded_step_note =
+                                                        Some((tpl.id, step.id));
+                                                }
+                                            }
                                         },
                                     );
                                 });
+
+                                animated_disclosure(
+                                    ui,
+                                    (
+                                        "wizard_step_note_disclosure",
+                                        mission.id,
+                                        tpl.id,
+                                        step.id,
+                                    ),
+                                    is_note_open,
+                                    |ui| {
+                                        ui.add_space(4.0);
+                                        Frame::new()
+                                            .fill(tokens.bg_surface_elevated)
+                                            .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .inner_margin(Margin::symmetric(9, 7))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                if !step.objective.trim().is_empty() {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "Generic description: {}",
+                                                                step.objective.trim()
+                                                            ))
+                                                            .size(11.0)
+                                                            .color(tokens.text_muted),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    ui.add_space(5.0);
+                                                }
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "PR-specific instructions (added right after the generic description):",
+                                                        )
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(tokens.text_secondary),
+                                                    );
+                                                    if has_step_note {
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        StyledButton::new(
+                                                                            tokens,
+                                                                            "Reset to generic",
+                                                                            ButtonTone::Ghost,
+                                                                        )
+                                                                        .font_size(10.5)
+                                                                        .text_color(
+                                                                            tokens.text_muted,
+                                                                        )
+                                                                        .selected_accent(
+                                                                            tokens.accent_coral,
+                                                                        )
+                                                                        .corner_radius(6)
+                                                                        .padding(egui::vec2(
+                                                                            6.0, 2.0,
+                                                                        ))
+                                                                        .accessible_label(format!(
+                                                                            "Clear PR instructions for {}",
+                                                                            step.name
+                                                                        )),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    mission
+                                                                        .clear_step_custom_instructions(
+                                                                            tpl.id, step.id,
+                                                                        );
+                                                                    actions.dirty = true;
+                                                                }
+                                                            },
+                                                        );
+                                                    }
+                                                });
+                                                ui.add_space(3.0);
+                                                let mut step_buf = mission
+                                                    .template_customizations
+                                                    .get(&tpl.id)
+                                                    .and_then(|c| {
+                                                        c.step_instructions
+                                                            .get(&step.id)
+                                                            .cloned()
+                                                    })
+                                                    .unwrap_or_default();
+                                                let step_hint = format!(
+                                                    "Add PR-specific instructions for {}...",
+                                                    step.name
+                                                );
+                                                let step_acc_label = format!(
+                                                    "PR-Specific Instructions for {}",
+                                                    step.name
+                                                );
+                                                if rich_text_editor(
+                                                    ui,
+                                                    tokens,
+                                                    (
+                                                        "wizard_step_custom_note",
+                                                        mission.id,
+                                                        tpl.id,
+                                                        step.id,
+                                                    ),
+                                                    &mut step_buf,
+                                                    RichEditorConfig::new(&step_hint, 2)
+                                                        .with_accessible_label(&step_acc_label),
+                                                )
+                                                .changed
+                                                {
+                                                    mission.set_step_custom_instructions(
+                                                        tpl.id, step.id, step_buf,
+                                                    );
+                                                    actions.dirty = true;
+                                                }
+                                            });
+                                    },
+                                );
                                 ui.add_space(3.0);
                             }
                         });
@@ -1220,11 +1423,19 @@ fn render_step3_copy(
         .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
         .map(|r| r.name.clone())
         .unwrap_or_else(|| "No repo".to_string());
-    let tpl_name = data.missions[m_idx]
+    let tpl_opt = data.missions[m_idx]
         .template_id
-        .and_then(|tid| data.templates.iter().find(|t| t.id == tid))
+        .and_then(|tid| data.templates.iter().find(|t| t.id == tid));
+    let tpl_name = tpl_opt
         .map(|t| t.name.clone())
         .unwrap_or_else(|| "No template".to_string());
+    let tpl_custom_badge = tpl_opt.and_then(|tpl| {
+        match data.missions[m_idx].customized_step_count(tpl) {
+            0 => None,
+            1 => Some("1 custom agent".to_string()),
+            n => Some(format!("{n} custom agents")),
+        }
+    });
 
     let mission = &mut data.missions[m_idx];
 
@@ -1243,6 +1454,9 @@ fn render_step3_copy(
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             badge_pill(ui, &repo_name, tokens.accent_primary);
             badge_pill(ui, &tpl_name, tokens.accent_amber);
+            if let Some(custom_lbl) = &tpl_custom_badge {
+                badge_pill(ui, custom_lbl, tokens.accent_mint);
+            }
             if !mission.active_chip_ids.is_empty() {
                 badge_pill(
                     ui,

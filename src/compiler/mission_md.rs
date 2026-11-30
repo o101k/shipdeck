@@ -241,6 +241,13 @@ pub fn render_mission_markdown(
                         step.role,
                         substitute_vars(&step.objective, mission, repo)
                     ));
+                    if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
+                        let resolved = substitute_vars(step_custom, mission, repo);
+                        out.push_str(&format!(
+                            "  - **PR-Specific Focus:**{}\n",
+                            format_labeled_value(resolved.trim(), "    ")
+                        ));
+                    }
                 }
             }
             out.push('\n');
@@ -305,6 +312,13 @@ pub fn render_mission_markdown(
                             "  "
                         )
                     ));
+                    if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
+                        let resolved = substitute_vars(step_custom, mission, repo);
+                        out.push_str(&format!(
+                            "- **PR-Specific Instructions:**{}\n",
+                            format_labeled_value(resolved.trim(), "  ")
+                        ));
+                    }
                     out.push_str(&format!(
                         "- **Output Contract:**{}\n",
                         format_labeled_value(

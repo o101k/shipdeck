@@ -771,6 +771,7 @@ impl SquadDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
+        self.wizard_state.expanded_step_note = None;
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         self.feedback
@@ -1077,7 +1078,7 @@ impl SquadDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     m.template_id = Some(tpl_id);
-                    m.disabled_step_ids.clear();
+                    self.wizard_state.expanded_step_note = None;
                     self.dirty = true;
                 }
                 self.templates_state.selected_template_id = Some(tpl_id);
