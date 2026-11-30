@@ -14,7 +14,7 @@ use crate::model::{
 };
 use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::write_mission_file;
-use crate::storage::{AppData, StorageManager};
+use crate::storage::{AppData, DirtyStores, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
 use crate::ui::home::{HomeSummary, render_home};
 use crate::ui::left_rail::{
@@ -81,6 +81,7 @@ pub struct SquadDeckApp {
     last_disk_sync: Instant,
     known_missions_mtime: Option<SystemTime>,
     known_stats_mtime: Option<SystemTime>,
+    last_persisted: AppData,
     dirty: bool,
     last_theme_applied: Option<ThemeMode>,
     current_tokens: ThemeTokens,
@@ -101,6 +102,7 @@ impl SquadDeckApp {
                 vec![format!("Storage fallback active: {err}")],
             ),
         };
+        let last_persisted = data.clone();
 
         let today = Local::now().date_naive();
         data.stats.refresh_for_date(today);
@@ -168,6 +170,7 @@ impl SquadDeckApp {
             last_disk_sync: Instant::now(),
             known_missions_mtime,
             known_stats_mtime,
+            last_persisted,
             dirty: false,
             last_theme_applied: None,
             current_tokens: initial_tokens,
@@ -1228,6 +1231,8 @@ impl SquadDeckApp {
             }
         }
 
+        self.last_persisted.missions = new_missions.clone();
+        self.last_persisted.stats = new_stats.clone();
         self.data.missions = new_missions;
         self.data.stats = new_stats;
         if self
@@ -1263,12 +1268,86 @@ impl SquadDeckApp {
     }
 
     fn persist_now(&mut self, tokens: &ThemeTokens) {
-        if let Err(err) = self.storage.save_all(&self.data) {
-            self.feedback
-                .push_toast(format!("Save error: {err}"), tokens.accent_coral);
+        let dirty = DirtyStores::diff(&self.data, &self.last_persisted);
+        if !dirty.any() {
+            self.dirty = false;
+            return;
         }
-        self.known_missions_mtime = file_mtime(&self.storage.missions_index_path());
-        self.known_stats_mtime = file_mtime(&self.storage.stats_path());
+
+        if dirty.settings {
+            match self.storage.save_settings(&self.data.settings) {
+                Ok(()) => self.last_persisted.settings = self.data.settings.clone(),
+                Err(err) => self
+                    .feedback
+                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
+            }
+        }
+        if dirty.repos {
+            match self.storage.save_repos(&self.data.repos) {
+                Ok(()) => self.last_persisted.repos = self.data.repos.clone(),
+                Err(err) => self
+                    .feedback
+                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
+            }
+        }
+        if dirty.templates {
+            match self.storage.save_templates(&self.data.templates) {
+                Ok(()) => self.last_persisted.templates = self.data.templates.clone(),
+                Err(err) => self
+                    .feedback
+                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
+            }
+        }
+        if dirty.blueprints {
+            match self.storage.save_blueprints(&self.data.blueprints) {
+                Ok(()) => self.last_persisted.blueprints = self.data.blueprints.clone(),
+                Err(err) => self
+                    .feedback
+                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
+            }
+        }
+
+        if dirty.missions || dirty.stats {
+            let storage = &self.storage;
+            let missions = &mut self.data.missions;
+            let stats = &self.data.stats;
+            let save_res = storage.with_missions_lock(|| {
+                let mut merged_reports = 0;
+                if dirty.missions {
+                    merged_reports = storage.merge_external_mission_reports(missions);
+                    storage.save_missions(missions)?;
+                }
+                if dirty.stats {
+                    storage.save_stats(stats)?;
+                }
+                Ok(merged_reports)
+            });
+
+            match save_res {
+                Ok(merged_reports) => {
+                    if dirty.missions {
+                        self.last_persisted.missions = self.data.missions.clone();
+                        self.known_missions_mtime =
+                            file_mtime(&self.storage.missions_index_path());
+                    }
+                    if dirty.stats {
+                        self.last_persisted.stats = self.data.stats.clone();
+                        self.known_stats_mtime = file_mtime(&self.storage.stats_path());
+                    }
+                    if merged_reports > 0 {
+                        self.feedback.push_toast(
+                            format!("Merged {merged_reports} new agent report(s) before saving"),
+                            tokens.accent_sky,
+                        );
+                    }
+                }
+                Err(err) => {
+                    self.feedback
+                        .push_toast(format!("Save error: {err}"), tokens.accent_coral);
+                }
+            }
+        }
+
         self.dirty = false;
     }
 }

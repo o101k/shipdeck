@@ -64,10 +64,14 @@ On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector
 
 ## Persistence & Output Paths
 
-All state is stored atomically in versioned TOML files (`settings.toml`, `stats.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", "SquadDeck")`):
-- **macOS**: `~/Library/Application Support/dev.o101k.SquadDeck/`
-- **Linux**: `~/.local/share/squaddeck/`
+All state is stored atomically in versioned TOML files (`settings.toml`, `stats.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", ...)`). Debug (`cargo run`) and release (`cargo run --release` / `SquadDeck.app`) builds use separate directories so development never overwrites your release data:
+- **macOS**: `~/Library/Application Support/dev.o101k.SquadDeck/` (debug: `.../dev.o101k.SquadDeck-dev/`)
+- **Linux**: `~/.local/share/squaddeck/` (debug: `~/.local/share/squaddeck-dev/`)
+- **Windows**: `%LOCALAPPDATA%\o101k\SquadDeck\data\` (debug: `...\SquadDeck-dev\data\`)
+- **Custom Data Directory**: Pass `--data-dir <PATH>` / `-d <PATH>` (GUI or MCP CLI) or set `SQUADDECK_DATA_DIR` (CLI takes precedence).
 - **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>.md`
+- **Automatic Daily Backups**: `<data_dir>/backups/YYYY-MM-DD/` (snapshots existing TOML stores once per day on load, retaining the latest 10 dated backups).
+- **Concurrency Safety**: Only modified TOML files are rewritten on save, and `missions.toml` / `stats.toml` updates coordinate via `<data_dir>/.missions.lock` while merging newly arrived MCP agent reports before saving.
 
 ## Testing & Verification
 

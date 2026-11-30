@@ -347,20 +347,26 @@ fn get_mission(ctx: &ToolContext, args: &Value) -> ToolResult {
     let mark = bool_arg(args, "mark_reviewing", true);
 
     let _guard = ctx.write_lock.lock().map_err(|_| "internal lock poisoned")?;
-    let mut data = ctx.load()?;
-    let idx = find_mission_index(&data, reference)?;
-
-    let mut status_note = String::new();
-    if mark
-        && matches!(
-            data.missions[idx].status,
-            MissionStatus::Queued | MissionStatus::Dispatched
-        )
-    {
-        apply_status(&mut data, idx, MissionStatus::Reviewing);
-        ctx.storage.save_missions(&data.missions)?;
-        status_note = " (status set to Reviewing in SquadDeck)".to_string();
-    }
+    let (data, idx, status_note) = if mark {
+        ctx.storage.with_missions_lock(|| {
+            let mut data = ctx.load()?;
+            let idx = find_mission_index(&data, reference)?;
+            let mut status_note = String::new();
+            if matches!(
+                data.missions[idx].status,
+                MissionStatus::Queued | MissionStatus::Dispatched
+            ) {
+                apply_status(&mut data, idx, MissionStatus::Reviewing);
+                ctx.storage.save_missions(&data.missions)?;
+                status_note = " (status set to Reviewing in SquadDeck)".to_string();
+            }
+            Ok((data, idx, status_note))
+        })?
+    } else {
+        let data = ctx.load()?;
+        let idx = find_mission_index(&data, reference)?;
+        (data, idx, String::new())
+    };
 
     let mission = &data.missions[idx];
     let repo = mission
@@ -501,33 +507,36 @@ fn submit_report(ctx: &ToolContext, args: &Value) -> ToolResult {
     let mark_done = bool_arg(args, "mark_done", false);
 
     let _guard = ctx.write_lock.lock().map_err(|_| "internal lock poisoned")?;
-    let mut data = ctx.load()?;
-    let idx = find_mission_index(&data, reference)?;
+    let (data, idx, n_findings, newly_done) = ctx.storage.with_missions_lock(|| {
+        let mut data = ctx.load()?;
+        let idx = find_mission_index(&data, reference)?;
 
-    let n_findings = findings.len();
-    data.missions[idx].reports.push(AgentReport {
-        id: Uuid::new_v4(),
-        created_at: Utc::now(),
-        agent,
-        verdict,
-        summary,
-        findings,
-    });
+        let n_findings = findings.len();
+        data.missions[idx].reports.push(AgentReport {
+            id: Uuid::new_v4(),
+            created_at: Utc::now(),
+            agent,
+            verdict,
+            summary,
+            findings,
+        });
 
-    let mut newly_done = false;
-    if mark_done {
-        newly_done = apply_status(&mut data, idx, MissionStatus::Done);
-    } else if matches!(
-        data.missions[idx].status,
-        MissionStatus::Queued | MissionStatus::Dispatched
-    ) {
-        apply_status(&mut data, idx, MissionStatus::Reviewing);
-    }
+        let mut newly_done = false;
+        if mark_done {
+            newly_done = apply_status(&mut data, idx, MissionStatus::Done);
+        } else if matches!(
+            data.missions[idx].status,
+            MissionStatus::Queued | MissionStatus::Dispatched
+        ) {
+            apply_status(&mut data, idx, MissionStatus::Reviewing);
+        }
 
-    ctx.storage.save_missions(&data.missions)?;
-    if newly_done {
-        ctx.storage.save_stats(&data.stats)?;
-    }
+        ctx.storage.save_missions(&data.missions)?;
+        if newly_done {
+            ctx.storage.save_stats(&data.stats)?;
+        }
+        Ok((data, idx, n_findings, newly_done))
+    })?;
 
     let m = &data.missions[idx];
     Ok(format!(
@@ -555,16 +564,18 @@ fn set_mission_status(ctx: &ToolContext, args: &Value) -> ToolResult {
         .ok_or_else(|| format!("status \"{raw}\" is not one of queued|dispatched|reviewing|done"))?;
 
     let _guard = ctx.write_lock.lock().map_err(|_| "internal lock poisoned")?;
-    let mut data = ctx.load()?;
-    let idx = find_mission_index(&data, reference)?;
-    let newly_done = apply_status(&mut data, idx, status);
-    ctx.storage.save_missions(&data.missions)?;
-    if newly_done {
-        ctx.storage.save_stats(&data.stats)?;
-    }
+    let label = ctx.storage.with_missions_lock(|| {
+        let mut data = ctx.load()?;
+        let idx = find_mission_index(&data, reference)?;
+        let newly_done = apply_status(&mut data, idx, status);
+        ctx.storage.save_missions(&data.missions)?;
+        if newly_done {
+            ctx.storage.save_stats(&data.stats)?;
+        }
+        Ok(mission_label(&data, &data.missions[idx]))
+    })?;
     Ok(format!(
-        "\"{}\" is now {}.",
-        mission_label(&data, &data.missions[idx]),
+        "\"{label}\" is now {}.",
         status_wire(status)
     ))
 }

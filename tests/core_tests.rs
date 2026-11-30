@@ -1635,4 +1635,212 @@ category = "PR Review"
         toml::from_str(legacy_tpl_toml).expect("parse legacy template");
 }
 
+#[test]
+fn storage_dir_resolution_separates_dev_release_and_honors_overrides() {
+    use squaddeck::storage::default_app_name_for_mode;
+
+    assert_eq!(default_app_name_for_mode(true), "SquadDeck-dev");
+    assert_eq!(default_app_name_for_mode(false), "SquadDeck");
+
+    let dev_mgr = StorageManager::resolve_default(None, None, true).expect("resolve dev dir");
+    let rel_mgr = StorageManager::resolve_default(None, None, false).expect("resolve release dir");
+    assert_ne!(
+        dev_mgr.root_dir(),
+        rel_mgr.root_dir(),
+        "debug and release builds must use separate data directories"
+    );
+
+    let env_dir = PathBuf::from("/tmp/squaddeck-env-override");
+    let cli_dir = PathBuf::from("/tmp/squaddeck-cli-override");
+
+    let from_env = StorageManager::resolve_default(None, Some(env_dir.clone()), false)
+        .expect("resolve env override");
+    assert_eq!(from_env.root_dir(), env_dir.as_path());
+
+    let from_cli = StorageManager::resolve_default(Some(cli_dir.clone()), Some(env_dir), true)
+        .expect("resolve cli override");
+    assert_eq!(from_cli.root_dir(), cli_dir.as_path());
+}
+
+#[test]
+fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
+    let tmp = TempDir::new("daily_backups");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let day1 = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    // Empty root has nothing to back up yet.
+    assert_eq!(
+        manager
+            .create_daily_backup_with_limit(day1, 3)
+            .expect("empty backup check"),
+        None
+    );
+
+    // Initial seed writes the 6 TOML store files (without creating a backup before they exist).
+    let (_seeded, warnings) = manager.load_or_seed().expect("initial seed");
+    assert!(warnings.is_empty());
+
+    // Manual non-date folder in backups/ must never be pruned.
+    let manual_dir = manager.backups_dir().join("manual-keep");
+    fs::create_dir_all(&manual_dir).expect("create manual backup folder");
+
+    let snap1 = manager
+        .create_daily_backup_with_limit(day1, 3)
+        .expect("day1 backup")
+        .expect("expected day1 snapshot path");
+    assert!(snap1.join("settings.toml").exists());
+    assert!(snap1.join("stats.toml").exists());
+    assert!(snap1.join("repos.toml").exists());
+    assert!(snap1.join("templates.toml").exists());
+    assert!(snap1.join("blueprints.toml").exists());
+    assert!(snap1.join("missions.toml").exists());
+
+    // Calling again on the same day is a no-op.
+    assert_eq!(
+        manager
+            .create_daily_backup_with_limit(day1, 3)
+            .expect("repeat day1 backup"),
+        None
+    );
+
+    // Create 4 more daily backups with retention limit 3 -> keeps newest 3 dated snapshots.
+    for offset in 1..=4 {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 20 + offset).unwrap();
+        let created = manager
+            .create_daily_backup_with_limit(day, 3)
+            .expect("subsequent backup");
+        assert!(created.is_some());
+    }
+
+    assert!(!manager.backups_dir().join("2026-11-20").exists());
+    assert!(!manager.backups_dir().join("2026-11-21").exists());
+    assert!(manager.backups_dir().join("2026-11-22").exists());
+    assert!(manager.backups_dir().join("2026-11-23").exists());
+    assert!(manager.backups_dir().join("2026-11-24").exists());
+    assert!(
+        manual_dir.exists(),
+        "non-dated manual backup folder must not be pruned"
+    );
+
+    // Reloading an existing store automatically creates today's backup without warnings.
+    let (_reloaded, reload_warnings) = manager.load_or_seed().expect("reload existing");
+    assert!(reload_warnings.is_empty());
+    let today_label = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    assert!(manager.backups_dir().join(today_label).exists());
+}
+
+#[test]
+fn dirty_stores_diff_and_targeted_save_leaves_untouched_files_alone() {
+    use squaddeck::storage::DirtyStores;
+
+    let tmp = TempDir::new("dirty_stores");
+    let manager = StorageManager::with_root(&tmp.path);
+    let (mut data, warnings) = manager.load_or_seed().expect("seed");
+    assert!(warnings.is_empty());
+    let baseline = data.clone();
+
+    assert!(!DirtyStores::diff(&data, &baseline).any());
+
+    // Simulate an external MCP writer adding a report to missions.toml on disk.
+    let mut external_missions = data.missions.clone();
+    let external_report = AgentReport {
+        id: Uuid::new_v4(),
+        created_at: Utc::now(),
+        agent: "Claude Code".to_string(),
+        verdict: ReportVerdict::Approve,
+        summary: "Looks clean".to_string(),
+        findings: Vec::new(),
+    };
+    external_missions[0].reports.push(external_report.clone());
+    manager
+        .save_missions(&external_missions)
+        .expect("external missions save");
+
+    // Mutate only settings in memory and save only dirty stores.
+    data.settings.theme = data.settings.theme.toggle();
+    let dirty = DirtyStores::diff(&data, &baseline);
+    assert!(dirty.settings);
+    assert!(!dirty.stats);
+    assert!(!dirty.repos);
+    assert!(!dirty.templates);
+    assert!(!dirty.blueprints);
+    assert!(!dirty.missions);
+
+    manager.save_dirty(&data, dirty).expect("save dirty settings");
+
+    // Reload: theme change persisted AND external missions.toml report was NOT clobbered.
+    let (reloaded, _) = manager.load_or_seed().expect("reload");
+    assert_eq!(reloaded.settings.theme, data.settings.theme);
+    assert_eq!(reloaded.missions[0].reports.len(), 1);
+    assert_eq!(reloaded.missions[0].reports[0].id, external_report.id);
+}
+
+#[test]
+fn missions_lock_and_external_report_merge_prevent_lost_reports() {
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    use squaddeck::storage::toml_store::acquire_file_lock;
+
+    let tmp = TempDir::new("missions_lock");
+    let manager = StorageManager::with_root(&tmp.path);
+    let (mut gui_data, _) = manager.load_or_seed().expect("seed");
+
+    // External MCP server appends a report to missions.toml while GUI holds older missions in memory.
+    let mut mcp_missions = gui_data.missions.clone();
+    let report = AgentReport {
+        id: Uuid::new_v4(),
+        created_at: Utc::now(),
+        agent: "Codex".to_string(),
+        verdict: ReportVerdict::Comment,
+        summary: "Found edge case".to_string(),
+        findings: Vec::new(),
+    };
+    mcp_missions[0].reports.push(report.clone());
+    manager
+        .with_missions_lock(|| manager.save_missions(&mcp_missions))
+        .expect("mcp locked save");
+
+    // GUI edits notes on the same mission, acquires lock, merges external reports, and saves.
+    gui_data.missions[0].notes = "Double-check retry backoff".to_string();
+    let merged = manager
+        .with_missions_lock(|| {
+            let count = manager.merge_external_mission_reports(&mut gui_data.missions);
+            manager.save_missions(&gui_data.missions)?;
+            Ok(count)
+        })
+        .expect("gui locked merge+save");
+    assert_eq!(merged, 1);
+
+    // Merging a second time is idempotent (no duplicate reports).
+    let merged_again = manager.merge_external_mission_reports(&mut gui_data.missions);
+    assert_eq!(merged_again, 0);
+
+    let (reloaded, _) = manager.load_or_seed().expect("reload");
+    assert_eq!(reloaded.missions[0].notes, "Double-check retry backoff");
+    assert_eq!(reloaded.missions[0].reports.len(), 1);
+    assert_eq!(reloaded.missions[0].reports[0].id, report.id);
+
+    // Verify lockfile mutual exclusion across threads and automatic cleanup on drop.
+    let lock_path = Arc::new(manager.missions_lock_path());
+    let guard = acquire_file_lock(&lock_path, Duration::from_secs(1)).expect("acquire lock");
+    assert!(lock_path.exists());
+
+    let lock_path_clone = Arc::clone(&lock_path);
+    let waiter = thread::spawn(move || {
+        let _g = acquire_file_lock(&lock_path_clone, Duration::from_secs(2))
+            .expect("second thread acquires lock after release");
+    });
+
+    thread::sleep(Duration::from_millis(40));
+    drop(guard);
+    waiter.join().expect("waiter thread finished");
+    assert!(
+        !lock_path.exists(),
+        "lockfile should be removed after all guards drop"
+    );
+}
+
+
 

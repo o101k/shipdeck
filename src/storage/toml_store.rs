@@ -1,6 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use serde::de::DeserializeOwned;
@@ -8,6 +10,84 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+const STALE_LOCK_AGE: Duration = Duration::from_secs(30);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Cross-process advisory lock backed by an atomically created lockfile (`create_new`).
+///
+/// Automatically removes the lockfile on drop. Stale lockfiles older than `STALE_LOCK_AGE`
+/// (e.g. left behind after a hard crash) are cleaned up so callers never deadlock permanently.
+#[derive(Debug)]
+pub struct FileLockGuard {
+    path: PathBuf,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Acquires an exclusive advisory lockfile at `lock_path`, retrying until `timeout` elapses.
+pub fn acquire_file_lock(lock_path: &Path, timeout: Duration) -> Result<FileLockGuard, String> {
+    let parent = lock_path
+        .parent()
+        .ok_or_else(|| format!("Invalid lock path without parent: {}", lock_path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create lock directory {}: {e}", parent.display()))?;
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock_path)
+        {
+            Ok(mut file) => {
+                let _ = writeln!(
+                    file,
+                    "pid={}\ncreated_at={}",
+                    std::process::id(),
+                    Utc::now().to_rfc3339()
+                );
+                return Ok(FileLockGuard {
+                    path: lock_path.to_path_buf(),
+                });
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                if is_lock_stale(lock_path, STALE_LOCK_AGE) {
+                    let _ = fs::remove_file(lock_path);
+                    continue;
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "Timed out waiting for storage lock {}",
+                        lock_path.display()
+                    ));
+                }
+                thread::sleep(LOCK_RETRY_INTERVAL);
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Failed to create storage lock {}: {err}",
+                    lock_path.display()
+                ));
+            }
+        }
+    }
+}
+
+fn is_lock_stale(lock_path: &Path, max_age: Duration) -> bool {
+    let Ok(meta) = fs::metadata(lock_path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age > max_age)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TomlEnvelope<T> {
