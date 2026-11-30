@@ -55,9 +55,33 @@ struct FocusAnchorState {
     pending_focus: Option<PendingFocus>,
     pending_focus_ttl: u8,
     modal_open: bool,
+    keyboard_focus_visible: bool,
     last_click_pos: Option<Pos2>,
     top_bar_bottom: Option<f32>,
     left_rail_right: Option<f32>,
+}
+
+/// Returns `true` when visual keyboard focus indicators (focus rings) should be painted.
+///
+/// Follows `:focus-visible` semantics:
+/// - Cleared (`false`) on pointer/mouse button interactions so mouse clicks do not leave
+///   persistent focus rings behind, while logical focus still supports subsequent Tab/arrow
+///   navigation and text editing.
+/// - Enabled (`true`) on keyboard navigation (`Tab`, `Shift+Tab`, `F6`, `Escape`, composite
+///   group arrow keys, global navigation shortcuts, keyboard button activation, or AccessKit
+///   focus requests).
+pub fn is_keyboard_focus_visible(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<FocusAnchorState>(focus_anchor_id()))
+        .is_some_and(|s| s.keyboard_focus_visible)
+}
+
+/// Explicitly sets whether visual keyboard focus rings are currently shown.
+pub fn set_keyboard_focus_visible(ctx: &egui::Context, visible: bool) {
+    let id = focus_anchor_id();
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        state.keyboard_focus_visible = visible;
+    });
 }
 
 fn focus_anchor_id() -> egui::Id {
@@ -112,6 +136,48 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
     {
         let region = focus_region_for_point(rect.center(), top_b, left_r);
         state.last_focused_in_region[region.index()] = Some(focused_id);
+    }
+
+    if ctx.current_pass_index() == 0 {
+        let (pointer_interacted, keyboard_focus_triggered) = ctx.input(|i| {
+            let ptr = i.pointer.any_pressed()
+                || i.pointer.any_released()
+                || i.pointer.primary_clicked()
+                || i.pointer.secondary_clicked()
+                || i.pointer.middle_clicked()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerButton { .. }));
+            let kb = i.events.iter().any(|e| match e {
+                egui::Event::Key {
+                    pressed: true,
+                    key,
+                    modifiers,
+                    ..
+                } => {
+                    matches!(key, egui::Key::Tab | egui::Key::F6 | egui::Key::Escape)
+                        || (modifiers.command
+                            && matches!(
+                                key,
+                                egui::Key::Num1
+                                    | egui::Key::Num2
+                                    | egui::Key::Num3
+                                    | egui::Key::N
+                                    | egui::Key::K
+                            ))
+                }
+                egui::Event::AccessKitActionRequest(req) => {
+                    req.action == egui::accesskit::Action::Focus
+                }
+                _ => false,
+            });
+            (ptr, kb)
+        });
+        if pointer_interacted {
+            state.keyboard_focus_visible = false;
+        } else if keyboard_focus_triggered {
+            state.keyboard_focus_visible = true;
+        }
     }
 
     if !command_palette_open && ctx.current_pass_index() == 0 {
@@ -235,6 +301,7 @@ fn cycle_workspace_focus_inner(
     for target_region in candidate_order {
         if let Some(target_id) = pick_focus_target_in_region(state, target_region, top_b, left_r) {
             state.last_click_pos = None;
+            state.keyboard_focus_visible = true;
             state.last_focused_in_region[target_region.index()] = Some(target_id);
             ctx.memory_mut(|m| {
                 m.request_focus(target_id);
@@ -423,6 +490,7 @@ pub fn handle_horizontal_group_arrows(ui: &Ui, items: &[(egui::Id, bool)]) {
         && next_idx != cur_idx
     {
         let next_id = items[next_idx].0;
+        set_keyboard_focus_visible(ui.ctx(), true);
         ui.memory_mut(|m| {
             m.request_focus(next_id);
             m.move_focus(egui::FocusDirection::None);
@@ -672,13 +740,27 @@ pub fn finalize_interactive_response_with_options(
     {
         resp.request_focus();
     }
-    if resp.gained_focus() {
+    let activated_by_keyboard = resp.has_focus()
+        && resp.clicked()
+        && ui.input(|i| {
+            !i.pointer.any_pressed()
+                && !i.pointer.any_released()
+                && !i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerButton { .. }))
+                && (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
+        });
+    if activated_by_keyboard {
+        set_keyboard_focus_visible(ui.ctx(), true);
+    }
+    let focus_visible = is_keyboard_focus_visible(ui.ctx());
+    if resp.gained_focus() && focus_visible {
         resp.scroll_to_me(None);
     }
     let focus_t = anim_bool(
         ui.ctx(),
         resp.id.with("focus_ring"),
-        resp.has_focus(),
+        resp.has_focus() && focus_visible,
         DURATION_MICRO,
     );
     if focus_t > 0.01 {
@@ -692,7 +774,8 @@ pub fn finalize_interactive_response_with_options(
 }
 
 /// Enhances built-in egui widgets (e.g. `Checkbox`, `ComboBox`, `TextEdit`, `menu_button`)
-/// with visual Tab order registration, scroll-into-view on focus, and a matching animated outer focus ring.
+/// with visual Tab order registration, scroll-into-view on keyboard focus, and a matching
+/// animated outer focus ring when navigating via keyboard.
 pub fn enhance_standard_focus(
     ui: &Ui,
     resp: &Response,
@@ -700,13 +783,14 @@ pub fn enhance_standard_focus(
     tokens: &ThemeTokens,
 ) {
     register_focusable(ui, resp);
-    if resp.gained_focus() {
+    let focus_visible = is_keyboard_focus_visible(ui.ctx());
+    if resp.gained_focus() && focus_visible {
         resp.scroll_to_me(None);
     }
     let focus_t = anim_bool(
         ui.ctx(),
         resp.id.with("std_focus_ring"),
-        resp.has_focus(),
+        resp.has_focus() && focus_visible,
         DURATION_MICRO,
     );
     if focus_t > 0.01 {
@@ -721,15 +805,28 @@ pub fn enhance_standard_focus(
     }
 }
 
-/// Like [`enhance_standard_focus`], and also focuses the widget on primary mouse click
-/// (ideal for checkboxes so Tab continues from the clicked checkbox).
+/// Like [`enhance_standard_focus`], while keeping egui's built-in `Checkbox` from staying stuck
+/// in active-focus styling after a mouse click (`last_click_pos` keeps `Tab` anchored here).
 pub fn enhance_checkbox_focus(
     ui: &Ui,
     resp: &Response,
     tokens: &ThemeTokens,
 ) {
-    if resp.enabled() && resp.clicked_by(egui::PointerButton::Primary) {
-        resp.request_focus();
+    let pointer_clicked = resp.enabled()
+        && resp.clicked_by(egui::PointerButton::Primary)
+        && ui.input(|i| {
+            i.pointer.primary_clicked()
+                || i.pointer.any_released()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerButton { .. }))
+        });
+    if pointer_clicked {
+        if resp.has_focus() {
+            resp.surrender_focus();
+        } else if let Some(prev) = ui.memory(|m| m.focused()) {
+            ui.memory_mut(|m| m.surrender_focus(prev));
+        }
     }
     enhance_standard_focus(ui, resp, 4, tokens);
 }

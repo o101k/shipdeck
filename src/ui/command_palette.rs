@@ -12,7 +12,10 @@ use super::motion::{
     paint_left_accent_bar, reset_anim_rect,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
-use super::widgets::{ButtonTone, StyledButton, badge_pill, restore_focus_id, shortcut_label};
+use super::widgets::{
+    ButtonTone, StyledButton, badge_pill, restore_focus_id, set_keyboard_focus_visible,
+    shortcut_label,
+};
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
@@ -174,6 +177,7 @@ pub fn render_command_palette(
         return None;
     }
     if let Some(act) = triggered_action {
+        set_keyboard_focus_visible(ctx, true);
         state.close();
         return Some(act);
     }

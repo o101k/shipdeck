@@ -214,7 +214,12 @@ pub fn render_left_rail(
                                 })
                                 .collect();
 
-                            let hidden_selected = selected_mission_id.and_then(|sel_id| {
+                            let showing_pr_view =
+                                !in_repos_view && !in_templates_view && !in_mcp_view;
+                            let displayed_mission_id =
+                                showing_pr_view.then_some(selected_mission_id).flatten();
+
+                            let hidden_selected = displayed_mission_id.and_then(|sel_id| {
                                 if filtered.iter().any(|m| m.id == sel_id) {
                                     None
                                 } else {
@@ -357,9 +362,9 @@ pub fn render_left_rail(
                             }
 
                             for (card_idx, mission) in filtered.into_iter().enumerate() {
-                                // Keep the selected PR visibly selected even when focus moves
-                                // elsewhere or when viewing Repos / Templates / MCP Server.
-                                let is_selected = selected_mission_id == Some(mission.id);
+                                // Show the PR as selected in the sidebar only when it is actively
+                                // displayed in the central panel (not when viewing Repos / Templates / MCP Server).
+                                let is_selected = displayed_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
                                 let is_live_status = matches!(
                                     mission.status,
