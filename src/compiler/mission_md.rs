@@ -58,21 +58,6 @@ pub fn render_mission_markdown(
             out.push_str(&format!("- **Squad Directive:** {directive}\n"));
         }
         out.push_str(&format!("- **Squad Template:** {} ({})\n", tpl.name, tpl.category));
-        let desc = substitute_vars(tpl.description.trim(), mission, repo);
-        if !desc.trim().is_empty() {
-            out.push_str(&format!(
-                "- **Template Description:**{}\n",
-                format_labeled_value(desc.trim(), "  ")
-            ));
-        }
-        if let Some(custom) = mission.template_custom_instructions(tpl.id) {
-            let resolved = substitute_vars(custom, mission, repo);
-            out.push_str(&format!(
-                "- **PR-Specific Instructions for {}:**{}\n",
-                tpl.name,
-                format_labeled_value(resolved.trim(), "  ")
-            ));
-        }
     }
     out.push('\n');
 

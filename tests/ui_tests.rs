@@ -1719,8 +1719,8 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
 }
 
 #[test]
-fn step2_per_pr_template_and_subagent_customization_persists_across_template_switches() {
-    let tmp = TempDir::new("per_pr_template_custom_ui");
+fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
+    let tmp = TempDir::new("per_pr_subagent_custom_ui");
     let mut harness = new_test_harness(&tmp);
 
     // Start a fresh PR review and select a repo -> Step 2 (Deep PR Review Squad selected by default)
@@ -1735,47 +1735,19 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
         MainView::Wizard(WizardStep::Step2Checks)
     );
 
+    // Whole-PR instructions stay in Section 3 (no duplicate whole-squad textbox in Section 1)
+    assert!(
+        harness
+            .query_by_label("Template PR-Specific Instructions")
+            .is_none()
+    );
+
     let deep_tpl_id = harness.state().data.templates[0].id;
     let deep_step0_id = harness.state().data.templates[0].steps[0].id;
     let bugfix_tpl_id = harness.state().data.templates[1].id;
+    let bugfix_step0_id = harness.state().data.templates[1].steps[0].id;
 
-    // 1. Selected template shows its generic description and per-PR instructions editor
-    assert!(
-        harness
-            .query_by_label("Deep PR Review Squad — Specific to this PR")
-            .is_some()
-    );
-    harness
-        .get_by_label("Template PR-Specific Instructions")
-        .click();
-    harness.run();
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::Text("Check webhook replay guard".to_string()));
-    harness.run();
-
-    // Verify stored per-PR on the mission (NOT mutating the shared template)
-    {
-        let m = harness
-            .state()
-            .data
-            .missions
-            .iter()
-            .find(|m| m.id == mission_id)
-            .unwrap();
-        assert_eq!(
-            m.template_custom_instructions(deep_tpl_id),
-            Some("Check webhook replay guard")
-        );
-        assert!(
-            !harness.state().data.templates[0]
-                .description
-                .contains("Check webhook replay guard")
-        );
-    }
-
-    // 2. Customize an individual subagent inside Deep PR Review Squad
+    // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this PR
     harness
         .get_by_label("Customize subagents for this PR v")
         .click();
@@ -1802,6 +1774,7 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
         .push(egui::Event::Text("Map all billing callers".to_string()));
     harness.run();
 
+    // Stored per-PR on the mission without mutating the shared squad template
     {
         let m = harness
             .state()
@@ -1814,9 +1787,14 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
             m.step_custom_instructions(deep_tpl_id, deep_step0_id),
             Some("Map all billing callers")
         );
+        assert!(
+            !harness.state().data.templates[0].steps[0]
+                .objective
+                .contains("Map all billing callers")
+        );
     }
 
-    // 3. Switch to a different template on the SAME PR and add its own PR-specific note
+    // 2. Switch to Bugfix & Regression Hunter on the SAME PR and customize its subagent independently
     harness
         .get_by_label("Select Template: Bugfix & Regression Hunter")
         .scroll_to_me();
@@ -1826,17 +1804,20 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
         .click();
     harness.run();
 
-    assert!(
-        harness
-            .query_by_label("Bugfix & Regression Hunter — Specific to this PR")
-            .is_some()
-    );
     harness
-        .get_by_label("Template PR-Specific Instructions")
+        .get_by_label("Customize Repro & Root Cause Tracer for this PR")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Template PR-Specific Instructions")
+        .get_by_label("Customize Repro & Root Cause Tracer for this PR")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("PR-Specific Instructions for Repro & Root Cause Tracer")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("PR-Specific Instructions for Repro & Root Cause Tracer")
         .click();
     harness.run();
     harness
@@ -1845,7 +1826,7 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
         .push(egui::Event::Text("Isolate duplicate charge race".to_string()));
     harness.run();
 
-    // 4. Both templates retain their independent per-PR customizations; switching back restores Deep PR Review Squad's note
+    // 3. Switch back to Deep PR Review Squad: both squads keep their separate per-PR subagent instructions
     harness
         .get_by_label("Select Template: Deep PR Review Squad")
         .scroll_to_me();
@@ -1864,20 +1845,16 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
             .find(|m| m.id == mission_id)
             .unwrap();
         assert_eq!(
-            m.template_custom_instructions(deep_tpl_id),
-            Some("Check webhook replay guard")
-        );
-        assert_eq!(
             m.step_custom_instructions(deep_tpl_id, deep_step0_id),
             Some("Map all billing callers")
         );
         assert_eq!(
-            m.template_custom_instructions(bugfix_tpl_id),
+            m.step_custom_instructions(bugfix_tpl_id, bugfix_step0_id),
             Some("Isolate duplicate charge race")
         );
     }
 
-    // 5. Advance to Step 3 and verify summary badge + compiled prompt include both customizations
+    // 4. Advance to Step 3 and verify summary badge + compiled prompt
     harness
         .get_by_label("Next: Generate Prompt ->")
         .scroll_to_me();
@@ -1888,26 +1865,17 @@ fn step2_per_pr_template_and_subagent_customization_persists_across_template_swi
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step3Copy)
     );
-    assert!(
-        harness
-            .query_by_label("Custom template + 1 agent")
-            .is_some()
-    );
+    assert!(harness.query_by_label("1 custom agent").is_some());
     let compiled = harness.state().compiled_selected().expect("compiled");
-    let desc_pos = compiled
+    let obj_pos = compiled
         .mission_md
-        .find("- **Template Description:**")
-        .expect("template description");
+        .find("Auto-detect the current branch/diff")
+        .expect("diff cartographer generic objective");
     let custom_pos = compiled
         .mission_md
-        .find("- **PR-Specific Instructions for Deep PR Review Squad:** Check webhook replay guard")
-        .expect("template custom instructions");
-    assert!(desc_pos < custom_pos);
-    assert!(
-        compiled
-            .mission_md
-            .contains("- **PR-Specific Instructions:** Map all billing callers")
-    );
+        .find("- **PR-Specific Instructions:** Map all billing callers")
+        .expect("diff cartographer PR-specific instructions");
+    assert!(obj_pos < custom_pos);
     assert!(
         !compiled
             .mission_md
