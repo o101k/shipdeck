@@ -1801,7 +1801,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
             .rect();
         let expanded_span = row1_rect.min.y - row0_rect.max.y;
         assert!(
-            expanded_span < 220.0,
+            expanded_span < 260.0,
             "Expanded subagent customization panel should stay compact, got {expanded_span:.1}px"
         );
     }

@@ -1132,7 +1132,7 @@ fn render_step2_checks(
                                                         )
                                                         .wrap(),
                                                     );
-                                                    ui.add_space(5.0);
+                                                    ui.add_space(4.0);
                                                 }
 
                                                 // Compact PR-specific Model & Effort copy for this subagent
@@ -1170,7 +1170,7 @@ fn render_step2_checks(
                                                                 .desired_width(
                                                                     ui.available_width().max(80.0),
                                                                 )
-                                                                .margin(Margin::symmetric(7, 4)),
+                                                                .margin(Margin::symmetric(6, 3)),
                                                             )
                                                             .labelled_by(model_lbl.id);
                                                         enhance_standard_focus(
@@ -1205,7 +1205,7 @@ fn render_step2_checks(
                                                                 .desired_width(
                                                                     ui.available_width().max(80.0),
                                                                 )
-                                                                .margin(Margin::symmetric(7, 4)),
+                                                                .margin(Margin::symmetric(6, 3)),
                                                             )
                                                             .labelled_by(effort_lbl.id);
                                                         enhance_standard_focus(
@@ -1222,7 +1222,7 @@ fn render_step2_checks(
                                                         }
                                                     });
                                                 });
-                                                ui.add_space(4.0);
+                                                ui.add_space(3.0);
 
                                                 ui.horizontal(|ui| {
                                                     ui.label(
