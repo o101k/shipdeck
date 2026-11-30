@@ -73,6 +73,8 @@ pub fn render_one_liner(
         format!(" [{}]", extras.join(" | "))
     };
 
+    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat; no subagent model should be higher than the model selected in this chat (fall back to the harness's default model if a requested model does not exist).";
+
     let raw = match mission.autonomy {
         AutonomyLevel::Autonomous => {
             let light_style_cue = match mission.dispatch_style {
@@ -85,7 +87,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification. {}",
+                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification.{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -105,7 +107,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Read {} as a playbook for {} in {} ({}).{auto_detect_hint} Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause} {}",
+                "Read {} as a playbook for {} in {} ({}).{auto_detect_hint} Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -126,7 +128,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause} {}",
+                "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 squad_name,
                 target_desc,
@@ -181,6 +183,7 @@ pub fn render_mcp_prompt(
         let names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
         format!(" Focus: {}.", names.join(", "))
     };
+    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat; no subagent model should be higher than the model selected in this chat (fall back to the harness's default model if a requested model does not exist).";
     let how = match mission.autonomy {
         AutonomyLevel::Autonomous => {
             "Treat it as context & goals and decide your own subagent split and depth."
@@ -192,7 +195,7 @@ pub fn render_mcp_prompt(
     };
 
     let raw = format!(
-        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{auto_detect_hint}{worktree_clause}{focus} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
+        "Use the `squaddeck` MCP server: call `get_mission` with mission_id \"{}\" to load the {} playbook for {} in {}. {how}{auto_detect_hint}{worktree_clause}{focus}{orchestrator_rule} When finished, call `submit_report` with your verdict, summary and findings (mark_done=true once the review is complete).",
         mission.id, squad_name, target_desc, repo_label
     );
     substitute_vars(&raw, mission, repo)

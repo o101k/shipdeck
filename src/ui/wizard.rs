@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::compiler::CompiledMission;
 use crate::model::{
     AutonomyLevel, FindingSeverity, FocusChip, MissionStatus, OutputTab, RepoProfile,
-    ReportVerdict,
+    ReportVerdict, format_model_effort_summary,
 };
 use crate::storage::AppData;
 
@@ -969,11 +969,14 @@ fn render_step2_checks(
                             ui.add_space(6.0);
                             for (step_idx, step) in tpl.steps.iter().enumerate() {
                                 let is_muted = mission.disabled_step_ids.contains(&step.id);
-                                let has_step_note = mission
-                                    .step_custom_instructions(tpl.id, step.id)
-                                    .is_some();
+                                let has_step_custom =
+                                    mission.has_step_customization(tpl.id, step);
                                 let is_note_open =
                                     state.expanded_step_note == Some((tpl.id, step.id));
+                                let eff_summary = format_model_effort_summary(
+                                    mission.effective_step_model_name(tpl.id, step),
+                                    mission.effective_step_effort(tpl.id, step),
+                                );
                                 let muted_t = anim_bool(
                                     ui.ctx(),
                                     egui::Id::unique(("subagent_muted_t", step.id)),
@@ -998,7 +1001,14 @@ fn render_step2_checks(
                                             .size(11.5)
                                             .color(tokens.text_muted),
                                     );
-                                    if has_step_note {
+                                    if let Some(summary) = &eff_summary {
+                                        ui.label(
+                                            RichText::new(format!("· {summary}"))
+                                                .size(11.0)
+                                                .color(tokens.accent_sky),
+                                        );
+                                    }
+                                    if has_step_custom {
                                         badge_pill(ui, "Custom", tokens.accent_mint);
                                     }
                                     ui.with_layout(
@@ -1049,12 +1059,12 @@ fn render_step2_checks(
 
                                             let note_btn_text = if is_note_open {
                                                 "Done"
-                                            } else if has_step_note {
+                                            } else if has_step_custom {
                                                 "Edit"
                                             } else {
                                                 "Customize"
                                             };
-                                            let note_tone = if has_step_note || is_note_open {
+                                            let note_tone = if has_step_custom || is_note_open {
                                                 ButtonTone::SoftAccent(tokens.accent_mint)
                                             } else {
                                                 ButtonTone::Ghost
@@ -1077,7 +1087,7 @@ fn render_step2_checks(
                                                     )),
                                                 )
                                                 .on_hover_text(format!(
-                                                    "Add PR-specific instructions for {} right after its generic description",
+                                                    "Customize {}'s model, effort, and PR-specific instructions for this PR only",
                                                     step.name
                                                 ))
                                                 .clicked()
@@ -1123,8 +1133,98 @@ fn render_step2_checks(
                                                         )
                                                         .wrap(),
                                                     );
-                                                    ui.add_space(5.0);
+                                                    ui.add_space(4.0);
                                                 }
+
+                                                // Compact PR-specific Model & Effort copy for this subagent
+                                                let mut model_buf = mission
+                                                    .template_customizations
+                                                    .get(&tpl.id)
+                                                    .and_then(|c| {
+                                                        c.step_model_names.get(&step.id).cloned()
+                                                    })
+                                                    .unwrap_or_else(|| step.model_name.clone());
+                                                let mut effort_buf = mission
+                                                    .template_customizations
+                                                    .get(&tpl.id)
+                                                    .and_then(|c| {
+                                                        c.step_efforts.get(&step.id).cloned()
+                                                    })
+                                                    .unwrap_or_else(|| step.effort.clone());
+
+                                                ui.columns(2, |cols| {
+                                                    cols[0].horizontal(|ui| {
+                                                        let model_lbl = ui.label(
+                                                            RichText::new("Model:")
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(tokens.text_secondary),
+                                                        );
+                                                        let model_resp = ui
+                                                            .add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut model_buf,
+                                                                )
+                                                                .hint_text(
+                                                                    "Plain English (blank = default)",
+                                                                )
+                                                                .desired_width(
+                                                                    ui.available_width().max(80.0),
+                                                                )
+                                                                .margin(Margin::symmetric(6, 3)),
+                                                            )
+                                                            .labelled_by(model_lbl.id);
+                                                        enhance_standard_focus(
+                                                            ui,
+                                                            &model_resp,
+                                                            6,
+                                                            tokens,
+                                                        );
+                                                        if model_resp.changed() {
+                                                            mission.set_step_custom_model_name(
+                                                                tpl.id, step, model_buf,
+                                                            );
+                                                            actions.dirty = true;
+                                                        }
+                                                    });
+
+                                                    cols[1].horizontal(|ui| {
+                                                        let effort_lbl = ui.label(
+                                                            RichText::new("Effort:")
+                                                                .size(11.0)
+                                                                .strong()
+                                                                .color(tokens.text_secondary),
+                                                        );
+                                                        let effort_resp = ui
+                                                            .add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut effort_buf,
+                                                                )
+                                                                .hint_text(
+                                                                    "e.g. high, medium, low",
+                                                                )
+                                                                .desired_width(
+                                                                    ui.available_width().max(80.0),
+                                                                )
+                                                                .margin(Margin::symmetric(6, 3)),
+                                                            )
+                                                            .labelled_by(effort_lbl.id);
+                                                        enhance_standard_focus(
+                                                            ui,
+                                                            &effort_resp,
+                                                            6,
+                                                            tokens,
+                                                        );
+                                                        if effort_resp.changed() {
+                                                            mission.set_step_custom_effort(
+                                                                tpl.id, step, effort_buf,
+                                                            );
+                                                            actions.dirty = true;
+                                                        }
+                                                    });
+                                                });
+                                                ui.add_space(3.0);
+
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         RichText::new(
@@ -1134,7 +1234,7 @@ fn render_step2_checks(
                                                         .strong()
                                                         .color(tokens.text_secondary),
                                                     );
-                                                    if has_step_note {
+                                                    if has_step_custom {
                                                         ui.with_layout(
                                                             egui::Layout::right_to_left(
                                                                 egui::Align::Center,
@@ -1159,14 +1259,14 @@ fn render_step2_checks(
                                                                             6.0, 2.0,
                                                                         ))
                                                                         .accessible_label(format!(
-                                                                            "Clear PR instructions for {}",
+                                                                            "Clear PR customization for {}",
                                                                             step.name
                                                                         )),
                                                                     )
                                                                     .clicked()
                                                                 {
                                                                     mission
-                                                                        .clear_step_custom_instructions(
+                                                                        .clear_step_customization(
                                                                             tpl.id, step.id,
                                                                         );
                                                                     actions.dirty = true;

@@ -11,7 +11,10 @@ pub use mission::{
     ReportVerdict, TemplateCustomization,
 };
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
-pub use squad::{OrchestrationTemplate, SubagentBlueprint, SubagentStep};
+pub use squad::{
+    OrchestrationTemplate, ResolvedHarnessModel, SubagentBlueprint, SubagentStep,
+    format_model_effort_summary, resolve_model_for_harness,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ThemeMode {

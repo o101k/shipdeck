@@ -5,12 +5,16 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{AutonomyLevel, DispatchStyle, MissionStatus, OrchestrationTemplate, ThemeMode};
+use super::{
+    AutonomyLevel, DispatchStyle, MissionStatus, OrchestrationTemplate, ResolvedHarnessModel,
+    SubagentStep, ThemeMode, resolve_model_for_harness,
+};
 
 /// PR-specific per-subagent customizations layered on top of a reusable `OrchestrationTemplate`.
 ///
 /// Stored per `(Mission, template_id)` so each PR can tailor individual subagents
-/// inside any squad without mutating the shared template.
+/// (instructions, plain-English model name, and effort) inside any squad without
+/// mutating the shared template.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TemplateCustomization {
@@ -18,11 +22,21 @@ pub struct TemplateCustomization {
     /// appended right after that subagent's generic description/objective.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub step_instructions: BTreeMap<Uuid, String>,
+    /// Per-subagent PR-specific plain-English model name overrides (keyed by `SubagentStep.id`).
+    /// Absent key inherits the template step's `model_name`; empty string overrides to harness default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub step_model_names: BTreeMap<Uuid, String>,
+    /// Per-subagent PR-specific plain-English effort overrides (keyed by `SubagentStep.id`).
+    /// Absent key inherits the template step's `effort`; empty string overrides to default effort.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub step_efforts: BTreeMap<Uuid, String>,
 }
 
 impl TemplateCustomization {
     pub fn is_empty(&self) -> bool {
         self.step_instructions.values().all(|v| v.trim().is_empty())
+            && self.step_model_names.is_empty()
+            && self.step_efforts.is_empty()
     }
 
     pub fn step_instructions_for(&self, step_id: Uuid) -> Option<&str> {
@@ -31,6 +45,14 @@ impl TemplateCustomization {
             .map(String::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    pub fn step_model_override(&self, step_id: Uuid) -> Option<&str> {
+        self.step_model_names.get(&step_id).map(String::as_str)
+    }
+
+    pub fn step_effort_override(&self, step_id: Uuid) -> Option<&str> {
+        self.step_efforts.get(&step_id).map(String::as_str)
     }
 }
 
@@ -111,19 +133,84 @@ impl Mission {
             .and_then(|c| c.step_instructions_for(step_id))
     }
 
-    /// Counts how many steps in `template` have non-empty PR-specific instructions.
-    pub fn customized_step_count(&self, template: &OrchestrationTemplate) -> usize {
-        let Some(c) = self.template_customizations.get(&template.id) else {
-            return 0;
+    /// Returns the effective plain-English model name for `step` on this PR
+    /// (applying any per-PR override over the template step's `model_name`).
+    pub fn effective_step_model_name<'a>(
+        &'a self,
+        template_id: Uuid,
+        step: &'a SubagentStep,
+    ) -> Option<&'a str> {
+        let raw = self
+            .template_customizations
+            .get(&template_id)
+            .and_then(|c| c.step_model_override(step.id))
+            .unwrap_or(step.model_name.as_str());
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    /// Returns the effective plain-English effort for `step` on this PR
+    /// (applying any per-PR override over the template step's `effort`).
+    pub fn effective_step_effort<'a>(
+        &'a self,
+        template_id: Uuid,
+        step: &'a SubagentStep,
+    ) -> Option<&'a str> {
+        let raw = self
+            .template_customizations
+            .get(&template_id)
+            .and_then(|c| c.step_effort_override(step.id))
+            .unwrap_or(step.effort.as_str());
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    /// Resolves the effective model for `step` on this PR against a harness's available models,
+    /// falling back to `default_model` if unset or unavailable.
+    pub fn resolve_step_model_for_harness<'a>(
+        &self,
+        template_id: Uuid,
+        step: &SubagentStep,
+        available_models: &[&'a str],
+        default_model: &'a str,
+    ) -> ResolvedHarnessModel<'a> {
+        resolve_model_for_harness(
+            self.effective_step_model_name(template_id, step),
+            available_models,
+            default_model,
+        )
+    }
+
+    /// Returns true if `step` has any PR-specific customization (instructions, model, or effort).
+    pub fn has_step_customization(&self, template_id: Uuid, step: &SubagentStep) -> bool {
+        let Some(c) = self.template_customizations.get(&template_id) else {
+            return false;
         };
+        c.step_instructions_for(step.id).is_some()
+            || c.step_model_override(step.id)
+                .is_some_and(|v| v.trim() != step.model_name.trim())
+            || c.step_effort_override(step.id)
+                .is_some_and(|v| v.trim() != step.effort.trim())
+    }
+
+    /// Counts how many steps in `template` have PR-specific customizations.
+    pub fn customized_step_count(&self, template: &OrchestrationTemplate) -> usize {
         template
             .steps
             .iter()
-            .filter(|s| c.step_instructions_for(s.id).is_some())
+            .filter(|s| self.has_step_customization(template.id, s))
             .count()
     }
 
-    /// Returns true if any subagent in `template` has non-empty PR-specific instructions.
+    /// Returns true if any subagent in `template` has PR-specific customizations.
     pub fn has_template_customization_for(&self, template: &OrchestrationTemplate) -> bool {
         self.customized_step_count(template) > 0
     }
@@ -151,9 +238,70 @@ impl Mission {
         }
     }
 
+    /// Sets the PR-specific plain-English model override for `step` within `template_id`.
+    /// Passing a value equal to `step.model_name` removes the override so the step inherits the template.
+    pub fn set_step_custom_model_name(
+        &mut self,
+        template_id: Uuid,
+        step: &SubagentStep,
+        value: String,
+    ) {
+        if value == step.model_name {
+            if let Some(entry) = self.template_customizations.get_mut(&template_id) {
+                entry.step_model_names.remove(&step.id);
+                if entry.is_empty() {
+                    self.template_customizations.remove(&template_id);
+                }
+            }
+        } else {
+            self.template_customizations
+                .entry(template_id)
+                .or_default()
+                .step_model_names
+                .insert(step.id, value);
+        }
+    }
+
+    /// Sets the PR-specific plain-English effort override for `step` within `template_id`.
+    /// Passing a value equal to `step.effort` removes the override so the step inherits the template.
+    pub fn set_step_custom_effort(
+        &mut self,
+        template_id: Uuid,
+        step: &SubagentStep,
+        value: String,
+    ) {
+        if value == step.effort {
+            if let Some(entry) = self.template_customizations.get_mut(&template_id) {
+                entry.step_efforts.remove(&step.id);
+                if entry.is_empty() {
+                    self.template_customizations.remove(&template_id);
+                }
+            }
+        } else {
+            self.template_customizations
+                .entry(template_id)
+                .or_default()
+                .step_efforts
+                .insert(step.id, value);
+        }
+    }
+
     /// Clears a single subagent's PR-specific instructions inside `template_id`.
     pub fn clear_step_custom_instructions(&mut self, template_id: Uuid, step_id: Uuid) {
         self.set_step_custom_instructions(template_id, step_id, String::new());
+    }
+
+    /// Clears all PR-specific customizations (instructions, model, and effort) for `step_id`
+    /// inside `template_id`, reverting it to the shared template definition.
+    pub fn clear_step_customization(&mut self, template_id: Uuid, step_id: Uuid) {
+        if let Some(entry) = self.template_customizations.get_mut(&template_id) {
+            entry.step_instructions.remove(&step_id);
+            entry.step_model_names.remove(&step_id);
+            entry.step_efforts.remove(&step_id);
+            if entry.is_empty() {
+                self.template_customizations.remove(&template_id);
+            }
+        }
     }
 
     /// Human-readable label for sidebars, command palette, toasts, and MCP responses.

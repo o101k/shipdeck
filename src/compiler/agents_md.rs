@@ -108,6 +108,9 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
         if !tpl.description.trim().is_empty() {
             out.push_str(&format!("{}\n\n", tpl.description.trim()));
         }
+        out.push_str(
+            "- _Orchestrator & Model Policy:_ The model currently selected in the chat acts as the Lead Orchestrator. Use each subagent's specified model and effort where listed (falling back to the harness's default model if a requested model does not exist), and never assign any subagent a model higher than the model selected in the chat.\n\n",
+        );
 
         let mut waves: BTreeMap<u8, Vec<&SubagentStep>> = BTreeMap::new();
         for step in &tpl.steps {
@@ -124,6 +127,16 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
                     step.role,
                     substitute_vars(&step.objective, &dummy_mission, Some(repo))
                 ));
+                let (step_model, step_effort) =
+                    super::resolved_step_defaults(step, &dummy_mission, Some(repo));
+                if let Some(model) = &step_model {
+                    out.push_str(&format!(
+                        "  - _Model:_ `{model}` (fall back to the harness's default model if unavailable; never higher than the chat's selected model)\n"
+                    ));
+                }
+                if let Some(eff) = &step_effort {
+                    out.push_str(&format!("  - _Effort:_ `{eff}`\n"));
+                }
                 if !step.guardrails.trim().is_empty() {
                     out.push_str(&format!(
                         "  - _Guardrails:_ {}\n",

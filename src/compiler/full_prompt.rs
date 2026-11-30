@@ -56,6 +56,10 @@ pub fn render_full_prompt(
         out.push_str(&format!("Active Focus Chips: {}\n\n", labels.join(" | ")));
     }
 
+    out.push_str(
+        "ORCHESTRATOR & MODEL POLICY: The model currently selected in this chat is the Lead Orchestrator. Honor each subagent's specified model and effort (falling back to the harness's default model if a requested model does not exist), and never assign any subagent a model higher than the model selected in this chat.\n\n",
+    );
+
     out.push_str(&format!(
         "_Reference file (if local filesystem available): `{}`_\n\n---\n\n",
         mission_file_path.display()
