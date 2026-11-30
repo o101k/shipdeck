@@ -80,6 +80,29 @@ pub fn compile_mission(
     }
 }
 
+/// Resolves a template's optional plain-English `model_name` and `effort`
+/// with variable substitution applied.
+pub(crate) fn resolved_template_model_and_effort(
+    template: Option<&OrchestrationTemplate>,
+    mission: &Mission,
+    repo: Option<&RepoProfile>,
+) -> (Option<String>, Option<String>) {
+    let Some(tpl) = template else {
+        return (None, None);
+    };
+    let model = tpl
+        .model_name_trimmed()
+        .map(|m| substitute_vars(m, mission, repo))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let effort = tpl
+        .effort_trimmed()
+        .map(|e| substitute_vars(e, mission, repo))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    (model, effort)
+}
+
 /// Estimates token count cleanly without external tokenizers (~4 chars per token heuristic,
 /// bounded below by word count).
 pub fn estimate_tokens(text: &str) -> usize {

@@ -879,6 +879,18 @@ fn render_step2_checks(
                                 .truncate()
                                 .selectable(false),
                             );
+                            if let Some(summary) = tpl.model_effort_summary() {
+                                ui.add_space(3.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(summary)
+                                            .size(10.5)
+                                            .color(tokens.accent_sky),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            }
                         },
                     );
                     if pair_idx == 0 && col_idx == 0 {

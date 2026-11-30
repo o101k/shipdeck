@@ -1897,3 +1897,98 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
     harness.check_accessibility();
 }
 
+#[test]
+fn template_plain_english_model_and_effort_inputs_persist_and_show_in_wizard() {
+    let tmp = TempDir::new("tpl_model_effort_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    // 1. Open My Templates and enter plain-English Model Name and Effort
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    assert_eq!(harness.state().main_view, MainView::Templates);
+
+    harness.get_by_label("Model Name (Plain English)").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Claude Opus 4.6".to_string()));
+    harness.run();
+
+    harness.get_by_label("Effort (Plain English)").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("high reasoning".to_string()));
+    harness.run();
+
+    assert_eq!(harness.state().data.templates[0].model_name, "Claude Opus 4.6");
+    assert_eq!(harness.state().data.templates[0].effort, "high reasoning");
+    harness.check_accessibility();
+
+    // 2. Duplicating the template preserves its model_name and effort
+    harness.get_by_label("Duplicate").click();
+    harness.run();
+    let dup = harness
+        .state()
+        .data
+        .templates
+        .last()
+        .expect("duplicated template");
+    assert_eq!(dup.model_name, "Claude Opus 4.6");
+    assert_eq!(dup.effort, "high reasoning");
+
+    // 3. Reloading from disk confirms persistence
+    let reloaded = StorageManager::with_root(&tmp.path)
+        .load_or_seed()
+        .expect("reload templates")
+        .0;
+    assert_eq!(reloaded.templates[0].model_name, "Claude Opus 4.6");
+    assert_eq!(reloaded.templates[0].effort, "high reasoning");
+
+    // 4. Wizard Step 2 displays the template's model & effort summary on its card
+    harness.get_by_label("<- Back to PR").click();
+    harness.run();
+    harness.get_by_label("2. What to Check").click();
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label("Model: Claude Opus 4.6 · Effort: high reasoning")
+            .next()
+            .is_some(),
+        "expected configured model & effort summary on template card in Step 2"
+    );
+    harness.check_accessibility();
+
+    // 5. Compiled prompt for a mission using the template contains model, effort & fallback
+    let tpl_id = harness.state().data.templates[0].id;
+    let sel_id = harness.state().selected_mission_id.expect("selected mission");
+    harness
+        .state_mut()
+        .data
+        .missions
+        .iter_mut()
+        .find(|m| m.id == sel_id)
+        .unwrap()
+        .template_id = Some(tpl_id);
+    harness.run();
+
+    let compiled = harness
+        .state()
+        .compiled_selected()
+        .expect("compiled mission");
+    assert!(compiled.mission_md.contains("- **Model:** `Claude Opus 4.6`"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("fall back to the harness's default model")
+    );
+    assert!(compiled.mission_md.contains("- **Effort:** `high reasoning`"));
+    assert!(
+        compiled
+            .one_liner
+            .contains("Model: Claude Opus 4.6 (fallback to harness default if unavailable), Effort: high reasoning")
+    );
+}
+

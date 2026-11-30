@@ -26,6 +26,8 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "deep-pr-review-squad".to_string(),
             description: "3-wave multi-agent PR review: parallel scouts (diff, security, test-gaps) -> sequential risk synthesis -> verifier loop x2.".to_string(),
             category: "PR Review".to_string(),
+            model_name: String::new(),
+            effort: String::new(),
             orchestrator_system_directive: "Coordinate a high-signal 3-wave review of the current changes in {{REPO_NAME}} (auto-detect the active branch, base branch, diff, and PR details directly from git/workspace). Run Wave 1 scouts in parallel, synthesize in Wave 2, and require Wave 3 verifier gate proof before final verdict.".to_string(),
             steps: vec![
                 SubagentStep {
@@ -118,6 +120,8 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "bugfix-regression-hunter".to_string(),
             description: "Repro & root cause isolation -> minimal targeted patch -> regression verifier loop x3.".to_string(),
             category: "Bugfix".to_string(),
+            model_name: String::new(),
+            effort: String::new(),
             orchestrator_system_directive: "Diagnose and eliminate the root cause of the current changes in {{REPO_NAME}}. Never settle for symptom-masking patches; verify with failing-then-passing regression tests.".to_string(),
             steps: vec![
                 SubagentStep {
@@ -178,6 +182,8 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "feature-verification-loop".to_string(),
             description: "Spec & edge-case audit + test author in parallel -> integration verifier loop x2.".to_string(),
             category: "Feature".to_string(),
+            model_name: String::new(),
+            effort: String::new(),
             orchestrator_system_directive: "Verify feature completeness, UX/edge-case resilience, and end-to-end test coverage for the current changes in {{REPO_NAME}}.".to_string(),
             steps: vec![
                 SubagentStep {
@@ -238,6 +244,8 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "quick-2-min-sanity-check".to_string(),
             description: "Fast parallel diff scan + lint/test gate for low-risk or small PRs.".to_string(),
             category: "Fast Check".to_string(),
+            model_name: String::new(),
+            effort: String::new(),
             orchestrator_system_directive: "Keep output ultra-concise for the current changes in {{REPO_NAME}}. Surface only real bugs, broken invariants, or failing checks.".to_string(),
             steps: vec![
                 SubagentStep {
@@ -282,6 +290,8 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "refactor-architecture-guard".to_string(),
             description: "Boundary & coupling check + perf/API compatibility audit -> final gate verifier.".to_string(),
             category: "Architecture".to_string(),
+            model_name: String::new(),
+            effort: String::new(),
             orchestrator_system_directive: "Guard architectural boundaries, backwards compatibility, and operational safety for the current changes in {{REPO_NAME}}.".to_string(),
             steps: vec![
                 SubagentStep {

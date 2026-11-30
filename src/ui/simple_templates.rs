@@ -128,6 +128,8 @@ pub fn render_simple_templates(
                     slug: format!("custom-tpl-{}", &id.to_string()[..5]),
                     description: "Tailored PR review checklist & agents.".to_string(),
                     category: "Custom".to_string(),
+                    model_name: String::new(),
+                    effort: String::new(),
                     orchestrator_system_directive:
                         "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
                     steps: Vec::new(),
@@ -285,6 +287,59 @@ pub fn render_simple_templates(
                         actions.dirty = true;
                     }
                 });
+
+                ui.add_space(10.0);
+                ui.columns(2, |cols| {
+                    let model_lbl = cols[0].label(
+                        RichText::new("Model Name (Plain English)")
+                            .size(12.0)
+                            .strong()
+                            .color(tokens.text_secondary),
+                    );
+                    cols[0].add_space(3.0);
+                    let model_resp = cols[0]
+                        .add(
+                            egui::TextEdit::singleline(&mut tpl.model_name)
+                                .hint_text(
+                                    "e.g. Claude Opus 4.6, GPT-5.4 (blank = harness default)",
+                                )
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(10, 7)),
+                        )
+                        .labelled_by(model_lbl.id);
+                    enhance_standard_focus(&cols[0], &model_resp, 6, tokens);
+                    if model_resp.changed() {
+                        actions.dirty = true;
+                    }
+
+                    let effort_lbl = cols[1].label(
+                        RichText::new("Effort (Plain English)")
+                            .size(12.0)
+                            .strong()
+                            .color(tokens.text_secondary),
+                    );
+                    cols[1].add_space(3.0);
+                    let effort_resp = cols[1]
+                        .add(
+                            egui::TextEdit::singleline(&mut tpl.effort)
+                                .hint_text("e.g. high, medium, max reasoning (blank = default)")
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(10, 7)),
+                        )
+                        .labelled_by(effort_lbl.id);
+                    enhance_standard_focus(&cols[1], &effort_resp, 6, tokens);
+                    if effort_resp.changed() {
+                        actions.dirty = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Optional: write any model name or effort in plain English. If the model doesn't exist in your harness, it falls back to the harness's default model.",
+                    )
+                    .size(11.0)
+                    .color(tokens.text_muted),
+                );
 
                 ui.add_space(14.0);
                 ui.label(

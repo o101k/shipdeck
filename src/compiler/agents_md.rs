@@ -109,6 +109,24 @@ pub fn render_agents_md(repo: &RepoProfile, template: Option<&OrchestrationTempl
             out.push_str(&format!("{}\n\n", tpl.description.trim()));
         }
 
+        let (model_name, effort) =
+            super::resolved_template_model_and_effort(Some(tpl), &dummy_mission, Some(repo));
+        if let Some(model) = &model_name {
+            out.push_str(&format!(
+                "- **Model:** `{model}` _(fall back to the harness's default model if this model does not exist or is unavailable)_\n"
+            ));
+        } else if effort.is_some() {
+            out.push_str("- **Model:** Harness default\n");
+        }
+        if let Some(eff) = &effort {
+            out.push_str(&format!(
+                "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
+            ));
+        }
+        if model_name.is_some() || effort.is_some() {
+            out.push('\n');
+        }
+
         let mut waves: BTreeMap<u8, Vec<&SubagentStep>> = BTreeMap::new();
         for step in &tpl.steps {
             waves.entry(step.wave).or_default().push(step);

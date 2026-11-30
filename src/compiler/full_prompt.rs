@@ -56,6 +56,26 @@ pub fn render_full_prompt(
         out.push_str(&format!("Active Focus Chips: {}\n\n", labels.join(" | ")));
     }
 
+    let (model_name, effort) = super::resolved_template_model_and_effort(template, mission, repo);
+    match (&model_name, &effort) {
+        (Some(model), Some(eff)) => {
+            out.push_str(&format!(
+                "Preferred Model: `{model}` (fall back to the harness's default model if unavailable) | Effort: `{eff}`\n\n"
+            ));
+        }
+        (Some(model), None) => {
+            out.push_str(&format!(
+                "Preferred Model: `{model}` (fall back to the harness's default model if unavailable)\n\n"
+            ));
+        }
+        (None, Some(eff)) => {
+            out.push_str(&format!(
+                "Preferred Model: Harness default | Effort: `{eff}`\n\n"
+            ));
+        }
+        (None, None) => {}
+    }
+
     out.push_str(&format!(
         "_Reference file (if local filesystem available): `{}`_\n\n---\n\n",
         mission_file_path.display()

@@ -58,6 +58,21 @@ pub fn render_mission_markdown(
             out.push_str(&format!("- **Squad Directive:** {directive}\n"));
         }
         out.push_str(&format!("- **Squad Template:** {} ({})\n", tpl.name, tpl.category));
+
+        let (model_name, effort) =
+            super::resolved_template_model_and_effort(Some(tpl), mission, repo);
+        if let Some(model) = &model_name {
+            out.push_str(&format!(
+                "- **Model:** `{model}` _(use this model if available in your harness; if it does not exist or is unavailable, fall back to the harness's default model)_\n"
+            ));
+        } else if effort.is_some() {
+            out.push_str("- **Model:** Harness default\n");
+        }
+        if let Some(eff) = &effort {
+            out.push_str(&format!(
+                "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
+            ));
+        }
     }
     out.push('\n');
 
