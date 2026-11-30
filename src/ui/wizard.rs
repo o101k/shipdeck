@@ -1124,14 +1124,56 @@ fn render_step2_checks(
                                                     );
                                                     ui.add_space(5.0);
                                                 }
-                                                ui.label(
-                                                    RichText::new(
-                                                        "PR-specific instructions (added right after the generic description):",
-                                                    )
-                                                    .size(11.0)
-                                                    .strong()
-                                                    .color(tokens.text_secondary),
-                                                );
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(
+                                                            "PR-specific instructions (added right after the generic description):",
+                                                        )
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(tokens.text_secondary),
+                                                    );
+                                                    if has_step_note {
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        StyledButton::new(
+                                                                            tokens,
+                                                                            "Reset to generic",
+                                                                            ButtonTone::Ghost,
+                                                                        )
+                                                                        .font_size(10.5)
+                                                                        .text_color(
+                                                                            tokens.text_muted,
+                                                                        )
+                                                                        .selected_accent(
+                                                                            tokens.accent_coral,
+                                                                        )
+                                                                        .corner_radius(6)
+                                                                        .padding(egui::vec2(
+                                                                            6.0, 2.0,
+                                                                        ))
+                                                                        .accessible_label(format!(
+                                                                            "Clear PR instructions for {}",
+                                                                            step.name
+                                                                        )),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    mission
+                                                                        .clear_step_custom_instructions(
+                                                                            tpl.id, step.id,
+                                                                        );
+                                                                    actions.dirty = true;
+                                                                }
+                                                            },
+                                                        );
+                                                    }
+                                                });
                                                 ui.add_space(3.0);
                                                 let mut step_buf = mission
                                                     .template_customizations
@@ -1169,43 +1211,6 @@ fn render_step2_checks(
                                                         tpl.id, step.id, step_buf,
                                                     );
                                                     actions.dirty = true;
-                                                }
-                                                if has_step_note {
-                                                    ui.add_space(3.0);
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            if ui
-                                                                .add(
-                                                                    StyledButton::new(
-                                                                        tokens,
-                                                                        "Reset to generic",
-                                                                        ButtonTone::Ghost,
-                                                                    )
-                                                                    .font_size(10.5)
-                                                                    .text_color(tokens.text_muted)
-                                                                    .selected_accent(
-                                                                        tokens.accent_coral,
-                                                                    )
-                                                                    .corner_radius(6)
-                                                                    .padding(egui::vec2(6.0, 2.0))
-                                                                    .accessible_label(format!(
-                                                                        "Clear PR instructions for {}",
-                                                                        step.name
-                                                                    )),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                mission
-                                                                    .clear_step_custom_instructions(
-                                                                        tpl.id, step.id,
-                                                                    );
-                                                                actions.dirty = true;
-                                                            }
-                                                        },
-                                                    );
                                                 }
                                             });
                                     },

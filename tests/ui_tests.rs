@@ -1774,7 +1774,8 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
         .push(egui::Event::Text("Map all billing callers".to_string()));
     harness.run();
 
-    // Stored per-PR on the mission without mutating the shared squad template
+    // Stored per-PR on the mission without mutating the shared squad template,
+    // and the expanded panel stays compact (no vertical whitespace blowup when Reset button appears)
     {
         let m = harness
             .state()
@@ -1791,6 +1792,17 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
             !harness.state().data.templates[0].steps[0]
                 .objective
                 .contains("Map all billing callers")
+        );
+        let row0_rect = harness
+            .get_by_label("Customize Diff Cartographer for this PR")
+            .rect();
+        let row1_rect = harness
+            .get_by_label("Customize Security & Auth Auditor for this PR")
+            .rect();
+        let expanded_span = row1_rect.min.y - row0_rect.max.y;
+        assert!(
+            expanded_span < 220.0,
+            "Expanded subagent customization panel should stay compact, got {expanded_span:.1}px"
         );
     }
 
