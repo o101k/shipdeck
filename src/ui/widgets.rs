@@ -142,9 +142,7 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
         let (pointer_interacted, keyboard_focus_triggered) = ctx.input(|i| {
             let ptr = i.pointer.any_pressed()
                 || i.pointer.any_released()
-                || i.pointer.primary_clicked()
-                || i.pointer.secondary_clicked()
-                || i.pointer.middle_clicked()
+                || i.pointer.any_click()
                 || i.events
                     .iter()
                     .any(|e| matches!(e, egui::Event::PointerButton { .. }));
