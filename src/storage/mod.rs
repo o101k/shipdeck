@@ -1,8 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use chrono::{Local, NaiveDate};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::model::{
     AppSettings, DailyStats, Mission, OrchestrationTemplate, RepoProfile, SubagentBlueprint,
@@ -11,6 +14,39 @@ use crate::presets;
 
 pub mod mission_writer;
 pub mod toml_store;
+
+/// Environment variable that overrides SquadDeck's storage root directory for both GUI and MCP CLI.
+pub const DATA_DIR_ENV_VAR: &str = "SQUADDECK_DATA_DIR";
+
+/// Maximum number of daily TOML snapshot directories retained under `<data_dir>/backups/`.
+pub const MAX_DAILY_BACKUPS: usize = 10;
+
+const MISSIONS_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Returns the platform application directory name for the current build mode:
+/// `"SquadDeck-dev"` in debug builds so development runs never overwrite release data,
+/// and `"SquadDeck"` in release builds.
+pub const fn default_app_name() -> &'static str {
+    default_app_name_for_mode(cfg!(debug_assertions))
+}
+
+/// Returns the platform application directory name for an explicit debug/release mode.
+pub const fn default_app_name_for_mode(is_debug: bool) -> &'static str {
+    if is_debug {
+        "SquadDeck-dev"
+    } else {
+        "SquadDeck"
+    }
+}
+
+/// Reads `SQUADDECK_DATA_DIR` from the environment, ignoring unset or blank values.
+pub fn env_data_dir() -> Option<PathBuf> {
+    let raw = std::env::var_os(DATA_DIR_ENV_VAR)?;
+    if raw.is_empty() || raw.to_str().is_some_and(|s| s.trim().is_empty()) {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -23,15 +59,80 @@ pub struct AppData {
     pub missions: Vec<Mission>,
 }
 
+/// Flags indicating which of SquadDeck's 6 TOML stores have unsaved changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirtyStores {
+    pub settings: bool,
+    pub stats: bool,
+    pub repos: bool,
+    pub templates: bool,
+    pub blueprints: bool,
+    pub missions: bool,
+}
+
+impl DirtyStores {
+    pub const fn all() -> Self {
+        Self {
+            settings: true,
+            stats: true,
+            repos: true,
+            templates: true,
+            blueprints: true,
+            missions: true,
+        }
+    }
+
+    pub fn diff(current: &AppData, previous: &AppData) -> Self {
+        Self {
+            settings: current.settings != previous.settings,
+            stats: current.stats != previous.stats,
+            repos: current.repos != previous.repos,
+            templates: current.templates != previous.templates,
+            blueprints: current.blueprints != previous.blueprints,
+            missions: current.missions != previous.missions,
+        }
+    }
+
+    pub const fn any(self) -> bool {
+        self.settings
+            || self.stats
+            || self.repos
+            || self.templates
+            || self.blueprints
+            || self.missions
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StorageManager {
     root_dir: PathBuf,
 }
 
 impl StorageManager {
-    /// Creates a `StorageManager` using platform-standard directories via `directories::ProjectDirs`.
+    /// Creates a `StorageManager` using `SQUADDECK_DATA_DIR` if set, otherwise platform-standard
+    /// directories via `directories::ProjectDirs` (`SquadDeck-dev` in debug builds, `SquadDeck`
+    /// in release builds).
     pub fn new() -> Result<Self, String> {
-        let dirs = ProjectDirs::from("dev", "o101k", "SquadDeck")
+        Self::resolve_default(None, env_data_dir(), cfg!(debug_assertions))
+    }
+
+    /// Resolves the storage root with deterministic precedence:
+    /// 1. Explicit CLI `--data-dir` override
+    /// 2. `SQUADDECK_DATA_DIR` environment override
+    /// 3. Platform `ProjectDirs` for `SquadDeck-dev` (debug) or `SquadDeck` (release)
+    pub fn resolve_default(
+        cli_override: Option<PathBuf>,
+        env_override: Option<PathBuf>,
+        is_debug: bool,
+    ) -> Result<Self, String> {
+        if let Some(dir) = cli_override {
+            return Ok(Self::with_root(dir));
+        }
+        if let Some(dir) = env_override {
+            return Ok(Self::with_root(dir));
+        }
+        let app_name = default_app_name_for_mode(is_debug);
+        let dirs = ProjectDirs::from("dev", "o101k", app_name)
             .ok_or_else(|| "Unable to resolve platform config/data directory".to_string())?;
         Ok(Self {
             root_dir: dirs.data_local_dir().to_path_buf(),
@@ -54,6 +155,14 @@ impl StorageManager {
             .missions_dir_override
             .clone()
             .unwrap_or_else(|| self.root_dir.join("missions"))
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.root_dir.join("backups")
+    }
+
+    pub fn missions_lock_path(&self) -> PathBuf {
+        self.root_dir.join(".missions.lock")
     }
 
     pub fn settings_path(&self) -> PathBuf {
@@ -80,6 +189,93 @@ impl StorageManager {
         self.root_dir.join("missions.toml")
     }
 
+    fn store_paths(&self) -> [PathBuf; 6] {
+        [
+            self.settings_path(),
+            self.stats_path(),
+            self.repos_path(),
+            self.templates_path(),
+            self.blueprints_path(),
+            self.missions_index_path(),
+        ]
+    }
+
+    /// Creates a daily snapshot of all existing TOML store files under
+    /// `<data_dir>/backups/YYYY-MM-DD/` if one does not already exist for `today`,
+    /// pruning older dated snapshots beyond `MAX_DAILY_BACKUPS`.
+    pub fn create_daily_backup_if_needed(
+        &self,
+        today: NaiveDate,
+    ) -> Result<Option<PathBuf>, String> {
+        self.create_daily_backup_with_limit(today, MAX_DAILY_BACKUPS)
+    }
+
+    /// Like `create_daily_backup_if_needed`, with a configurable retention count.
+    pub fn create_daily_backup_with_limit(
+        &self,
+        today: NaiveDate,
+        max_backups: usize,
+    ) -> Result<Option<PathBuf>, String> {
+        let existing_files: Vec<PathBuf> = self
+            .store_paths()
+            .into_iter()
+            .filter(|p| p.exists())
+            .collect();
+        if existing_files.is_empty() {
+            return Ok(None);
+        }
+
+        let backups_root = self.backups_dir();
+        let date_label = today.format("%Y-%m-%d").to_string();
+        let target_dir = backups_root.join(&date_label);
+        if target_dir.exists() {
+            return Ok(None);
+        }
+
+        fs::create_dir_all(&backups_root).map_err(|e| {
+            format!(
+                "Failed to create backups directory {}: {e}",
+                backups_root.display()
+            )
+        })?;
+
+        let staging_dir = backups_root.join(format!(".tmp-{date_label}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&staging_dir).map_err(|e| {
+            format!(
+                "Failed to create staging backup directory {}: {e}",
+                staging_dir.display()
+            )
+        })?;
+
+        for src in &existing_files {
+            if let Some(name) = src.file_name() {
+                let dst = staging_dir.join(name);
+                if let Err(err) = fs::copy(src, &dst) {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(format!(
+                        "Failed to back up {} to {}: {err}",
+                        src.display(),
+                        dst.display()
+                    ));
+                }
+            }
+        }
+
+        if let Err(err) = fs::rename(&staging_dir, &target_dir) {
+            let _ = fs::remove_dir_all(&staging_dir);
+            if target_dir.exists() {
+                return Ok(None);
+            }
+            return Err(format!(
+                "Failed to finalize daily backup {}: {err}",
+                target_dir.display()
+            ));
+        }
+
+        prune_old_daily_backups(&backups_root, max_backups.max(1));
+        Ok(Some(target_dir))
+    }
+
     /// Loads all application state from disk, seeding first-run presets if no store files exist yet.
     /// Returns `(AppData, warnings)` where any corrupt TOML files are backed up and reported as warnings.
     pub fn load_or_seed(&self) -> Result<(AppData, Vec<String>), String> {
@@ -90,16 +286,7 @@ impl StorageManager {
             )
         })?;
 
-        let existing_any = [
-            self.settings_path(),
-            self.stats_path(),
-            self.repos_path(),
-            self.templates_path(),
-            self.blueprints_path(),
-            self.missions_index_path(),
-        ]
-        .iter()
-        .any(|p| p.exists());
+        let existing_any = self.store_paths().iter().any(|p| p.exists());
 
         if !existing_any {
             let seeded = presets::seed_initial_data();
@@ -108,6 +295,10 @@ impl StorageManager {
         }
 
         let mut warnings = Vec::new();
+        if let Err(err) = self.create_daily_backup_if_needed(Local::now().date_naive()) {
+            warnings.push(format!("Daily backup skipped: {err}"));
+        }
+
         let seed_defaults = presets::seed_initial_data();
 
         let settings = load_part(&self.settings_path(), &mut warnings)?
@@ -138,38 +329,65 @@ impl StorageManager {
 
     /// Saves all TOML files atomically.
     pub fn save_all(&self, data: &AppData) -> Result<(), String> {
-        toml_store::write_toml_atomic(&self.settings_path(), &data.settings)?;
-        toml_store::write_toml_atomic(&self.stats_path(), &data.stats)?;
-        toml_store::write_toml_atomic(
-            &self.repos_path(),
-            &VecWrap {
-                items: &data.repos,
-            },
-        )?;
-        toml_store::write_toml_atomic(
-            &self.templates_path(),
-            &VecWrap {
-                items: &data.templates,
-            },
-        )?;
-        toml_store::write_toml_atomic(
-            &self.blueprints_path(),
-            &VecWrap {
-                items: &data.blueprints,
-            },
-        )?;
-        toml_store::write_toml_atomic(
-            &self.missions_index_path(),
-            &VecWrap {
-                items: &data.missions,
-            },
-        )?;
+        self.save_dirty(data, DirtyStores::all())
+    }
+
+    /// Atomically writes only the TOML store files flagged in `dirty`.
+    pub fn save_dirty(&self, data: &AppData, dirty: DirtyStores) -> Result<(), String> {
+        if dirty.settings {
+            self.save_settings(&data.settings)?;
+        }
+        if dirty.stats {
+            self.save_stats(&data.stats)?;
+        }
+        if dirty.repos {
+            self.save_repos(&data.repos)?;
+        }
+        if dirty.templates {
+            self.save_templates(&data.templates)?;
+        }
+        if dirty.blueprints {
+            self.save_blueprints(&data.blueprints)?;
+        }
+        if dirty.missions {
+            self.save_missions(&data.missions)?;
+        }
         Ok(())
     }
 
     /// Directory holding the background MCP server's state file and logs.
     pub fn mcp_dir(&self) -> PathBuf {
         self.root_dir.join("mcp")
+    }
+
+    /// Runs `f` while holding a cross-process advisory lock protecting `missions.toml` and `stats.toml`.
+    pub fn with_missions_lock<R>(&self, f: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
+        let _guard = toml_store::acquire_file_lock(&self.missions_lock_path(), MISSIONS_LOCK_TIMEOUT)?;
+        f()
+    }
+
+    /// Merges any newly appended `AgentReport` entries present in `missions.toml` on disk
+    /// into the matching in-memory `missions` slice (deduplicated by `AgentReport.id`).
+    /// Returns the number of newly merged reports.
+    pub fn merge_external_mission_reports(&self, missions: &mut [Mission]) -> usize {
+        let Ok((Some(disk_wrap), _warn)) =
+            toml_store::load_toml_safe::<VecWrapOwned<Mission>>(&self.missions_index_path())
+        else {
+            return 0;
+        };
+
+        let mut merged = 0;
+        for mem_mission in missions.iter_mut() {
+            if let Some(disk_mission) = disk_wrap.items.iter().find(|m| m.id == mem_mission.id) {
+                for disk_report in &disk_mission.reports {
+                    if !mem_mission.reports.iter().any(|r| r.id == disk_report.id) {
+                        mem_mission.reports.push(disk_report.clone());
+                        merged += 1;
+                    }
+                }
+            }
+        }
+        merged
     }
 
     /// Re-reads only `missions.toml` + `stats.toml` (used to pick up changes made by the MCP server).
@@ -184,14 +402,59 @@ impl StorageManager {
         Ok((missions, stats))
     }
 
-    /// Atomically writes only `missions.toml`.
-    pub fn save_missions(&self, missions: &[Mission]) -> Result<(), String> {
-        toml_store::write_toml_atomic(&self.missions_index_path(), &VecWrap { items: missions })
+    /// Atomically writes only `settings.toml`.
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.settings_path(), settings)
     }
 
     /// Atomically writes only `stats.toml`.
     pub fn save_stats(&self, stats: &DailyStats) -> Result<(), String> {
         toml_store::write_toml_atomic(&self.stats_path(), stats)
+    }
+
+    /// Atomically writes only `repos.toml`.
+    pub fn save_repos(&self, repos: &[RepoProfile]) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.repos_path(), &VecWrap { items: repos })
+    }
+
+    /// Atomically writes only `templates.toml`.
+    pub fn save_templates(&self, templates: &[OrchestrationTemplate]) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.templates_path(), &VecWrap { items: templates })
+    }
+
+    /// Atomically writes only `blueprints.toml`.
+    pub fn save_blueprints(&self, blueprints: &[SubagentBlueprint]) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.blueprints_path(), &VecWrap { items: blueprints })
+    }
+
+    /// Atomically writes only `missions.toml`.
+    pub fn save_missions(&self, missions: &[Mission]) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.missions_index_path(), &VecWrap { items: missions })
+    }
+}
+
+fn prune_old_daily_backups(backups_root: &Path, max_backups: usize) {
+    let Ok(entries) = fs::read_dir(backups_root) else {
+        return;
+    };
+    let mut dated: Vec<(NaiveDate, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let date = NaiveDate::parse_from_str(name.to_str()?, "%Y-%m-%d").ok()?;
+            Some((date, entry.path()))
+        })
+        .collect();
+
+    if dated.len() <= max_backups {
+        return;
+    }
+
+    dated.sort_by_key(|(date, _)| *date);
+    let excess = dated.len() - max_backups;
+    for (_, path) in &dated[..excess] {
+        let _ = fs::remove_dir_all(path);
     }
 }
 
