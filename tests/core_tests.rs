@@ -1896,7 +1896,7 @@ fn pr_local_templates_create_fork_compile_persist_and_legacy_toml_compat() {
             accent_hex: "#22D399".to_string(),
             wave: 1,
             stage_kind: StageKind::Sequential,
-            model_hint: ModelHint::Deep,
+            model_hint: ModelHint::DeepReason,
             model_name: "Claude Opus 4.6".to_string(),
             effort: "high".to_string(),
             objective: "Verify invoice backfill is idempotent in {{REPO_NAME}}.".to_string(),
@@ -1930,7 +1930,7 @@ fn pr_local_templates_create_fork_compile_persist_and_legacy_toml_compat() {
     mission.set_step_custom_effort(shared_deep.id, orig_step0, "medium".to_string());
     mission.set_step_custom_instructions(
         shared_deep.id,
-        orig_step0,
+        orig_step0.id,
         "Check billing retry queue callers.".to_string(),
     );
     mission.disabled_step_ids.push(orig_step1.id);
@@ -1986,7 +1986,7 @@ fn pr_local_templates_create_fork_compile_persist_and_legacy_toml_compat() {
     assert_eq!(after_remove.template_id, data.templates.first().map(|t| t.id));
 
     // 5. Backwards-compatible TOML deserialization of legacy missions.toml without `local_templates`
-    let legacy_mission_toml = r#"
+    let legacy_mission_toml = r##"
 id = "00000005-0000-4000-8000-000000000099"
 title = "Legacy PR Review"
 pr_ref = "#404"
@@ -2000,7 +2000,7 @@ dispatch_style = "Concise"
 autonomy = "Guided"
 notes = ""
 created_at = "2026-11-01T10:00:00Z"
-"#;
+"##;
     let parsed_legacy: Mission =
         toml::from_str(legacy_mission_toml).expect("parse legacy mission without local_templates");
     assert_eq!(parsed_legacy.title, "Legacy PR Review");
