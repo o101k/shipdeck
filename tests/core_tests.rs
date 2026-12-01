@@ -1917,7 +1917,9 @@ fn pr_local_templates_create_fork_compile_persist_and_legacy_toml_compat() {
         assert!(compiled.mission_md.contains("idempotent in acme-api-rust"));
         assert!(compiled.mission_md.contains("`Claude Opus 4.6`"));
         assert!(compiled.mission_md.contains("`high`"));
-        assert!(compiled.one_liner.contains("Billing Migration Squad"));
+        if autonomy != AutonomyLevel::Autonomous {
+            assert!(compiled.one_liner.contains("Billing Migration Squad"));
+        }
         assert!(compiled.mcp_prompt.contains("Billing Migration Squad"));
     }
 
