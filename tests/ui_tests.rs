@@ -684,10 +684,10 @@ fn keyboard_navigation_focus_activation_and_step_shortcuts() {
     harness.run();
     harness.get_by_label("Delete Repo").click();
     harness.run();
-    assert!(harness.state().repos_state.confirm_delete);
+    assert!(harness.state().confirm_modal.is_open());
     harness.key_press(egui::Key::Escape);
     harness.run();
-    assert!(!harness.state().repos_state.confirm_delete);
+    assert!(!harness.state().confirm_modal.is_open());
 }
 
 #[test]
@@ -1191,14 +1191,14 @@ fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
     harness.run();
     harness.get_by_label("Delete Repo").click();
     harness.run();
-    assert!(harness.state().repos_state.confirm_delete);
+    assert!(harness.state().confirm_modal.is_open());
     assert!(
         harness.get_by_label("Cancel").is_focused(),
         "Opening destructive Delete Repo confirmation should focus the safe Cancel button"
     );
     harness.key_press(egui::Key::Escape);
     harness.run();
-    assert!(!harness.state().repos_state.confirm_delete);
+    assert!(!harness.state().confirm_modal.is_open());
     assert!(
         harness.get_by_label("Delete Repo").is_focused(),
         "Pressing Escape to cancel Delete Repo should restore focus to Delete Repo"
@@ -2789,6 +2789,457 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         assert_eq!(m.local_templates.len(), 2);
     }
     assert_eq!(harness.state().data.templates, initial_generic_templates);
+    harness.check_accessibility();
+}
+
+#[test]
+fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
+    let tmp = TempDir::new("sidebar_pr_rename");
+    let new_mission_id = {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+
+        harness.get_by_label("+ New PR Review").click();
+        harness.run();
+        let new_id = harness.state().selected_mission_id.expect("new mission");
+
+        // Open inline PR rename from the sidebar card
+        harness
+            .get_by_label("Rename PR review: New PR Review")
+            .click();
+        harness.run();
+        assert_eq!(harness.state().left_rail_state.renaming_mission_id, Some(new_id));
+        assert!(
+            harness.get_by_label("PR name").is_focused(),
+            "Opening sidebar PR rename should focus the PR name input"
+        );
+
+        // Escape cancels without changing the title
+        harness.state_mut().left_rail_state.rename_buf = "Aborted Name".to_string();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().left_rail_state.renaming_mission_id, None);
+        assert_eq!(
+            harness
+                .state()
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == new_id)
+                .unwrap()
+                .title,
+            ""
+        );
+
+        // Re-open, enter a real name, and save
+        harness
+            .get_by_label("Rename PR review: New PR Review")
+            .click();
+        harness.run();
+        harness.state_mut().left_rail_state.rename_buf =
+            "Payments Webhook Idempotency".to_string();
+        harness.run();
+        harness.get_by_label("Save PR name").click();
+        harness.run();
+
+        assert_eq!(harness.state().left_rail_state.renaming_mission_id, None);
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == new_id)
+            .unwrap();
+        assert_eq!(m.title, "Payments Webhook Idempotency");
+        assert!(
+            harness
+                .query_by_label(
+                    "PR Review: Payments Webhook Idempotency (Pick repo, To Do)"
+                )
+                .is_some(),
+            "Sidebar card label should reflect the renamed PR"
+        );
+        let compiled = harness.state().compiled_selected().expect("compiled");
+        assert!(
+            compiled
+                .mission_md
+                .contains("# SquadDeck Mission: Payments Webhook Idempotency")
+        );
+
+        harness.check_accessibility();
+        new_id
+    };
+
+    // Reload from disk and verify the custom PR name persisted
+    let mut reloaded = new_test_harness(&tmp);
+    reloaded.run();
+    let persisted = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == new_mission_id)
+        .expect("persisted mission");
+    assert_eq!(persisted.title, "Payments Webhook Idempotency");
+    reloaded.check_accessibility();
+}
+
+#[test]
+fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
+    let tmp = TempDir::new("step2_checks_edit_reorder_delete");
+    let mut harness = new_test_harness(&tmp);
+
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    harness.run();
+
+    let mission_id = harness.state().selected_mission_id.expect("mission id");
+
+    // Submit 3 PR-specific checks
+    for text in ["First check", "Second check", "Third check"] {
+        harness.state_mut().wizard_state.new_extra_check = text.to_string();
+        harness.run();
+        harness.get_by_label("Add").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Add").click();
+        harness.run();
+    }
+
+    let get_checks = |h: &Harness<'_, SquadDeckApp>| {
+        h.state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap()
+            .extra_checks
+            .clone()
+    };
+    assert_eq!(
+        get_checks(&harness),
+        vec!["First check", "Second check", "Third check"]
+    );
+
+    // Reorder: Move check 3 up -> [First, Third, Second], then Move check 1 down -> [Third, First, Second]
+    harness.get_by_label("Move check 3 up").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Move check 3 up").click();
+    harness.run();
+    assert_eq!(
+        get_checks(&harness),
+        vec!["First check", "Third check", "Second check"]
+    );
+
+    harness.get_by_label("Move check 1 down").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Move check 1 down").click();
+    harness.run();
+    assert_eq!(
+        get_checks(&harness),
+        vec!["Third check", "First check", "Second check"]
+    );
+
+    // Edit check 2: cancel via Escape first, then save real edit
+    harness.get_by_label("Edit check 2").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Edit check 2").click();
+    harness.run();
+    assert_eq!(harness.state().wizard_state.editing_extra_check_idx, Some(1));
+    assert_eq!(
+        harness.state().wizard_state.editing_extra_check_buf,
+        "First check"
+    );
+
+    harness.state_mut().wizard_state.editing_extra_check_buf = "Should not save".to_string();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().wizard_state.editing_extra_check_idx, None);
+    assert_eq!(get_checks(&harness)[1], "First check");
+
+    harness.get_by_label("Edit check 2").click();
+    harness.run();
+    harness.state_mut().wizard_state.editing_extra_check_buf =
+        "**Updated first check** with `proof`".to_string();
+    harness.run();
+    harness.get_by_label("Save check edit").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Save check edit").click();
+    harness.run();
+    assert_eq!(harness.state().wizard_state.editing_extra_check_idx, None);
+    assert_eq!(
+        get_checks(&harness),
+        vec![
+            "Third check",
+            "**Updated first check** with `proof`",
+            "Second check"
+        ]
+    );
+
+    // Verify compiled prompt reflects updated order and edited text
+    let compiled = harness.state().compiled_selected().expect("compiled");
+    let pos_third = compiled.mission_md.find("Third check").unwrap();
+    let pos_updated = compiled
+        .mission_md
+        .find("**Updated first check** with `proof`")
+        .unwrap();
+    let pos_second = compiled.mission_md.find("Second check").unwrap();
+    assert!(pos_third < pos_updated && pos_updated < pos_second);
+
+    // Delete check 1 -> opens confirmation modal; Cancel keeps it; Confirm Delete removes it
+    harness.get_by_label("Remove check 1").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Remove check 1").click();
+    harness.run();
+    assert!(
+        harness.state().confirm_modal.is_open(),
+        "Deleting a PR check must open the confirmation modal"
+    );
+    assert_eq!(get_checks(&harness).len(), 3);
+    assert!(harness.get_by_label("Cancel").is_focused());
+
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!harness.state().confirm_modal.is_open());
+    assert_eq!(get_checks(&harness).len(), 3);
+
+    harness.get_by_label("Remove check 1").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+    assert!(!harness.state().confirm_modal.is_open());
+    assert_eq!(
+        get_checks(&harness),
+        vec!["**Updated first check** with `proof`", "Second check"]
+    );
+
+    harness.check_accessibility();
+}
+
+#[test]
+fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
+    let tmp = TempDir::new("confirm_delete_everywhere");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. Sidebar PR delete opens confirmation modal (does not delete immediately)
+    let initial_missions = harness.state().data.missions.len();
+    assert_eq!(initial_missions, 3);
+    let del_pr_label = "Delete PR review: Stripe webhook idempotency & replay guard";
+    harness.get_by_label(del_pr_label).click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    assert_eq!(
+        harness.state().data.missions.len(),
+        initial_missions,
+        "PR must not be deleted until user confirms in modal"
+    );
+    assert!(harness.get_by_label("Cancel").is_focused());
+
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.missions.len(), initial_missions);
+
+    harness.get_by_label(del_pr_label).click();
+    harness.run();
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+    assert!(!harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.missions.len(), initial_missions - 1);
+
+    // 2. My Repos: edit, reorder, and confirmation-modal delete for tags, sensitive paths, and custom vars
+    harness.get_by_label("My Repos (3)").click();
+    harness.run();
+    harness
+        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .click();
+    harness.run();
+
+    let repo_id = harness
+        .state()
+        .repos_state
+        .selected_repo_id
+        .expect("selected repo");
+
+    // Tech stack tags: reorder & edit & guarded delete
+    let initial_tags = harness.state().data.repos[0].tech_stack.clone();
+    assert!(initial_tags.len() >= 2);
+    let first_tag = initial_tags[0].clone();
+    let second_tag = initial_tags[1].clone();
+
+    let move_right_label = format!("Move tag {first_tag} right");
+    harness.get_by_label(&move_right_label).scroll_to_me();
+    harness.run();
+    harness.get_by_label(&move_right_label).click();
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].tech_stack[0], second_tag);
+    assert_eq!(harness.state().data.repos[0].tech_stack[1], first_tag);
+
+    let edit_tag_label = format!("Edit tag {first_tag}");
+    harness.get_by_label(&edit_tag_label).click();
+    harness.run();
+    harness.state_mut().repos_state.editing_tag_buf = "Rust 2024".to_string();
+    harness.run();
+    harness.get_by_label("Save tag").click();
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].tech_stack[1], "Rust 2024");
+
+    let remove_tag_label = "Remove tag Rust 2024";
+    harness.get_by_label(remove_tag_label).click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    assert!(
+        harness.state().data.repos[0]
+            .tech_stack
+            .contains(&"Rust 2024".to_string())
+    );
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+    assert!(
+        !harness.state().data.repos[0]
+            .tech_stack
+            .contains(&"Rust 2024".to_string())
+    );
+
+    // Sensitive paths: add, reorder, edit, and guarded delete
+    {
+        let r = harness
+            .state_mut()
+            .data
+            .repos
+            .iter_mut()
+            .find(|r| r.id == repo_id)
+            .unwrap();
+        r.sensitive_paths = vec!["src/auth/".to_string(), "src/billing/".to_string()];
+    }
+    harness.run();
+
+    harness.get_by_label("Move sensitive path 2 up").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Move sensitive path 2 up").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].sensitive_paths,
+        vec!["src/billing/", "src/auth/"]
+    );
+
+    harness
+        .get_by_label("Edit sensitive path src/billing/")
+        .click();
+    harness.run();
+    harness.state_mut().repos_state.editing_path_buf = "crates/billing/".to_string();
+    harness.run();
+    harness.get_by_label("Save sensitive path").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].sensitive_paths,
+        vec!["crates/billing/", "src/auth/"]
+    );
+
+    harness
+        .get_by_label("Remove sensitive path crates/billing/")
+        .click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.repos[0].sensitive_paths.len(), 2);
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].sensitive_paths,
+        vec!["src/auth/"]
+    );
+
+    // Custom vars: reorder, edit, and guarded delete
+    {
+        let r = harness
+            .state_mut()
+            .data
+            .repos
+            .iter_mut()
+            .find(|r| r.id == repo_id)
+            .unwrap();
+        r.custom_vars = vec![
+            squaddeck::model::RepoVar {
+                key: "API".to_string(),
+                value: "v1".to_string(),
+            },
+            squaddeck::model::RepoVar {
+                key: "ENV".to_string(),
+                value: "prod".to_string(),
+            },
+        ];
+    }
+    harness.run();
+
+    harness.get_by_label("Move variable ENV up").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Move variable ENV up").click();
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].custom_vars[0].key, "ENV");
+    assert_eq!(harness.state().data.repos[0].custom_vars[1].key, "API");
+
+    harness.get_by_label("Edit variable ENV").click();
+    harness.run();
+    harness.state_mut().repos_state.editing_var_value = "staging".to_string();
+    harness.run();
+    harness.get_by_label("Save variable").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].custom_vars[0].value,
+        "staging"
+    );
+
+    harness.get_by_label("Remove variable ENV").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.repos[0].custom_vars.len(), 2);
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].custom_vars.len(), 1);
+    assert_eq!(harness.state().data.repos[0].custom_vars[0].key, "API");
+
+    // 3. My Templates: Delete Agent opens confirmation modal
+    harness.get_by_label("My Templates (5)").click();
+    harness.run();
+    let initial_steps = harness.state().data.templates[0].steps.len();
+    assert!(initial_steps >= 2);
+
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("first agent Edit")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Advanced step settings v")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Advanced step settings v").click();
+    harness.run();
+    harness.get_by_label("Delete Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Agent").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.templates[0].steps.len(), initial_steps);
+
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.templates[0].steps.len(), initial_steps);
+
+    harness.get_by_label("Delete Agent").click();
+    harness.run();
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+    assert!(!harness.state().confirm_modal.is_open());
+    assert_eq!(
+        harness.state().data.templates[0].steps.len(),
+        initial_steps - 1
+    );
+
     harness.check_accessibility();
 }
 

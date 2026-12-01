@@ -16,9 +16,12 @@ use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, DirtyStores, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
+use crate::ui::confirm_modal::{
+    ConfirmDeleteOutcome, ConfirmDeleteState, DeleteTarget, render_confirm_delete_modal,
+};
 use crate::ui::home::{HomeSummary, render_home};
 use crate::ui::left_rail::{
-    FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, SidebarFilter, render_left_rail,
+    FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
 };
 use crate::ui::mcp_server::{McpServerViewState, render_mcp_server};
 use crate::ui::motion::{
@@ -68,12 +71,14 @@ pub struct SquadDeckApp {
     pub output_tab: OutputTab,
     pub selected_mission_id: Option<Uuid>,
     pub sidebar_filter: SidebarFilter,
+    pub left_rail_state: LeftRailState,
     pub wizard_state: WizardState,
     pub repos_state: SimpleReposState,
     pub templates_state: SimpleTemplatesState,
     pub mcp_view_state: McpServerViewState,
     pub ports_state: PortsConfigState,
     pub command_palette: CommandPaletteState,
+    pub confirm_modal: ConfirmDeleteState,
     pub feedback: FeedbackEngine,
     mcp_monitor: Option<McpMonitor>,
     last_mcp_message: Option<String>,
@@ -157,12 +162,14 @@ impl SquadDeckApp {
             output_tab: OutputTab::OneLiner,
             selected_mission_id,
             sidebar_filter: initial_sidebar_filter,
+            left_rail_state: LeftRailState::default(),
             wizard_state: WizardState::default(),
             repos_state,
             templates_state,
             mcp_view_state: McpServerViewState::default(),
             ports_state: PortsConfigState::default(),
             command_palette: CommandPaletteState::default(),
+            confirm_modal: ConfirmDeleteState::default(),
             feedback,
             mcp_monitor: None,
             last_mcp_message: None,
@@ -285,7 +292,10 @@ impl SquadDeckApp {
         }
         self.tick_sprint_timer(&ctx, &tokens);
         self.handle_global_shortcuts(&ctx, &tokens);
-        begin_focus_frame(&ctx, self.command_palette.is_open);
+        begin_focus_frame(
+            &ctx,
+            self.command_palette.is_open || self.confirm_modal.is_open(),
+        );
 
         let prev_active_app = self.active_app;
         let prev_main_view = self.main_view;
@@ -315,6 +325,7 @@ impl SquadDeckApp {
                 &self.data.templates,
                 self.selected_mission_id,
                 &mut self.sidebar_filter,
+                &mut self.left_rail_state,
                 self.main_view == MainView::Repos,
                 self.main_view == MainView::Templates,
                 self.main_view == MainView::McpServer,
@@ -470,6 +481,9 @@ impl SquadDeckApp {
                                             self.create_new_pr_review(&tokens);
                                             request_form_entry_focus(&ctx);
                                         }
+                                        if let Some(req) = w_actions.request_delete {
+                                            self.confirm_modal.open(req);
+                                        }
                                     }
                                     MainView::Repos => {
                                         let r_actions = render_simple_repos(
@@ -494,6 +508,9 @@ impl SquadDeckApp {
                                             self.return_to_active_pr_wizard();
                                             request_form_entry_focus(&ctx);
                                         }
+                                        if let Some(req) = r_actions.request_delete {
+                                            self.confirm_modal.open(req);
+                                        }
                                     }
                                     MainView::Templates => {
                                         let t_actions = render_simple_templates(
@@ -511,6 +528,9 @@ impl SquadDeckApp {
                                         if t_actions.back_to_pr {
                                             self.return_to_active_pr_wizard();
                                             request_form_entry_focus(&ctx);
+                                        }
+                                        if let Some(req) = t_actions.request_delete {
+                                            self.confirm_modal.open(req);
                                         }
                                     }
                                     MainView::McpServer => {
@@ -603,6 +623,12 @@ impl SquadDeckApp {
             render_command_palette(&ctx, &tokens, &mut self.command_palette, &self.data)
         {
             self.apply_palette_action(&ctx, palette_action, &tokens);
+        }
+
+        if let Some(ConfirmDeleteOutcome::Confirmed(target)) =
+            render_confirm_delete_modal(&ctx, &tokens, &mut self.confirm_modal)
+        {
+            self.execute_delete(&ctx, target, &tokens);
         }
 
         if self.active_app != prev_active_app || self.main_view != prev_main_view {
@@ -723,35 +749,260 @@ impl SquadDeckApp {
                 self.main_view = MainView::Wizard(step);
             }
         }
-        if let Some(id) = actions.delete_mission {
-            self.data.missions.retain(|m| m.id != id);
-            if self.selected_mission_id == Some(id) {
-                let fallback = self
-                    .data
-                    .missions
-                    .iter()
-                    .find(|m| m.status != MissionStatus::Done)
-                    .or_else(|| self.data.missions.first())
-                    .map(|m| m.id);
-                self.set_selected_mission(fallback);
-            }
-            if self.data.missions.is_empty() {
-                request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
-            } else {
-                request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
-            }
+        if let Some((id, new_title)) = actions.rename_mission
+            && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == id)
+            && m.title != new_title
+        {
+            m.title = new_title.clone();
             self.dirty = true;
-            self.feedback
-                .push_toast("Removed PR review", tokens.accent_coral);
+            let msg = if new_title.is_empty() {
+                "Cleared custom PR name".to_string()
+            } else {
+                format!("Renamed PR to \"{new_title}\"")
+            };
+            self.feedback.push_toast(msg, tokens.accent_primary);
+        }
+        if let Some(req) = actions.request_delete {
+            self.confirm_modal.open(req);
         }
         if actions.open_repos {
+            self.left_rail_state.cancel_rename();
             self.main_view = MainView::Repos;
         }
         if actions.open_templates {
+            self.left_rail_state.cancel_rename();
             self.main_view = MainView::Templates;
         }
         if actions.open_mcp {
+            self.left_rail_state.cancel_rename();
             self.main_view = MainView::McpServer;
+        }
+    }
+
+    fn execute_delete(&mut self, ctx: &egui::Context, target: DeleteTarget, tokens: &ThemeTokens) {
+        match target {
+            DeleteTarget::Mission { mission_id } => {
+                if self.left_rail_state.renaming_mission_id == Some(mission_id) {
+                    self.left_rail_state.cancel_rename();
+                }
+                let prev_len = self.data.missions.len();
+                self.data.missions.retain(|m| m.id != mission_id);
+                if self.data.missions.len() == prev_len {
+                    return;
+                }
+                if self.selected_mission_id == Some(mission_id) {
+                    let fallback = self
+                        .data
+                        .missions
+                        .iter()
+                        .find(|m| m.status != MissionStatus::Done)
+                        .or_else(|| self.data.missions.first())
+                        .map(|m| m.id);
+                    self.set_selected_mission(fallback);
+                }
+                if self.data.missions.is_empty() {
+                    request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
+                } else {
+                    request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
+                }
+                self.dirty = true;
+                self.feedback
+                    .push_toast("Removed PR review", tokens.accent_coral);
+            }
+            DeleteTarget::ExtraCheck { mission_id, index } => {
+                if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
+                    && index < m.extra_checks.len()
+                {
+                    m.extra_checks.remove(index);
+                    if self.selected_mission_id == Some(mission_id) {
+                        self.wizard_state.on_extra_check_removed(index);
+                    }
+                    self.dirty = true;
+                    self.feedback
+                        .push_toast("Removed PR check", tokens.accent_coral);
+                }
+            }
+            DeleteTarget::LocalSquad {
+                mission_id,
+                template_id,
+            } => {
+                let AppData {
+                    missions,
+                    templates,
+                    ..
+                } = &mut self.data;
+                if let Some(m) = missions.iter_mut().find(|m| m.id == mission_id)
+                    && m.remove_local_template(template_id, templates)
+                {
+                    if self.selected_mission_id == Some(mission_id) {
+                        self.wizard_state.reset_step2_editors();
+                        self.wizard_state.pr_squad_editor_open = false;
+                    }
+                    self.dirty = true;
+                    self.feedback
+                        .push_toast("Deleted PR-only squad", tokens.accent_coral);
+                }
+            }
+            DeleteTarget::LocalSquadStep {
+                mission_id,
+                template_id,
+                step_id,
+            } => {
+                if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id) {
+                    let removed_name = m.local_template_mut(template_id).and_then(|tpl| {
+                        let pos = tpl.steps.iter().position(|s| s.id == step_id)?;
+                        Some(tpl.steps.remove(pos).name)
+                    });
+                    if let Some(name) = removed_name {
+                        m.disabled_step_ids.retain(|id| *id != step_id);
+                        if self.wizard_state.expanded_local_step_id == Some(step_id) {
+                            self.wizard_state.expanded_local_step_id = None;
+                        }
+                        self.dirty = true;
+                        self.feedback
+                            .push_toast(format!("Removed {name}"), tokens.accent_coral);
+                    }
+                }
+            }
+            DeleteTarget::Template { template_id } => {
+                if self.data.templates.len() <= 1 {
+                    return;
+                }
+                let deleted_step_ids: Vec<Uuid> = self
+                    .data
+                    .templates
+                    .iter()
+                    .find(|t| t.id == template_id)
+                    .map(|t| t.steps.iter().map(|s| s.id).collect())
+                    .unwrap_or_default();
+                let prev_len = self.data.templates.len();
+                self.data.templates.retain(|t| t.id != template_id);
+                if self.data.templates.len() == prev_len {
+                    return;
+                }
+                for m in &mut self.data.missions {
+                    m.template_customizations.remove(&template_id);
+                    m.disabled_step_ids
+                        .retain(|id| !deleted_step_ids.contains(id));
+                    if m.template_id == Some(template_id) {
+                        m.template_id = self.data.templates.first().map(|t| t.id);
+                    }
+                }
+                self.templates_state.selected_template_id =
+                    self.data.templates.first().map(|t| t.id);
+                self.templates_state.expanded_step_id = None;
+                request_form_entry_focus(ctx);
+                self.dirty = true;
+                self.feedback
+                    .push_toast("Deleted template", tokens.accent_coral);
+            }
+            DeleteTarget::TemplateStep {
+                template_id,
+                step_id,
+            } => {
+                let removed_name = self
+                    .data
+                    .templates
+                    .iter_mut()
+                    .find(|t| t.id == template_id)
+                    .and_then(|tpl| {
+                        let pos = tpl.steps.iter().position(|s| s.id == step_id)?;
+                        Some(tpl.steps.remove(pos).name)
+                    });
+                if let Some(name) = removed_name {
+                    for m in &mut self.data.missions {
+                        m.disabled_step_ids.retain(|id| *id != step_id);
+                        m.clear_step_customization(template_id, step_id);
+                    }
+                    if self.templates_state.expanded_step_id == Some(step_id) {
+                        self.templates_state.expanded_step_id = None;
+                    }
+                    self.dirty = true;
+                    self.feedback
+                        .push_toast(format!("Removed {name}"), tokens.accent_coral);
+                }
+            }
+            DeleteTarget::Repo { repo_id } => {
+                if self.data.repos.len() <= 1 {
+                    return;
+                }
+                let prev_len = self.data.repos.len();
+                self.data.repos.retain(|r| r.id != repo_id);
+                if self.data.repos.len() == prev_len {
+                    return;
+                }
+                for m in &mut self.data.missions {
+                    if m.repo_id == Some(repo_id) {
+                        m.repo_id = None;
+                    }
+                }
+                self.repos_state.selected_repo_id = self.data.repos.first().map(|r| r.id);
+                self.repos_state.clear_inline_editors();
+                request_form_entry_focus(ctx);
+                self.dirty = true;
+                self.feedback
+                    .push_toast("Deleted repo", tokens.accent_coral);
+            }
+            DeleteTarget::RepoTechTag { repo_id, index } => {
+                if let Some(r) = self.data.repos.iter_mut().find(|r| r.id == repo_id)
+                    && index < r.tech_stack.len()
+                {
+                    r.tech_stack.remove(index);
+                    if self.repos_state.selected_repo_id == Some(repo_id)
+                        && let Some(e) = self.repos_state.editing_tag_idx
+                    {
+                        if e == index {
+                            self.repos_state.editing_tag_idx = None;
+                            self.repos_state.editing_tag_buf.clear();
+                        } else if e > index {
+                            self.repos_state.editing_tag_idx = Some(e - 1);
+                        }
+                    }
+                    self.dirty = true;
+                    self.feedback.push_toast("Removed tag", tokens.accent_coral);
+                }
+            }
+            DeleteTarget::RepoSensitivePath { repo_id, index } => {
+                if let Some(r) = self.data.repos.iter_mut().find(|r| r.id == repo_id)
+                    && index < r.sensitive_paths.len()
+                {
+                    r.sensitive_paths.remove(index);
+                    if self.repos_state.selected_repo_id == Some(repo_id)
+                        && let Some(e) = self.repos_state.editing_path_idx
+                    {
+                        if e == index {
+                            self.repos_state.editing_path_idx = None;
+                            self.repos_state.editing_path_buf.clear();
+                        } else if e > index {
+                            self.repos_state.editing_path_idx = Some(e - 1);
+                        }
+                    }
+                    self.dirty = true;
+                    self.feedback
+                        .push_toast("Removed sensitive path", tokens.accent_coral);
+                }
+            }
+            DeleteTarget::RepoCustomVar { repo_id, index } => {
+                if let Some(r) = self.data.repos.iter_mut().find(|r| r.id == repo_id)
+                    && index < r.custom_vars.len()
+                {
+                    r.custom_vars.remove(index);
+                    if self.repos_state.selected_repo_id == Some(repo_id)
+                        && let Some(e) = self.repos_state.editing_var_idx
+                    {
+                        if e == index {
+                            self.repos_state.editing_var_idx = None;
+                            self.repos_state.editing_var_key.clear();
+                            self.repos_state.editing_var_value.clear();
+                        } else if e > index {
+                            self.repos_state.editing_var_idx = Some(e - 1);
+                        }
+                    }
+                    self.dirty = true;
+                    self.feedback
+                        .push_toast("Removed custom variable", tokens.accent_coral);
+                }
+            }
         }
     }
 
@@ -770,6 +1021,7 @@ impl SquadDeckApp {
         self.data.missions.insert(0, mission);
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
+        self.left_rail_state.cancel_rename();
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
         self.wizard_state.pr_squad_editor_open = false;
@@ -1094,6 +1346,10 @@ impl SquadDeckApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        if self.confirm_modal.is_open() {
+            return;
+        }
+
         let open_palette = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K));
         if open_palette {
             if self.command_palette.is_open {

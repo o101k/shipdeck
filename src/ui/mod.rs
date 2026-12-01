@@ -1,4 +1,5 @@
 pub mod command_palette;
+pub mod confirm_modal;
 pub mod home;
 pub mod icon;
 pub mod left_rail;

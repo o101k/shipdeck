@@ -4,7 +4,8 @@ use uuid::Uuid;
 use crate::model::{OrchestrationTemplate, SubagentBlueprint};
 use crate::storage::AppData;
 
-use super::motion::{DURATION_FAST, entrance_progress, transition_progress, with_slide_fade};
+use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::motion::{DURATION_FAST, transition_progress, with_slide_fade};
 use super::squad_editor::{
     StepListConfig, StepListState, render_add_agent_buttons, render_squad_steps_list,
     step_edit_btn_id,
@@ -12,22 +13,19 @@ use super::squad_editor::{
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
-    consume_escape_in_workspace, enhance_standard_focus, request_focus_slot,
-    request_form_entry_focus, restore_focus_id, right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_standard_focus, request_focus_slot, restore_focus_id,
+    right_aligned_horizontal, section_card,
 };
 
 const TPL_STEP_ID_PREFIX: &str = "tpl_step";
 const FOCUS_SLOT_AGENT_NAME: &str = "templates_agent_name_input";
 const FOCUS_SLOT_DELETE_TPL: &str = "templates_delete_btn";
-const FOCUS_SLOT_DELETE_TPL_CANCEL: &str = "templates_delete_cancel_btn";
 
 #[derive(Default)]
 pub struct SimpleTemplatesState {
     pub selected_template_id: Option<Uuid>,
     pub expanded_step_id: Option<Uuid>,
     pub advanced_step_open: bool,
-    pub confirm_delete_template: bool,
-    confirm_delete_gen: u64,
 }
 
 impl SimpleTemplatesState {
@@ -43,6 +41,7 @@ pub struct SimpleTemplatesActions {
     pub dirty: bool,
     pub toast: Option<(String, Color32)>,
     pub back_to_pr: bool,
+    pub request_delete: Option<DeleteRequest>,
 }
 
 impl SimpleTemplatesActions {
@@ -51,6 +50,7 @@ impl SimpleTemplatesActions {
             dirty: false,
             toast: None,
             back_to_pr: false,
+            request_delete: None,
         }
     }
 }
@@ -70,13 +70,9 @@ pub fn render_simple_templates(
     {
         state.selected_template_id = data.templates.first().map(|t| t.id);
         state.expanded_step_id = None;
-        state.confirm_delete_template = false;
     }
 
-    if state.confirm_delete_template && consume_escape_in_workspace(ui) {
-        state.confirm_delete_template = false;
-        request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
-    } else if let Some(exp_id) = state.expanded_step_id
+    if let Some(exp_id) = state.expanded_step_id
         && consume_escape_in_workspace(ui)
     {
         state.expanded_step_id = None;
@@ -121,7 +117,6 @@ pub fn render_simple_templates(
                 });
                 state.selected_template_id = Some(id);
                 state.expanded_step_id = None;
-                state.confirm_delete_template = false;
                 actions.dirty = true;
                 actions.toast = Some(("Created new template".to_string(), tokens.accent_mint));
             }
@@ -149,7 +144,6 @@ pub fn render_simple_templates(
                 data.templates.push(dup);
                 state.selected_template_id = Some(new_id);
                 state.expanded_step_id = None;
-                state.confirm_delete_template = false;
                 actions.dirty = true;
                 actions.toast = Some(("Duplicated template".to_string(), tokens.accent_sky));
             }
@@ -192,7 +186,6 @@ pub fn render_simple_templates(
                 {
                     state.selected_template_id = Some(tpl.id);
                     state.expanded_step_id = None;
-                    state.confirm_delete_template = false;
                 }
             }
         });
@@ -208,9 +201,6 @@ pub fn render_simple_templates(
     let Some(tpl_idx) = data.templates.iter().position(|t| t.id == sel_id) else {
         return actions;
     };
-
-    let mut delete_tpl_now = false;
-    let mut removed_step_id: Option<Uuid> = None;
 
     let tpl_switch_t = transition_progress(
         ui.ctx(),
@@ -304,8 +294,19 @@ pub fn render_simple_templates(
                     if step_outcome.dirty {
                         actions.dirty = true;
                     }
-                    if let Some(removed) = step_outcome.removed_step_id {
-                        removed_step_id = Some(removed);
+                    if let Some(del) = step_outcome.request_delete_step {
+                        actions.request_delete = Some(
+                            DeleteRequest::new(
+                                DeleteTarget::TemplateStep {
+                                    template_id: sel_id,
+                                    step_id: del.step_id,
+                                },
+                                "Delete agent?",
+                                del.step_name,
+                                "This agent will be removed from the template and any PR customizations for it will be cleared.",
+                            )
+                            .with_restore_focus(del.trigger_id),
+                        );
                     }
                     if let Some(toast) = step_outcome.toast {
                         actions.toast = Some(toast);
@@ -333,109 +334,38 @@ pub fn render_simple_templates(
 
                         // Guarded Delete Template button on the right
                         right_aligned_horizontal(ui, "templates_delete_actions", |ui| {
-                            if state.confirm_delete_template {
-                                let confirm_t = entrance_progress(
-                                    ui.ctx(),
-                                    egui::Id::unique((
-                                        "templates_confirm_delete_enter",
-                                        state.confirm_delete_gen,
-                                    )),
-                                    DURATION_FAST,
-                                );
-                                with_slide_fade(ui, confirm_t, egui::vec2(10.0, 0.0), |ui| {
-                                    ui.horizontal(|ui| {
-                                        let cancel_resp = ui.add(
-                                            StyledButton::new(
-                                                tokens,
-                                                "Cancel",
-                                                ButtonTone::Secondary,
-                                            )
-                                            .font_size(11.5)
-                                            .corner_radius(7),
-                                        );
-                                        claim_focus_slot(
-                                            ui,
-                                            &cancel_resp,
-                                            FOCUS_SLOT_DELETE_TPL_CANCEL,
-                                        );
-                                        if cancel_resp.clicked() {
-                                            state.confirm_delete_template = false;
-                                            request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL);
-                                        }
-                                        if ui
-                                            .add(
-                                                StyledButton::new(
-                                                    tokens,
-                                                    "Confirm Delete",
-                                                    ButtonTone::SolidAccent(tokens.accent_coral),
-                                                )
-                                                .font_size(11.5)
-                                                .strong()
-                                                .corner_radius(7),
-                                            )
-                                            .clicked()
-                                        {
-                                            delete_tpl_now = true;
-                                        }
-                                    });
-                                });
-                            } else {
-                                let del_resp = ui
-                                    .add_enabled(
-                                        can_delete_tpl,
-                                        StyledButton::new(
-                                            tokens,
-                                            "Delete Template",
-                                            ButtonTone::SoftAccent(tokens.accent_coral),
-                                        )
-                                        .font_size(11.5)
-                                        .corner_radius(7),
+                            let del_resp = ui
+                                .add_enabled(
+                                    can_delete_tpl,
+                                    StyledButton::new(
+                                        tokens,
+                                        "Delete Template",
+                                        ButtonTone::SoftAccent(tokens.accent_coral),
                                     )
-                                    .on_disabled_hover_text("At least one template is required.");
-                                claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_TPL);
-                                if del_resp.clicked() {
-                                    state.confirm_delete_template = true;
-                                    state.confirm_delete_gen =
-                                        state.confirm_delete_gen.wrapping_add(1);
-                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_TPL_CANCEL);
-                                }
+                                    .font_size(11.5)
+                                    .corner_radius(7),
+                                )
+                                .on_disabled_hover_text("At least one template is required.");
+                            claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_TPL);
+                            if del_resp.clicked() {
+                                actions.request_delete = Some(
+                                    DeleteRequest::new(
+                                        DeleteTarget::Template {
+                                            template_id: sel_id,
+                                        },
+                                        "Delete template?",
+                                        &tpl.name,
+                                        "Any PRs using this template will switch to another template. This cannot be undone.",
+                                    )
+                                    .with_restore_focus(del_resp.id)
+                                    .with_restore_focus_slot(FOCUS_SLOT_DELETE_TPL),
+                                );
                             }
                         });
                     });
                 });
             });
         });
-
-    if let Some(step_id) = removed_step_id {
-        for m in &mut data.missions {
-            m.disabled_step_ids.retain(|id| *id != step_id);
-            m.clear_step_customization(sel_id, step_id);
-        }
-    }
-
-    if delete_tpl_now && data.templates.len() > 1 {
-        let deleted_step_ids: Vec<Uuid> = data
-            .templates
-            .iter()
-            .find(|t| t.id == sel_id)
-            .map(|t| t.steps.iter().map(|s| s.id).collect())
-            .unwrap_or_default();
-        data.templates.retain(|t| t.id != sel_id);
-        for m in &mut data.missions {
-            m.template_customizations.remove(&sel_id);
-            m.disabled_step_ids
-                .retain(|id| !deleted_step_ids.contains(id));
-            if m.template_id == Some(sel_id) {
-                m.template_id = data.templates.first().map(|t| t.id);
-            }
-        }
-        state.selected_template_id = data.templates.first().map(|t| t.id);
-        state.expanded_step_id = None;
-        state.confirm_delete_template = false;
-        request_form_entry_focus(ui.ctx());
-        actions.dirty = true;
-        actions.toast = Some(("Deleted template".to_string(), tokens.accent_coral));
-    }
 
     actions
 }

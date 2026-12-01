@@ -11,6 +11,7 @@ use crate::model::{
 };
 use crate::storage::AppData;
 
+use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, anim_bool, anim_color, anim_rect, animated_disclosure,
     entrance_progress, paint_pulsing_status_dot, transition_progress, with_slide_fade,
@@ -41,7 +42,6 @@ const FOCUS_SLOT_PR_SQUAD_TOGGLE: &str = "wizard_pr_squad_toggle";
 const FOCUS_SLOT_PR_SQUAD_NAME: &str = "wizard_pr_squad_name";
 const FOCUS_SLOT_PR_SQUAD_AGENT_NAME: &str = "wizard_pr_squad_agent_name";
 const FOCUS_SLOT_PR_SQUAD_DELETE: &str = "wizard_pr_squad_delete";
-const FOCUS_SLOT_PR_SQUAD_DELETE_CANCEL: &str = "wizard_pr_squad_delete_cancel";
 
 fn step_note_btn_id(step_id: Uuid) -> egui::Id {
     egui::Id::unique(("wizard_step_note_btn", step_id))
@@ -83,14 +83,14 @@ pub struct WizardState {
     pub new_repo_name: String,
     pub new_repo_guidance: String,
     pub new_extra_check: String,
+    pub editing_extra_check_idx: Option<usize>,
+    pub editing_extra_check_buf: String,
     pub customize_subagents_open: bool,
     pub expanded_step_note: Option<(Uuid, Uuid)>,
     pub pr_squad_editor_open: bool,
     pub expanded_local_step_id: Option<Uuid>,
     pub local_step_advanced_open: bool,
     pub local_squad_directive_open: bool,
-    pub confirm_delete_local_squad: bool,
-    confirm_delete_local_gen: u64,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -104,7 +104,20 @@ impl WizardState {
         self.expanded_local_step_id = None;
         self.local_step_advanced_open = false;
         self.local_squad_directive_open = false;
-        self.confirm_delete_local_squad = false;
+        self.editing_extra_check_idx = None;
+        self.editing_extra_check_buf.clear();
+    }
+
+    pub fn on_extra_check_removed(&mut self, removed_idx: usize) {
+        self.last_added_check_idx = None;
+        if let Some(edit_idx) = self.editing_extra_check_idx {
+            if edit_idx == removed_idx {
+                self.editing_extra_check_idx = None;
+                self.editing_extra_check_buf.clear();
+            } else if edit_idx > removed_idx {
+                self.editing_extra_check_idx = Some(edit_idx - 1);
+            }
+        }
     }
 }
 
@@ -117,6 +130,7 @@ pub struct WizardActions {
     pub copy_file_path: bool,
     pub toggle_done: Option<Pos2>,
     pub start_next_pr: bool,
+    pub request_delete: Option<DeleteRequest>,
 }
 
 impl WizardActions {
@@ -130,6 +144,7 @@ impl WizardActions {
             copy_file_path: false,
             toggle_done: None,
             start_next_pr: false,
+            request_delete: None,
         }
     }
 }
@@ -1062,10 +1077,7 @@ fn render_step2_checks(
             let local_id = mission.local_templates[local_idx].id;
 
             if state.pr_squad_editor_open && consume_escape_in_workspace(ui) {
-                if state.confirm_delete_local_squad {
-                    state.confirm_delete_local_squad = false;
-                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_DELETE);
-                } else if let Some(exp_id) = state.expanded_local_step_id.take() {
+                if let Some(exp_id) = state.expanded_local_step_id.take() {
                     restore_focus_id(ui.ctx(), step_edit_btn_id(PR_SQUAD_STEP_ID_PREFIX, exp_id));
                 } else {
                     state.pr_squad_editor_open = false;
@@ -1086,7 +1098,6 @@ fn render_step2_checks(
             };
 
             let mut duplicate_local_now = false;
-            let mut delete_local_now = false;
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1157,90 +1168,49 @@ fn render_step2_checks(
                                     ui,
                                     ("wizard_pr_squad_delete_actions", local_id),
                                     |ui| {
-                                        if state.confirm_delete_local_squad {
-                                            let confirm_t = entrance_progress(
-                                                ui.ctx(),
-                                                egui::Id::unique((
-                                                    "wizard_pr_squad_confirm_del",
-                                                    state.confirm_delete_local_gen,
-                                                )),
-                                                DURATION_FAST,
-                                            );
-                                            with_slide_fade(
-                                                ui,
-                                                confirm_t,
-                                                egui::vec2(8.0, 0.0),
-                                                |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let cancel_resp = ui.add(
-                                                            StyledButton::new(
-                                                                tokens,
-                                                                "Cancel",
-                                                                ButtonTone::Secondary,
-                                                            )
-                                                            .font_size(11.0)
-                                                            .corner_radius(6)
-                                                            .padding(egui::vec2(7.0, 3.0)),
-                                                        );
-                                                        claim_focus_slot(
-                                                            ui,
-                                                            &cancel_resp,
-                                                            FOCUS_SLOT_PR_SQUAD_DELETE_CANCEL,
-                                                        );
-                                                        if cancel_resp.clicked() {
-                                                            state.confirm_delete_local_squad =
-                                                                false;
-                                                            request_focus_slot(
-                                                                ui.ctx(),
-                                                                FOCUS_SLOT_PR_SQUAD_DELETE,
-                                                            );
-                                                        }
-                                                        if ui
-                                                            .add(
-                                                                StyledButton::new(
-                                                                    tokens,
-                                                                    "Confirm Delete",
-                                                                    ButtonTone::SolidAccent(
-                                                                        tokens.accent_coral,
-                                                                    ),
-                                                                )
-                                                                .font_size(11.0)
-                                                                .strong()
-                                                                .corner_radius(6)
-                                                                .padding(egui::vec2(7.0, 3.0)),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            delete_local_now = true;
-                                                        }
-                                                    });
-                                                },
-                                            );
-                                        } else {
-                                            let del_resp = ui.add(
-                                                StyledButton::new(
-                                                    tokens,
-                                                    "Delete PR Squad",
-                                                    ButtonTone::SoftAccent(tokens.accent_coral),
+                                        let del_resp = ui.add(
+                                            StyledButton::new(
+                                                tokens,
+                                                "Delete PR Squad",
+                                                ButtonTone::SoftAccent(tokens.accent_coral),
+                                            )
+                                            .font_size(11.0)
+                                            .corner_radius(6)
+                                            .padding(egui::vec2(7.0, 3.0)),
+                                        );
+                                        claim_focus_slot(
+                                            ui,
+                                            &del_resp,
+                                            FOCUS_SLOT_PR_SQUAD_DELETE,
+                                        );
+                                        if del_resp.clicked() {
+                                            let squad_name = if mission.local_templates[local_idx]
+                                                .name
+                                                .trim()
+                                                .is_empty()
+                                            {
+                                                "Untitled PR Squad".to_string()
+                                            } else {
+                                                mission.local_templates[local_idx]
+                                                    .name
+                                                    .trim()
+                                                    .to_string()
+                                            };
+                                            actions.request_delete = Some(
+                                                DeleteRequest::new(
+                                                    DeleteTarget::LocalSquad {
+                                                        mission_id: mission.id,
+                                                        template_id: local_id,
+                                                    },
+                                                    "Delete PR squad?",
+                                                    squad_name,
+                                                    "This PR-only squad will be permanently removed from this PR. Shared templates stay untouched.",
                                                 )
-                                                .font_size(11.0)
-                                                .corner_radius(6)
-                                                .padding(egui::vec2(7.0, 3.0)),
+                                                .with_restore_focus(del_resp.id)
+                                                .with_restore_focus_slot(
+                                                    FOCUS_SLOT_PR_SQUAD_DELETE,
+                                                ),
                                             );
-                                            claim_focus_slot(
-                                                ui,
-                                                &del_resp,
-                                                FOCUS_SLOT_PR_SQUAD_DELETE,
-                                            );
-                                            if del_resp.clicked() {
-                                                state.confirm_delete_local_squad = true;
-                                                state.confirm_delete_local_gen =
-                                                    state.confirm_delete_local_gen.wrapping_add(1);
-                                                request_focus_slot(
-                                                    ui.ctx(),
-                                                    FOCUS_SLOT_PR_SQUAD_DELETE_CANCEL,
-                                                );
-                                            }
                                         }
                                     },
                                 );
@@ -1249,10 +1219,12 @@ fn render_step2_checks(
                             ui.add_space(8.0);
 
                             let Mission {
+                                id: mission_id,
                                 local_templates,
                                 disabled_step_ids,
                                 ..
                             } = mission;
+                            let local_id_mission = *mission_id;
                             let local_tpl = &mut local_templates[local_idx];
 
                             ui.columns(2, |cols| {
@@ -1333,6 +1305,21 @@ fn render_step2_checks(
                             );
                             if step_outcome.dirty {
                                 actions.dirty = true;
+                            }
+                            if let Some(del) = step_outcome.request_delete_step {
+                                actions.request_delete = Some(
+                                    DeleteRequest::new(
+                                        DeleteTarget::LocalSquadStep {
+                                            mission_id: local_id_mission,
+                                            template_id: local_id,
+                                            step_id: del.step_id,
+                                        },
+                                        "Delete agent?",
+                                        del.step_name,
+                                        "This agent will be removed from this PR-only squad.",
+                                    )
+                                    .with_restore_focus(del.trigger_id),
+                                );
                             }
                             if let Some(toast) = step_outcome.toast {
                                 actions.toast = Some(toast);
@@ -1450,12 +1437,6 @@ fn render_step2_checks(
                 request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_NAME);
                 actions.dirty = true;
                 actions.toast = Some(("Duplicated PR-only squad".to_string(), tokens.accent_sky));
-            } else if delete_local_now && mission.remove_local_template(local_id, &templates_snapshot)
-            {
-                state.reset_step2_editors();
-                state.pr_squad_editor_open = false;
-                actions.dirty = true;
-                actions.toast = Some(("Deleted PR-only squad".to_string(), tokens.accent_coral));
             }
         } else if let Some(tpl) = mission
             .template_id
@@ -2007,8 +1988,27 @@ fn render_step2_checks(
         );
         ui.add_space(5.0);
 
-        let mut remove_idx = None;
+        if state
+            .editing_extra_check_idx
+            .is_some_and(|i| i >= mission.extra_checks.len())
+        {
+            state.editing_extra_check_idx = None;
+            state.editing_extra_check_buf.clear();
+        }
+        if state.editing_extra_check_idx.is_some() && consume_escape_in_workspace(ui) {
+            state.editing_extra_check_idx = None;
+            state.editing_extra_check_buf.clear();
+        }
+
+        let total_checks = mission.extra_checks.len();
+        let mut move_up_idx: Option<usize> = None;
+        let mut move_down_idx: Option<usize> = None;
+        let mut start_edit_idx: Option<usize> = None;
+        let mut save_edit: Option<(usize, String)> = None;
+        let mut cancel_edit = false;
+
         for (idx, check) in mission.extra_checks.iter().enumerate() {
+            let is_editing = state.editing_extra_check_idx == Some(idx);
             let enter_t = if state.last_added_check_idx == Some(idx) {
                 entrance_progress(
                     ui.ctx(),
@@ -2021,53 +2021,335 @@ fn render_step2_checks(
             with_slide_fade(ui, enter_t, egui::vec2(0.0, 8.0), |ui| {
                 Frame::new()
                     .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                    .stroke(Stroke::new(
+                        if is_editing { 1.4 } else { 1.0 },
+                        if is_editing {
+                            tokens.accent_primary
+                        } else {
+                            tokens.border_subtle
+                        },
+                    ))
                     .corner_radius(CornerRadius::same(7))
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal_top(|ui| {
-                            if !starts_with_structured_block(check) {
+                        if is_editing {
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("•")
-                                        .size(13.0)
+                                    RichText::new(format!("Editing check {}", idx + 1))
+                                        .size(11.5)
                                         .strong()
-                                        .color(tokens.accent_amber),
+                                        .color(tokens.accent_primary),
                                 );
-                            }
-                            let content_w = (ui.available_width() - 34.0).max(160.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(content_w, 0.0),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    render_rich_markdown(ui, tokens, check);
-                                },
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                                if ui
-                                    .add(
-                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                            .font_size(12.0)
-                                            .text_color(tokens.text_muted)
-                                            .selected_accent(tokens.accent_coral)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(22.0, 22.0))
-                                            .padding(egui::vec2(4.0, 2.0))
-                                            .accessible_label(format!("Remove check {}", idx + 1)),
-                                    )
-                                    .on_hover_text("Remove check")
-                                    .clicked()
-                                {
-                                    remove_idx = Some(idx);
-                                }
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("wizard_extra_check_edit_hdr_actions", mission.id, idx),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        if ui
+                                            .add_enabled(
+                                                idx > 0,
+                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
+                                                    .font_size(11.5)
+                                                    .text_color(tokens.text_muted)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(22.0, 22.0))
+                                                    .padding(egui::vec2(4.0, 2.0))
+                                                    .accessible_label(format!(
+                                                        "Move check {} up",
+                                                        idx + 1
+                                                    )),
+                                            )
+                                            .on_hover_text("Move check up")
+                                            .on_disabled_hover_text("Already first")
+                                            .clicked()
+                                        {
+                                            move_up_idx = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                idx + 1 < total_checks,
+                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
+                                                    .font_size(11.5)
+                                                    .text_color(tokens.text_muted)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(22.0, 22.0))
+                                                    .padding(egui::vec2(4.0, 2.0))
+                                                    .accessible_label(format!(
+                                                        "Move check {} down",
+                                                        idx + 1
+                                                    )),
+                                            )
+                                            .on_hover_text("Move check down")
+                                            .on_disabled_hover_text("Already last")
+                                            .clicked()
+                                        {
+                                            move_down_idx = Some(idx);
+                                        }
+                                        let del_resp = ui
+                                            .add(
+                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                    .font_size(12.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .selected_accent(tokens.accent_coral)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(22.0, 22.0))
+                                                    .padding(egui::vec2(4.0, 2.0))
+                                                    .accessible_label(format!(
+                                                        "Remove check {}",
+                                                        idx + 1
+                                                    )),
+                                            )
+                                            .on_hover_text("Delete check");
+                                        if del_resp.clicked() {
+                                            actions.request_delete = Some(
+                                                DeleteRequest::new(
+                                                    DeleteTarget::ExtraCheck {
+                                                        mission_id: mission.id,
+                                                        index: idx,
+                                                    },
+                                                    "Delete PR check?",
+                                                    check,
+                                                    "This PR-specific check will be permanently removed.",
+                                                )
+                                                .with_restore_focus(del_resp.id),
+                                            );
+                                        }
+                                    },
+                                );
                             });
-                        });
+                            ui.add_space(5.0);
+                            let edit_acc_label = format!("Edit Check {}", idx + 1);
+                            let edit_resp = rich_text_editor(
+                                ui,
+                                tokens,
+                                ("wizard_edit_extra_check", mission.id),
+                                &mut state.editing_extra_check_buf,
+                                RichEditorConfig::new("Edit PR check...", 3)
+                                    .with_accessible_label(&edit_acc_label)
+                                    .with_submit_on_singleline_enter(true),
+                            );
+                            ui.add_space(6.0);
+                            let mut clicked_save = false;
+                            ui.horizontal(|ui| {
+                                let hint_msg = if is_multiline_or_block_markdown(
+                                    &state.editing_extra_check_buf,
+                                ) {
+                                    "Multi-line rich note · Click Save · Esc to cancel"
+                                } else {
+                                    "Enter to save · Shift+Enter for new line · Esc to cancel"
+                                };
+                                ui.label(
+                                    RichText::new(hint_msg)
+                                        .size(10.5)
+                                        .color(tokens.text_muted),
+                                );
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("wizard_edit_extra_check_footer", mission.id),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if ui
+                                            .add(
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Cancel",
+                                                    ButtonTone::Secondary,
+                                                )
+                                                .font_size(11.5)
+                                                .corner_radius(6)
+                                                .padding(egui::vec2(10.0, 4.0))
+                                                .accessible_label("Cancel check edit"),
+                                            )
+                                            .clicked()
+                                        {
+                                            cancel_edit = true;
+                                        }
+                                        let can_save =
+                                            !state.editing_extra_check_buf.trim().is_empty();
+                                        clicked_save = ui
+                                            .add_enabled(
+                                                can_save,
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Save",
+                                                    ButtonTone::Primary,
+                                                )
+                                                .font_size(11.5)
+                                                .strong()
+                                                .corner_radius(6)
+                                                .padding(egui::vec2(12.0, 4.0))
+                                                .accessible_label("Save check edit"),
+                                            )
+                                            .on_disabled_hover_text("Check cannot be empty")
+                                            .clicked();
+                                    },
+                                );
+                            });
+                            if edit_resp.submitted || clicked_save {
+                                let updated = state.editing_extra_check_buf.trim().to_string();
+                                if !updated.is_empty() {
+                                    save_edit = Some((idx, updated));
+                                }
+                            }
+                        } else {
+                            ui.horizontal_top(|ui| {
+                                if !starts_with_structured_block(check) {
+                                    ui.label(
+                                        RichText::new("•")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(tokens.accent_amber),
+                                    );
+                                }
+                                let content_w = (ui.available_width() - 126.0).max(150.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(content_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        render_rich_markdown(ui, tokens, check);
+                                    },
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if ui
+                                        .add_enabled(
+                                            idx > 0,
+                                            StyledButton::new(tokens, "↑", ButtonTone::Ghost)
+                                                .font_size(11.5)
+                                                .text_color(tokens.text_muted)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(22.0, 22.0))
+                                                .padding(egui::vec2(4.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Move check {} up",
+                                                    idx + 1
+                                                )),
+                                        )
+                                        .on_hover_text("Move check up")
+                                        .on_disabled_hover_text("Already first")
+                                        .clicked()
+                                    {
+                                        move_up_idx = Some(idx);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            idx + 1 < total_checks,
+                                            StyledButton::new(tokens, "↓", ButtonTone::Ghost)
+                                                .font_size(11.5)
+                                                .text_color(tokens.text_muted)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(22.0, 22.0))
+                                                .padding(egui::vec2(4.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Move check {} down",
+                                                    idx + 1
+                                                )),
+                                        )
+                                        .on_hover_text("Move check down")
+                                        .on_disabled_hover_text("Already last")
+                                        .clicked()
+                                    {
+                                        move_down_idx = Some(idx);
+                                    }
+                                    if ui
+                                        .add(
+                                            StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                                .font_size(11.0)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_primary)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(38.0, 22.0))
+                                                .padding(egui::vec2(6.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Edit check {}",
+                                                    idx + 1
+                                                )),
+                                        )
+                                        .on_hover_text("Edit check")
+                                        .clicked()
+                                    {
+                                        start_edit_idx = Some(idx);
+                                    }
+                                    let del_resp = ui
+                                        .add(
+                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                .font_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_coral)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(22.0, 22.0))
+                                                .padding(egui::vec2(4.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Remove check {}",
+                                                    idx + 1
+                                                )),
+                                        )
+                                        .on_hover_text("Delete check");
+                                    if del_resp.clicked() {
+                                        actions.request_delete = Some(
+                                            DeleteRequest::new(
+                                                DeleteTarget::ExtraCheck {
+                                                    mission_id: mission.id,
+                                                    index: idx,
+                                                },
+                                                "Delete PR check?",
+                                                check,
+                                                "This PR-specific check will be permanently removed.",
+                                            )
+                                            .with_restore_focus(del_resp.id),
+                                        );
+                                    }
+                                });
+                            });
+                        }
                     });
             });
             ui.add_space(3.0);
         }
-        if let Some(idx) = remove_idx {
-            mission.extra_checks.remove(idx);
+
+        if cancel_edit {
+            state.editing_extra_check_idx = None;
+            state.editing_extra_check_buf.clear();
+        } else if let Some((idx, updated)) = save_edit
+            && idx < mission.extra_checks.len()
+        {
+            mission.extra_checks[idx] = updated;
+            state.editing_extra_check_idx = None;
+            state.editing_extra_check_buf.clear();
+            actions.dirty = true;
+        }
+        if let Some(idx) = start_edit_idx
+            && idx < mission.extra_checks.len()
+        {
+            state.editing_extra_check_idx = Some(idx);
+            state.editing_extra_check_buf = mission.extra_checks[idx].clone();
+        }
+        if let Some(idx) = move_up_idx
+            && idx > 0
+            && idx < mission.extra_checks.len()
+        {
+            mission.extra_checks.swap(idx, idx - 1);
+            if let Some(edit_i) = state.editing_extra_check_idx {
+                if edit_i == idx {
+                    state.editing_extra_check_idx = Some(idx - 1);
+                } else if edit_i == idx - 1 {
+                    state.editing_extra_check_idx = Some(idx);
+                }
+            }
+            state.last_added_check_idx = None;
+            actions.dirty = true;
+        } else if let Some(idx) = move_down_idx
+            && idx + 1 < mission.extra_checks.len()
+        {
+            mission.extra_checks.swap(idx, idx + 1);
+            if let Some(edit_i) = state.editing_extra_check_idx {
+                if edit_i == idx {
+                    state.editing_extra_check_idx = Some(idx + 1);
+                } else if edit_i == idx + 1 {
+                    state.editing_extra_check_idx = Some(idx);
+                }
+            }
             state.last_added_check_idx = None;
             actions.dirty = true;
         }
