@@ -2565,3 +2565,231 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
     harness.check_accessibility();
 }
 
+#[test]
+fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_templates() {
+    let tmp = TempDir::new("step2_inline_pr_squads_ui");
+    let mut harness = new_test_harness(&tmp);
+
+    let initial_generic_templates = harness.state().data.templates.clone();
+    assert_eq!(initial_generic_templates.len(), 5);
+
+    // 1. Start a new PR review and pick a repo -> lands on Step 2
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    let mission_id = harness.state().selected_mission_id.expect("new mission");
+    harness.get_by_label("Select Repo: acme-api-rust").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    // 2. Click "+ New PR Squad" directly in Step 2 -> creates PR-only squad without touching My Templates
+    harness.get_by_label("+ New PR Squad").click();
+    harness.run();
+    assert_eq!(harness.state().data.templates, initial_generic_templates);
+    assert!(harness.query_by_label("My Templates (5)").is_some());
+    assert!(harness.state().wizard_state.pr_squad_editor_open);
+    assert!(harness.query_by_label("PR Squad Name").is_some());
+
+    // Rename the PR-only squad directly in Step 2
+    harness.get_by_label("PR Squad Name").scroll_to_me();
+    harness.run();
+    harness.get_by_label("PR Squad Name").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Auth Rollout Squad".to_string()));
+    harness.run();
+
+    // Add a custom agent directly inside the PR-only squad and configure its name & model
+    harness.get_by_label("+ Add Custom Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Custom Agent").click();
+    harness.run();
+    assert!(harness.query_by_label("Agent Name").is_some());
+
+    harness.get_by_label("Agent Name").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Agent Name").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Token Scope Auditor".to_string()));
+    harness.run();
+
+    harness
+        .get_by_label("Model Name (Plain English)")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Model Name (Plain English)").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Claude Opus 4.6".to_string()));
+    harness.run();
+
+    // Expand optional directive & output contract editor and check accessibility
+    harness
+        .get_by_label("Squad directive & output contract v")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Squad directive & output contract v")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("PR Squad Orchestrator Directive")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("PR Squad Final Output Contract")
+            .is_some()
+    );
+    harness.check_accessibility();
+
+    // 3. Switch to a shared generic template and click "Edit Squad for This PR" -> forks a 2nd PR-only squad
+    harness
+        .get_by_label("Select Template: Deep PR Review Squad")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Select Template: Deep PR Review Squad")
+        .click();
+    harness.run();
+
+    harness.get_by_label("Edit Squad for This PR").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Edit Squad for This PR").click();
+    harness.run();
+
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(m.local_templates.len(), 2);
+        assert_eq!(m.local_templates[0].name, "Auth Rollout Squad");
+        assert_eq!(m.local_templates[0].steps[0].name, "Token Scope Auditor");
+        assert_eq!(m.local_templates[0].steps[0].model_name, "Claude Opus 4.6");
+        assert_eq!(
+            m.local_templates[1].name,
+            "Deep PR Review Squad (PR Copy)"
+        );
+        assert_eq!(m.template_id, Some(m.local_templates[1].id));
+    }
+    assert_eq!(
+        harness.state().data.templates,
+        initial_generic_templates,
+        "Generic templates must remain completely untouched"
+    );
+
+    // 4. Switch back to "Auth Rollout Squad" and verify Step 3 + compiled output
+    harness
+        .get_by_label("Select PR Squad: Auth Rollout Squad")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Select PR Squad: Auth Rollout Squad")
+        .click();
+    harness.run();
+
+    harness
+        .get_by_label("Next: Generate Prompt ->")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    assert!(harness.query_by_label("PR-Only Squad").is_some());
+    let compiled = harness
+        .state()
+        .compiled_selected()
+        .expect("compiled PR-local squad");
+    assert!(compiled.mission_md.contains("Auth Rollout Squad"));
+    assert!(compiled.mission_md.contains("Token Scope Auditor"));
+    assert!(compiled.mission_md.contains("`Claude Opus 4.6`"));
+    harness.check_accessibility();
+
+    // 5. Return to Step 2 and verify auto-forking from "Customize subagents for this PR" via "+ Add Custom Agent"
+    harness.get_by_label("2. What to Check").click();
+    harness.run();
+    harness
+        .get_by_label("Select Template: Bugfix & Regression Hunter")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Select Template: Bugfix & Regression Hunter")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Customize subagents for this PR v")
+        .click();
+    harness.run();
+    harness.get_by_label("+ Add Custom Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Custom Agent").click();
+    harness.run();
+
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(m.local_templates.len(), 3);
+        let auto_forked = &m.local_templates[2];
+        assert_eq!(auto_forked.name, "Bugfix & Regression Hunter (PR Copy)");
+        assert_eq!(
+            auto_forked.steps.len(),
+            initial_generic_templates[1].steps.len() + 1
+        );
+        assert_eq!(auto_forked.steps.last().unwrap().name, "Custom Agent");
+    }
+
+    // 6. Delete the auto-forked PR-only squad via guarded Delete PR Squad -> Confirm Delete
+    harness.get_by_label("Delete PR Squad").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete PR Squad").click();
+    harness.run();
+    harness.get_by_label("Confirm Delete").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Confirm Delete").click();
+    harness.run();
+
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(m.local_templates.len(), 2);
+    }
+    assert_eq!(harness.state().data.templates, initial_generic_templates);
+    harness.check_accessibility();
+}
+
+
