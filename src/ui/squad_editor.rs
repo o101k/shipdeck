@@ -220,9 +220,9 @@ pub fn render_squad_steps_list(
                 // Header row: [BADGE] Name — Wave N · StageKind + actions
                 let mut row_clicked = false;
                 let step_display_name = if steps[idx].name.trim().is_empty() {
-                    "Untitled Agent"
+                    "Untitled Agent".to_string()
                 } else {
-                    steps[idx].name.trim()
+                    steps[idx].name.trim().to_string()
                 };
                 ui.horizontal(|ui| {
                     let header_label = format!("Toggle agent details: {step_display_name}");
@@ -242,7 +242,7 @@ pub fn render_squad_steps_list(
                                 badge_pill(ui, &steps[idx].badge_code, badge_col);
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(step_display_name)
+                                        RichText::new(&step_display_name)
                                             .size(13.0)
                                             .strong()
                                             .color(name_col),
