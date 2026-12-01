@@ -8,20 +8,20 @@ use crate::model::{RepoProfile, RepoVar};
 use crate::presets;
 use crate::storage::AppData;
 
+use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
-    DURATION_FAST, animated_disclosure, entrance_progress, transition_progress, with_slide_fade,
+    DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade,
 };
 use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
     consume_escape_in_workspace, enhance_standard_focus, pill_chip, request_focus_slot,
-    request_form_entry_focus, right_aligned_horizontal, section_card,
+    right_aligned_horizontal, section_card,
 };
 
 const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
 const FOCUS_SLOT_DELETE_REPO: &str = "repos_delete_btn";
-const FOCUS_SLOT_DELETE_REPO_CANCEL: &str = "repos_delete_cancel_btn";
 
 #[derive(Default)]
 pub struct SimpleReposState {
@@ -31,8 +31,13 @@ pub struct SimpleReposState {
     pub new_sensitive_path: String,
     pub new_var_key: String,
     pub new_var_value: String,
-    pub confirm_delete: bool,
-    confirm_delete_gen: u64,
+    pub editing_tag_idx: Option<usize>,
+    pub editing_tag_buf: String,
+    pub editing_path_idx: Option<usize>,
+    pub editing_path_buf: String,
+    pub editing_var_idx: Option<usize>,
+    pub editing_var_key: String,
+    pub editing_var_value: String,
 }
 
 impl SimpleReposState {
@@ -42,6 +47,16 @@ impl SimpleReposState {
             ..Default::default()
         }
     }
+
+    pub fn clear_inline_editors(&mut self) {
+        self.editing_tag_idx = None;
+        self.editing_tag_buf.clear();
+        self.editing_path_idx = None;
+        self.editing_path_buf.clear();
+        self.editing_var_idx = None;
+        self.editing_var_key.clear();
+        self.editing_var_value.clear();
+    }
 }
 
 pub struct SimpleReposActions {
@@ -50,6 +65,7 @@ pub struct SimpleReposActions {
     pub burst: Option<(Pos2, Vec<Color32>)>,
     pub copy_text: Option<String>,
     pub back_to_pr: bool,
+    pub request_delete: Option<DeleteRequest>,
 }
 
 impl SimpleReposActions {
@@ -60,6 +76,7 @@ impl SimpleReposActions {
             burst: None,
             copy_text: None,
             back_to_pr: false,
+            request_delete: None,
         }
     }
 }
@@ -78,12 +95,15 @@ pub fn render_simple_repos(
         .is_none()
     {
         state.selected_repo_id = data.repos.first().map(|r| r.id);
-        state.confirm_delete = false;
+        state.clear_inline_editors();
     }
 
-    if state.confirm_delete && consume_escape_in_workspace(ui) {
-        state.confirm_delete = false;
-        request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
+    if (state.editing_tag_idx.is_some()
+        || state.editing_path_idx.is_some()
+        || state.editing_var_idx.is_some())
+        && consume_escape_in_workspace(ui)
+    {
+        state.clear_inline_editors();
     }
 
     // Header: My Repos + + Add Repo + <- Back to PR
@@ -117,7 +137,7 @@ pub fn render_simple_repos(
                     ..Default::default()
                 });
                 state.selected_repo_id = Some(id);
-                state.confirm_delete = false;
+                state.clear_inline_editors();
                 request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
                 actions.dirty = true;
                 actions.toast = Some(("Added new repo".to_string(), tokens.accent_mint));
@@ -156,7 +176,7 @@ pub fn render_simple_repos(
                     .clicked()
                 {
                     state.selected_repo_id = Some(repo.id);
-                    state.confirm_delete = false;
+                    state.clear_inline_editors();
                 }
             }
         });
@@ -168,7 +188,6 @@ pub fn render_simple_repos(
         return actions;
     };
     let can_delete_repo = data.repos.len() > 1;
-    let mut delete_now = false;
     let mut restore_samples_now = false;
     let templates_snapshot = data.templates.clone();
     let Some(repo_idx) = data.repos.iter().position(|r| r.id == sel_id) else {
@@ -480,26 +499,173 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Tech Stack Tags
+                    if state
+                        .editing_tag_idx
+                        .is_some_and(|i| i >= repo.tech_stack.len())
+                    {
+                        state.editing_tag_idx = None;
+                        state.editing_tag_buf.clear();
+                    }
                     let tags_lbl = ui.label(
                         RichText::new("Tech Stack Tags")
                             .size(11.5)
                             .color(tokens.text_secondary),
                     );
                     ui.add_space(4.0);
+                    let tag_count = repo.tech_stack.len();
+                    let mut move_tag_left = None;
+                    let mut move_tag_right = None;
+                    let mut start_edit_tag = None;
+                    let mut save_edit_tag: Option<(usize, String)> = None;
+                    let mut cancel_edit_tag = false;
                     ui.horizontal_wrapped(|ui| {
-                        let mut remove_tag = None;
                         for (idx, tag) in repo.tech_stack.iter().enumerate() {
+                            let is_editing = state.editing_tag_idx == Some(idx);
                             Frame::new()
                                 .fill(tokens.bg_surface_elevated)
-                                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                .stroke(Stroke::new(
+                                    if is_editing { 1.3 } else { 1.0 },
+                                    if is_editing {
+                                        tokens.accent_primary
+                                    } else {
+                                        tokens.border_subtle
+                                    },
+                                ))
                                 .corner_radius(CornerRadius::same(12))
-                                .inner_margin(Margin::symmetric(8, 2))
+                                .inner_margin(Margin::symmetric(7, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(tag).size(11.5));
-                                        if ui
-                                            .add(
-                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if is_editing {
+                                            let edit_resp = ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut state.editing_tag_buf,
+                                                )
+                                                .id_salt(("repo_edit_tag", sel_id, idx))
+                                                .hint_text("Tag...")
+                                                .desired_width(92.0)
+                                                .margin(Margin::symmetric(5, 2)),
+                                            );
+                                            edit_resp.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::TextInput,
+                                                    ui.is_enabled(),
+                                                    "Edit tag",
+                                                )
+                                            });
+                                            enhance_standard_focus(ui, &edit_resp, 5, tokens);
+                                            let enter = edit_resp.lost_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                            let save_clicked = ui
+                                                .add_enabled(
+                                                    !state.editing_tag_buf.trim().is_empty(),
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        "Save",
+                                                        ButtonTone::SoftAccent(
+                                                            tokens.accent_primary,
+                                                        ),
+                                                    )
+                                                    .font_size(10.5)
+                                                    .corner_radius(6)
+                                                    .padding(egui::vec2(6.0, 1.0))
+                                                    .accessible_label("Save tag"),
+                                                )
+                                                .clicked();
+                                            if ui
+                                                .add(
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        "Cancel",
+                                                        ButtonTone::Ghost,
+                                                    )
+                                                    .font_size(10.5)
+                                                    .corner_radius(6)
+                                                    .padding(egui::vec2(5.0, 1.0))
+                                                    .accessible_label("Cancel tag edit"),
+                                                )
+                                                .clicked()
+                                            {
+                                                cancel_edit_tag = true;
+                                            } else if enter || save_clicked {
+                                                let trimmed =
+                                                    state.editing_tag_buf.trim().to_string();
+                                                if !trimmed.is_empty() {
+                                                    save_edit_tag = Some((idx, trimmed));
+                                                }
+                                            }
+                                        } else {
+                                            if tag_count > 1
+                                                && ui
+                                                    .add_enabled(
+                                                        idx > 0,
+                                                        StyledButton::new(
+                                                            tokens,
+                                                            "←",
+                                                            ButtonTone::Ghost,
+                                                        )
+                                                        .font_size(10.0)
+                                                        .text_color(tokens.text_muted)
+                                                        .corner_radius(6)
+                                                        .min_size(egui::vec2(16.0, 18.0))
+                                                        .padding(egui::vec2(2.0, 0.0))
+                                                        .accessible_label(format!(
+                                                            "Move tag {tag} left"
+                                                        )),
+                                                    )
+                                                    .on_hover_text("Move tag left")
+                                                    .clicked()
+                                            {
+                                                move_tag_left = Some(idx);
+                                            }
+                                            if ui
+                                                .add(
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        tag,
+                                                        ButtonTone::Ghost,
+                                                    )
+                                                    .font_size(11.5)
+                                                    .text_color(tokens.text_primary)
+                                                    .corner_radius(6)
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!("Edit tag {tag}")),
+                                                )
+                                                .on_hover_text("Click to edit tag")
+                                                .clicked()
+                                            {
+                                                start_edit_tag = Some(idx);
+                                            }
+                                            if tag_count > 1
+                                                && ui
+                                                    .add_enabled(
+                                                        idx + 1 < tag_count,
+                                                        StyledButton::new(
+                                                            tokens,
+                                                            "→",
+                                                            ButtonTone::Ghost,
+                                                        )
+                                                        .font_size(10.0)
+                                                        .text_color(tokens.text_muted)
+                                                        .corner_radius(6)
+                                                        .min_size(egui::vec2(16.0, 18.0))
+                                                        .padding(egui::vec2(2.0, 0.0))
+                                                        .accessible_label(format!(
+                                                            "Move tag {tag} right"
+                                                        )),
+                                                    )
+                                                    .on_hover_text("Move tag right")
+                                                    .clicked()
+                                            {
+                                                move_tag_right = Some(idx);
+                                            }
+                                            let del_resp = ui
+                                                .add(
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        "×",
+                                                        ButtonTone::Ghost,
+                                                    )
                                                     .font_size(11.0)
                                                     .text_color(tokens.text_muted)
                                                     .selected_accent(tokens.accent_coral)
@@ -509,17 +675,68 @@ pub fn render_simple_repos(
                                                     .accessible_label(format!(
                                                         "Remove tag {tag}"
                                                     )),
-                                            )
-                                            .on_hover_text(format!("Remove tag {tag}"))
-                                            .clicked()
-                                        {
-                                            remove_tag = Some(idx);
+                                                )
+                                                .on_hover_text(format!("Delete tag {tag}"));
+                                            if del_resp.clicked() {
+                                                actions.request_delete = Some(
+                                                    DeleteRequest::new(
+                                                        DeleteTarget::RepoTechTag {
+                                                            repo_id: sel_id,
+                                                            index: idx,
+                                                        },
+                                                        "Delete tech stack tag?",
+                                                        tag,
+                                                        "Remove this tech stack tag from the repository profile?",
+                                                    )
+                                                    .with_restore_focus(del_resp.id),
+                                                );
+                                            }
                                         }
                                     });
                                 });
                         }
-                        if let Some(idx) = remove_tag {
-                            repo.tech_stack.remove(idx);
+                        if cancel_edit_tag {
+                            state.editing_tag_idx = None;
+                            state.editing_tag_buf.clear();
+                        } else if let Some((idx, updated)) = save_edit_tag
+                            && idx < repo.tech_stack.len()
+                        {
+                            repo.tech_stack[idx] = updated;
+                            state.editing_tag_idx = None;
+                            state.editing_tag_buf.clear();
+                            actions.dirty = true;
+                        }
+                        if let Some(idx) = start_edit_tag
+                            && idx < repo.tech_stack.len()
+                        {
+                            state.clear_inline_editors();
+                            state.editing_tag_idx = Some(idx);
+                            state.editing_tag_buf = repo.tech_stack[idx].clone();
+                        }
+                        if let Some(idx) = move_tag_left
+                            && idx > 0
+                            && idx < repo.tech_stack.len()
+                        {
+                            repo.tech_stack.swap(idx, idx - 1);
+                            if let Some(e) = state.editing_tag_idx {
+                                if e == idx {
+                                    state.editing_tag_idx = Some(idx - 1);
+                                } else if e == idx - 1 {
+                                    state.editing_tag_idx = Some(idx);
+                                }
+                            }
+                            actions.dirty = true;
+                        } else if let Some(idx) = move_tag_right
+                            && idx + 1 < repo.tech_stack.len()
+                        {
+                            repo.tech_stack.swap(idx, idx + 1);
+                            if let Some(e) = state.editing_tag_idx {
+                                if e == idx {
+                                    state.editing_tag_idx = Some(idx + 1);
+                                } else if e == idx + 1 {
+                                    state.editing_tag_idx = Some(idx);
+                                }
+                            }
                             actions.dirty = true;
                         }
                         let tag_resp = ui
@@ -568,35 +785,213 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Sensitive Paths
+                    if state
+                        .editing_path_idx
+                        .is_some_and(|i| i >= repo.sensitive_paths.len())
+                    {
+                        state.editing_path_idx = None;
+                        state.editing_path_buf.clear();
+                    }
                     let paths_lbl = ui.label(
                         RichText::new("Sensitive Paths")
                             .size(11.5)
                             .color(tokens.text_secondary),
                     );
-                    let mut rem_path = None;
+                    let path_count = repo.sensitive_paths.len();
+                    let mut move_path_up = None;
+                    let mut move_path_down = None;
+                    let mut start_edit_path = None;
+                    let mut save_edit_path: Option<(usize, String)> = None;
+                    let mut cancel_edit_path = false;
                     for (idx, p) in repo.sensitive_paths.iter().enumerate() {
+                        let is_editing = state.editing_path_idx == Some(idx);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if is_editing {
+                                let edit_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut state.editing_path_buf)
+                                        .id_salt(("repo_edit_path", sel_id, idx))
+                                        .hint_text("e.g. crates/api/src/auth/")
+                                        .desired_width(260.0),
+                                );
+                                edit_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::TextInput,
+                                        ui.is_enabled(),
+                                        "Edit sensitive path",
+                                    )
+                                });
+                                enhance_standard_focus(ui, &edit_resp, 6, tokens);
+                                let enter = edit_resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let save_clicked = ui
+                                    .add_enabled(
+                                        !state.editing_path_buf.trim().is_empty(),
+                                        StyledButton::new(
+                                            tokens,
+                                            "Save",
+                                            ButtonTone::SoftAccent(tokens.accent_primary),
+                                        )
                                         .font_size(11.0)
-                                        .text_color(tokens.text_muted)
-                                        .selected_accent(tokens.accent_coral)
                                         .corner_radius(6)
-                                        .min_size(egui::vec2(20.0, 20.0))
-                                        .padding(egui::vec2(4.0, 1.0))
-                                        .accessible_label(format!("Remove sensitive path {p}")),
-                                )
-                                .on_hover_text(format!("Remove sensitive path {p}"))
-                                .clicked()
-                            {
-                                rem_path = Some(idx);
+                                        .padding(egui::vec2(7.0, 2.0))
+                                        .accessible_label("Save sensitive path"),
+                                    )
+                                    .clicked();
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                            .font_size(11.0)
+                                            .corner_radius(6)
+                                            .padding(egui::vec2(7.0, 2.0))
+                                            .accessible_label("Cancel sensitive path edit"),
+                                    )
+                                    .clicked()
+                                {
+                                    cancel_edit_path = true;
+                                } else if enter || save_clicked {
+                                    let trimmed = state.editing_path_buf.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        save_edit_path = Some((idx, trimmed));
+                                    }
+                                }
+                            } else {
+                                ui.label(RichText::new(p).monospace().size(12.0));
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("repo_path_actions", sel_id, idx),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        if ui
+                                            .add_enabled(
+                                                idx > 0,
+                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(20.0, 20.0))
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Move sensitive path {} up",
+                                                        idx + 1
+                                                    )),
+                                            )
+                                            .on_hover_text("Move path up")
+                                            .clicked()
+                                        {
+                                            move_path_up = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                idx + 1 < path_count,
+                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(20.0, 20.0))
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Move sensitive path {} down",
+                                                        idx + 1
+                                                    )),
+                                            )
+                                            .on_hover_text("Move path down")
+                                            .clicked()
+                                        {
+                                            move_path_down = Some(idx);
+                                        }
+                                        if ui
+                                            .add(
+                                                StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                                    .font_size(10.5)
+                                                    .text_color(tokens.text_muted)
+                                                    .selected_accent(tokens.accent_primary)
+                                                    .corner_radius(6)
+                                                    .padding(egui::vec2(6.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Edit sensitive path {p}"
+                                                    )),
+                                            )
+                                            .on_hover_text("Edit sensitive path")
+                                            .clicked()
+                                        {
+                                            start_edit_path = Some(idx);
+                                        }
+                                        let del_resp = ui
+                                            .add(
+                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .selected_accent(tokens.accent_coral)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(20.0, 20.0))
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Remove sensitive path {p}"
+                                                    )),
+                                            )
+                                            .on_hover_text(format!("Delete sensitive path {p}"));
+                                        if del_resp.clicked() {
+                                            actions.request_delete = Some(
+                                                DeleteRequest::new(
+                                                    DeleteTarget::RepoSensitivePath {
+                                                        repo_id: sel_id,
+                                                        index: idx,
+                                                    },
+                                                    "Delete sensitive path?",
+                                                    p,
+                                                    "Remove this sensitive path from the repository profile?",
+                                                )
+                                                .with_restore_focus(del_resp.id),
+                                            );
+                                        }
+                                    },
+                                );
                             }
-                            ui.label(RichText::new(p).monospace().size(12.0));
                         });
                     }
-                    if let Some(idx) = rem_path {
-                        repo.sensitive_paths.remove(idx);
+                    if cancel_edit_path {
+                        state.editing_path_idx = None;
+                        state.editing_path_buf.clear();
+                    } else if let Some((idx, updated)) = save_edit_path
+                        && idx < repo.sensitive_paths.len()
+                    {
+                        repo.sensitive_paths[idx] = updated;
+                        state.editing_path_idx = None;
+                        state.editing_path_buf.clear();
+                        actions.dirty = true;
+                    }
+                    if let Some(idx) = start_edit_path
+                        && idx < repo.sensitive_paths.len()
+                    {
+                        state.clear_inline_editors();
+                        state.editing_path_idx = Some(idx);
+                        state.editing_path_buf = repo.sensitive_paths[idx].clone();
+                    }
+                    if let Some(idx) = move_path_up
+                        && idx > 0
+                        && idx < repo.sensitive_paths.len()
+                    {
+                        repo.sensitive_paths.swap(idx, idx - 1);
+                        if let Some(e) = state.editing_path_idx {
+                            if e == idx {
+                                state.editing_path_idx = Some(idx - 1);
+                            } else if e == idx - 1 {
+                                state.editing_path_idx = Some(idx);
+                            }
+                        }
+                        actions.dirty = true;
+                    } else if let Some(idx) = move_path_down
+                        && idx + 1 < repo.sensitive_paths.len()
+                    {
+                        repo.sensitive_paths.swap(idx, idx + 1);
+                        if let Some(e) = state.editing_path_idx {
+                            if e == idx {
+                                state.editing_path_idx = Some(idx + 1);
+                            } else if e == idx + 1 {
+                                state.editing_path_idx = Some(idx);
+                            }
+                        }
                         actions.dirty = true;
                     }
                     ui.horizontal(|ui| {
@@ -631,39 +1026,239 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Custom {{VARS}}
+                    if state
+                        .editing_var_idx
+                        .is_some_and(|i| i >= repo.custom_vars.len())
+                    {
+                        state.editing_var_idx = None;
+                        state.editing_var_key.clear();
+                        state.editing_var_value.clear();
+                    }
                     ui.label(
                         RichText::new("Custom {{VARS}}")
                             .size(11.5)
                             .color(tokens.text_secondary),
                     );
-                    let mut rem_var = None;
+                    let var_count = repo.custom_vars.len();
+                    let mut move_var_up = None;
+                    let mut move_var_down = None;
+                    let mut start_edit_var = None;
+                    let mut save_edit_var: Option<(usize, String, String)> = None;
+                    let mut cancel_edit_var = false;
                     for (idx, v) in repo.custom_vars.iter().enumerate() {
+                        let is_editing = state.editing_var_idx == Some(idx);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if is_editing {
+                                let k_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut state.editing_var_key)
+                                        .id_salt(("repo_edit_var_k", sel_id, idx))
+                                        .hint_text("KEY")
+                                        .desired_width(110.0),
+                                );
+                                k_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::TextInput,
+                                        ui.is_enabled(),
+                                        "Edit variable key",
+                                    )
+                                });
+                                enhance_standard_focus(ui, &k_resp, 6, tokens);
+                                ui.label("=");
+                                let v_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut state.editing_var_value)
+                                        .id_salt(("repo_edit_var_v", sel_id, idx))
+                                        .hint_text("VALUE")
+                                        .desired_width(160.0),
+                                );
+                                v_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::TextInput,
+                                        ui.is_enabled(),
+                                        "Edit variable value",
+                                    )
+                                });
+                                enhance_standard_focus(ui, &v_resp, 6, tokens);
+                                let enter = (k_resp.lost_focus() || v_resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let save_clicked = ui
+                                    .add_enabled(
+                                        !state.editing_var_key.trim().is_empty(),
+                                        StyledButton::new(
+                                            tokens,
+                                            "Save",
+                                            ButtonTone::SoftAccent(tokens.accent_primary),
+                                        )
                                         .font_size(11.0)
-                                        .text_color(tokens.text_muted)
-                                        .selected_accent(tokens.accent_coral)
                                         .corner_radius(6)
-                                        .min_size(egui::vec2(20.0, 20.0))
-                                        .padding(egui::vec2(4.0, 1.0))
-                                        .accessible_label(format!("Remove variable {}", v.key)),
-                                )
-                                .on_hover_text(format!("Remove variable {}", v.key))
-                                .clicked()
-                            {
-                                rem_var = Some(idx);
+                                        .padding(egui::vec2(7.0, 2.0))
+                                        .accessible_label("Save variable"),
+                                    )
+                                    .clicked();
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                            .font_size(11.0)
+                                            .corner_radius(6)
+                                            .padding(egui::vec2(7.0, 2.0))
+                                            .accessible_label("Cancel variable edit"),
+                                    )
+                                    .clicked()
+                                {
+                                    cancel_edit_var = true;
+                                } else if enter || save_clicked {
+                                    let k = state.editing_var_key.trim().to_string();
+                                    let val = state.editing_var_value.trim().to_string();
+                                    if !k.is_empty() {
+                                        save_edit_var = Some((idx, k, val));
+                                    }
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("{{{{{}}}}} = {}", v.key, v.value))
+                                        .monospace()
+                                        .size(12.0),
+                                );
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("repo_var_actions", sel_id, idx),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        if ui
+                                            .add_enabled(
+                                                idx > 0,
+                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(20.0, 20.0))
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Move variable {} up",
+                                                        v.key
+                                                    )),
+                                            )
+                                            .on_hover_text("Move variable up")
+                                            .clicked()
+                                        {
+                                            move_var_up = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                idx + 1 < var_count,
+                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(20.0, 20.0))
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Move variable {} down",
+                                                        v.key
+                                                    )),
+                                            )
+                                            .on_hover_text("Move variable down")
+                                            .clicked()
+                                        {
+                                            move_var_down = Some(idx);
+                                        }
+                                        if ui
+                                            .add(
+                                                StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                                    .font_size(10.5)
+                                                    .text_color(tokens.text_muted)
+                                                    .selected_accent(tokens.accent_primary)
+                                                    .corner_radius(6)
+                                                    .padding(egui::vec2(6.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Edit variable {}",
+                                                        v.key
+                                                    )),
+                                            )
+                                            .on_hover_text("Edit variable")
+                                            .clicked()
+                                        {
+                                            start_edit_var = Some(idx);
+                                        }
+                                        let del_resp = ui
+                                            .add(
+                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .text_color(tokens.text_muted)
+                                                    .selected_accent(tokens.accent_coral)
+                                                    .corner_radius(6)
+                                                    .min_size(egui::vec2(20.0, 20.0))
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Remove variable {}",
+                                                        v.key
+                                                    )),
+                                            )
+                                            .on_hover_text(format!("Delete variable {}", v.key));
+                                        if del_resp.clicked() {
+                                            actions.request_delete = Some(
+                                                DeleteRequest::new(
+                                                    DeleteTarget::RepoCustomVar {
+                                                        repo_id: sel_id,
+                                                        index: idx,
+                                                    },
+                                                    "Delete custom variable?",
+                                                    format!("{{{{{}}}}} = {}", v.key, v.value),
+                                                    "Remove this custom variable from the repository profile?",
+                                                )
+                                                .with_restore_focus(del_resp.id),
+                                            );
+                                        }
+                                    },
+                                );
                             }
-                            ui.label(
-                                RichText::new(format!("{{{{{}}}}} = {}", v.key, v.value))
-                                    .monospace()
-                                    .size(12.0),
-                            );
                         });
                     }
-                    if let Some(idx) = rem_var {
-                        repo.custom_vars.remove(idx);
+                    if cancel_edit_var {
+                        state.editing_var_idx = None;
+                        state.editing_var_key.clear();
+                        state.editing_var_value.clear();
+                    } else if let Some((idx, k, val)) = save_edit_var
+                        && idx < repo.custom_vars.len()
+                    {
+                        repo.custom_vars[idx] = RepoVar { key: k, value: val };
+                        state.editing_var_idx = None;
+                        state.editing_var_key.clear();
+                        state.editing_var_value.clear();
+                        actions.dirty = true;
+                    }
+                    if let Some(idx) = start_edit_var
+                        && idx < repo.custom_vars.len()
+                    {
+                        state.clear_inline_editors();
+                        state.editing_var_idx = Some(idx);
+                        state.editing_var_key = repo.custom_vars[idx].key.clone();
+                        state.editing_var_value = repo.custom_vars[idx].value.clone();
+                    }
+                    if let Some(idx) = move_var_up
+                        && idx > 0
+                        && idx < repo.custom_vars.len()
+                    {
+                        repo.custom_vars.swap(idx, idx - 1);
+                        if let Some(e) = state.editing_var_idx {
+                            if e == idx {
+                                state.editing_var_idx = Some(idx - 1);
+                            } else if e == idx - 1 {
+                                state.editing_var_idx = Some(idx);
+                            }
+                        }
+                        actions.dirty = true;
+                    } else if let Some(idx) = move_var_down
+                        && idx + 1 < repo.custom_vars.len()
+                    {
+                        repo.custom_vars.swap(idx, idx + 1);
+                        if let Some(e) = state.editing_var_idx {
+                            if e == idx {
+                                state.editing_var_idx = Some(idx + 1);
+                            } else if e == idx + 1 {
+                                state.editing_var_idx = Some(idx);
+                            }
+                        }
                         actions.dirty = true;
                     }
                     ui.horizontal(|ui| {
@@ -784,72 +1379,30 @@ pub fn render_simple_repos(
                         }
 
                         right_aligned_horizontal(ui, "repos_delete_actions", |ui| {
-                            if state.confirm_delete {
-                                let confirm_t = entrance_progress(
-                                    ui.ctx(),
-                                    egui::Id::unique((
-                                        "repos_confirm_delete_enter",
-                                        state.confirm_delete_gen,
-                                    )),
-                                    DURATION_FAST,
-                                );
-                                with_slide_fade(ui, confirm_t, egui::vec2(10.0, 0.0), |ui| {
-                                    ui.horizontal(|ui| {
-                                        let cancel_resp = ui.add(
-                                            StyledButton::new(
-                                                tokens,
-                                                "Cancel",
-                                                ButtonTone::Secondary,
-                                            )
-                                            .font_size(11.5)
-                                            .corner_radius(7),
-                                        );
-                                        claim_focus_slot(
-                                            ui,
-                                            &cancel_resp,
-                                            FOCUS_SLOT_DELETE_REPO_CANCEL,
-                                        );
-                                        if cancel_resp.clicked() {
-                                            state.confirm_delete = false;
-                                            request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO);
-                                        }
-                                        if ui
-                                            .add(
-                                                StyledButton::new(
-                                                    tokens,
-                                                    "Confirm Delete",
-                                                    ButtonTone::SolidAccent(tokens.accent_coral),
-                                                )
-                                                .font_size(11.5)
-                                                .strong()
-                                                .corner_radius(7),
-                                            )
-                                            .clicked()
-                                        {
-                                            delete_now = true;
-                                        }
-                                    });
-                                });
-                            } else {
-                                let del_resp = ui
-                                    .add_enabled(
-                                        can_delete_repo,
-                                        StyledButton::new(
-                                            tokens,
-                                            "Delete Repo",
-                                            ButtonTone::SoftAccent(tokens.accent_coral),
-                                        )
-                                        .font_size(11.5)
-                                        .corner_radius(7),
+                            let del_resp = ui
+                                .add_enabled(
+                                    can_delete_repo,
+                                    StyledButton::new(
+                                        tokens,
+                                        "Delete Repo",
+                                        ButtonTone::SoftAccent(tokens.accent_coral),
                                     )
-                                    .on_disabled_hover_text("At least one repo is required.");
-                                claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
-                                if del_resp.clicked() {
-                                    state.confirm_delete = true;
-                                    state.confirm_delete_gen =
-                                        state.confirm_delete_gen.wrapping_add(1);
-                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DELETE_REPO_CANCEL);
-                                }
+                                    .font_size(11.5)
+                                    .corner_radius(7),
+                                )
+                                .on_disabled_hover_text("At least one repo is required.");
+                            claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
+                            if del_resp.clicked() {
+                                actions.request_delete = Some(
+                                    DeleteRequest::new(
+                                        DeleteTarget::Repo { repo_id: sel_id },
+                                        "Delete repository?",
+                                        &repo.name,
+                                        "PR reviews linked to this repo will keep their checks but lose their repo link.",
+                                    )
+                                    .with_restore_focus(del_resp.id)
+                                    .with_restore_focus_slot(FOCUS_SLOT_DELETE_REPO),
+                                );
                             }
                         });
                     });
@@ -866,20 +1419,6 @@ pub fn render_simple_repos(
             "Restored sample repos & templates".to_string(),
             tokens.accent_sky,
         ));
-    }
-
-    if delete_now && data.repos.len() > 1 {
-        data.repos.retain(|r| r.id != sel_id);
-        for m in &mut data.missions {
-            if m.repo_id == Some(sel_id) {
-                m.repo_id = None;
-            }
-        }
-        state.selected_repo_id = data.repos.first().map(|r| r.id);
-        state.confirm_delete = false;
-        request_form_entry_focus(ui.ctx());
-        actions.dirty = true;
-        actions.toast = Some(("Deleted repo".to_string(), tokens.accent_coral));
     }
 
     actions

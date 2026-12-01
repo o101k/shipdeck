@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::mcp::daemon::ServerStatus;
 use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
+use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_rect, click_pulse,
     paint_click_ring, paint_left_accent_bar, paint_pulsing_status_dot, transition_progress,
@@ -14,8 +15,9 @@ use super::motion::{
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, calm_status_label, claim_focus_slot, finalize_interactive_response,
-    handle_horizontal_group_arrows, set_focus_region_bounds, shortcut_label, status_color,
+    ButtonTone, StyledButton, calm_status_label, claim_focus_slot, consume_escape_in_workspace,
+    enhance_standard_focus, finalize_interactive_response, handle_horizontal_group_arrows,
+    right_aligned_horizontal, set_focus_region_bounds, shortcut_label, status_color,
 };
 
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
@@ -29,10 +31,32 @@ pub enum SidebarFilter {
     All,
 }
 
+#[derive(Default)]
+pub struct LeftRailState {
+    pub renaming_mission_id: Option<Uuid>,
+    pub rename_buf: String,
+    rename_just_started: bool,
+}
+
+impl LeftRailState {
+    pub fn start_rename(&mut self, mission: &Mission) {
+        self.renaming_mission_id = Some(mission.id);
+        self.rename_buf = mission.title.clone();
+        self.rename_just_started = true;
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.renaming_mission_id = None;
+        self.rename_buf.clear();
+        self.rename_just_started = false;
+    }
+}
+
 pub struct LeftRailActions {
     pub new_pr_review: bool,
     pub select_mission: Option<Uuid>,
-    pub delete_mission: Option<Uuid>,
+    pub rename_mission: Option<(Uuid, String)>,
+    pub request_delete: Option<DeleteRequest>,
     pub open_repos: bool,
     pub open_templates: bool,
     pub open_mcp: bool,
@@ -47,6 +71,7 @@ pub fn render_left_rail(
     templates: &[OrchestrationTemplate],
     selected_mission_id: Option<Uuid>,
     filter: &mut SidebarFilter,
+    state: &mut LeftRailState,
     in_repos_view: bool,
     in_templates_view: bool,
     in_mcp_view: bool,
@@ -55,11 +80,18 @@ pub fn render_left_rail(
     let mut actions = LeftRailActions {
         new_pr_review: false,
         select_mission: None,
-        delete_mission: None,
+        rename_mission: None,
+        request_delete: None,
         open_repos: false,
         open_templates: false,
         open_mcp: false,
     };
+
+    if let Some(renaming_id) = state.renaming_mission_id
+        && !missions.iter().any(|m| m.id == renaming_id)
+    {
+        state.cancel_rename();
+    }
 
     let panel_resp = Panel::left("squaddeck_left_rail")
         .exact_size(250.0)
@@ -365,6 +397,7 @@ pub fn render_left_rail(
                                 // Show the PR as selected in the sidebar only when it is actively
                                 // displayed in the central panel (not when viewing Repos / Templates / MCP Server).
                                 let is_selected = displayed_mission_id == Some(mission.id);
+                                let is_renaming = state.renaming_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
                                 let is_live_status = matches!(
                                     mission.status,
@@ -378,7 +411,7 @@ pub fn render_left_rail(
                                     .map(|r| r.name.as_str())
                                     .unwrap_or("Pick repo");
                                 let status_text = calm_status_label(mission.status);
-                                let title_color = if is_selected {
+                                let title_color = if is_selected || is_renaming {
                                     tokens.text_primary
                                 } else {
                                     blend_color(tokens.text_secondary, tokens.text_primary, 0.5)
@@ -388,7 +421,7 @@ pub fn render_left_rail(
                                 let mut prepared = Frame::new()
                                     .fill(Color32::TRANSPARENT)
                                     .stroke(Stroke::new(
-                                        if is_selected { 1.6 } else { 1.0 },
+                                        if is_selected || is_renaming { 1.6 } else { 1.0 },
                                         Color32::TRANSPARENT,
                                     ))
                                     .corner_radius(radius)
@@ -404,9 +437,189 @@ pub fn render_left_rail(
                                     .content_ui
                                     .set_min_width(prepared.content_ui.available_width());
 
+                                if is_renaming {
+                                    let esc_pressed = consume_escape_in_workspace(&prepared.content_ui);
+                                    let mut save_clicked = false;
+                                    let mut cancel_clicked = false;
+                                    let mut enter_pressed = false;
+
+                                    // Line 1: status dot + inline PR name TextEdit
+                                    prepared.content_ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(8.0, 14.0),
+                                            Sense::hover(),
+                                        );
+                                        paint_pulsing_status_dot(
+                                            ui,
+                                            dot_rect.center(),
+                                            3.6,
+                                            s_color,
+                                            is_live_status,
+                                        );
+                                        let edit_resp = ui.add(
+                                            egui::TextEdit::singleline(&mut state.rename_buf)
+                                                .id_salt(("left_rail_pr_rename", mission.id))
+                                                .hint_text("PR name...")
+                                                .desired_width(f32::INFINITY)
+                                                .margin(Margin::symmetric(6, 3)),
+                                        );
+                                        edit_resp.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::TextInput,
+                                                ui.is_enabled(),
+                                                "PR name",
+                                            )
+                                        });
+                                        enhance_standard_focus(ui, &edit_resp, 5, tokens);
+                                        if state.rename_just_started {
+                                            edit_resp.request_focus();
+                                            state.rename_just_started = false;
+                                        }
+                                        if edit_resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                        {
+                                            enter_pressed = true;
+                                        }
+                                    });
+
+                                    prepared.content_ui.add_space(5.0);
+
+                                    // Inline Save / Cancel controls
+                                    prepared.content_ui.horizontal(|ui| {
+                                        right_aligned_horizontal(
+                                            ui,
+                                            ("left_rail_pr_rename_actions", mission.id),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if ui
+                                                    .add(
+                                                        StyledButton::new(
+                                                            tokens,
+                                                            "Cancel",
+                                                            ButtonTone::Secondary,
+                                                        )
+                                                        .font_size(10.5)
+                                                        .corner_radius(6)
+                                                        .padding(egui::vec2(7.0, 2.0))
+                                                        .accessible_label("Cancel PR rename"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    cancel_clicked = true;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        StyledButton::new(
+                                                            tokens,
+                                                            "Save",
+                                                            ButtonTone::SoftAccent(
+                                                                tokens.accent_primary,
+                                                            ),
+                                                        )
+                                                        .font_size(10.5)
+                                                        .strong()
+                                                        .selected(true)
+                                                        .corner_radius(6)
+                                                        .padding(egui::vec2(8.0, 2.0))
+                                                        .accessible_label("Save PR name"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    save_clicked = true;
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                    prepared.content_ui.add_space(5.0);
+
+                                    // Line 2: repo name pill + calm status label
+                                    prepared.content_ui.horizontal(|ui| {
+                                        Frame::new()
+                                            .fill(tokens.bg_input)
+                                            .stroke(Stroke::new(
+                                                0.8,
+                                                color_with_alpha(
+                                                    tokens.accent_primary,
+                                                    if tokens.is_dark { 95 } else { 75 },
+                                                ),
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(repo_name)
+                                                            .size(10.5)
+                                                            .color(tokens.text_secondary),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            });
+
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(status_text)
+                                                            .size(10.5)
+                                                            .strong()
+                                                            .color(s_color),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            },
+                                        );
+                                    });
+
+                                    let outer_rect =
+                                        prepared.frame.outer_rect(prepared.content_ui.min_rect());
+                                    let card_rect =
+                                        ui.allocate_rect(outer_rect, Sense::empty()).rect;
+                                    prepared.frame.fill = blend_color(
+                                        tokens.bg_surface_elevated,
+                                        tokens.accent_primary,
+                                        if tokens.is_dark { 0.24 } else { 0.15 },
+                                    );
+                                    prepared.frame.stroke =
+                                        Stroke::new(1.6, tokens.accent_primary);
+                                    prepared.frame.shadow = Shadow {
+                                        offset: [0, 2],
+                                        blur: 10,
+                                        spread: 0,
+                                        color: color_with_alpha(
+                                            tokens.accent_primary,
+                                            if tokens.is_dark { 46 } else { 28 },
+                                        ),
+                                    };
+                                    prepared.paint(ui);
+                                    paint_left_accent_bar(
+                                        ui.painter(),
+                                        card_rect,
+                                        tokens.accent_primary,
+                                        1.0,
+                                    );
+
+                                    if esc_pressed || cancel_clicked {
+                                        state.cancel_rename();
+                                    } else if save_clicked || enter_pressed {
+                                        actions.rename_mission = Some((
+                                            mission.id,
+                                            state.rename_buf.trim().to_string(),
+                                        ));
+                                        state.cancel_rename();
+                                    }
+
+                                    ui.add_space(6.0);
+                                    continue;
+                                }
+
+                                let mut rename_slot_rect = None;
                                 let mut delete_slot_rect = None;
 
-                                // Line 1: colored status dot + 1-line title (+ reserved slot for delete × when selected)
+                                // Line 1: colored status dot + 1-line title (+ reserved slots for rename & delete when selected)
                                 prepared.content_ui.horizontal(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 14.0),
@@ -424,11 +637,18 @@ pub fn render_left_rail(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                let (slot, _) = ui.allocate_exact_size(
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                let (del_slot, _) = ui.allocate_exact_size(
                                                     egui::vec2(20.0, 20.0),
                                                     Sense::hover(),
                                                 );
-                                                delete_slot_rect = Some(slot);
+                                                delete_slot_rect = Some(del_slot);
+
+                                                let (ren_slot, _) = ui.allocate_exact_size(
+                                                    egui::vec2(32.0, 20.0),
+                                                    Sense::hover(),
+                                                );
+                                                rename_slot_rect = Some(ren_slot);
 
                                                 ui.with_layout(
                                                     egui::Layout::left_to_right(
@@ -621,10 +841,39 @@ pub fn render_left_rail(
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render the delete button AFTER the card interaction via `new_child`
-                                // so it sits on top in hit-testing, follows the card cleanly in Tab order,
-                                // and does NOT rewind the parent Ui's vertical cursor (unlike `ui.put`).
-                                let mut delete_clicked = false;
+                                // Render inline Rename and Delete buttons AFTER the card interaction
+                                // via `new_child` so they sit on top in hit-testing, follow the card
+                                // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
+                                let mut rename_clicked = false;
+                                if let Some(slot) = rename_slot_rect {
+                                    let mut ren_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(slot).layout(
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::TopDown,
+                                            ),
+                                        ),
+                                    );
+                                    ren_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                                    let ren_resp = ren_ui
+                                        .add(
+                                            StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                                .font_size(10.5)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_primary)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(32.0, 20.0))
+                                                .padding(egui::vec2(4.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Rename PR review: {title_text}"
+                                                )),
+                                        )
+                                        .on_hover_text("Rename PR (or double-click)");
+                                    if ren_resp.clicked() {
+                                        rename_clicked = true;
+                                    }
+                                }
+
+                                let mut delete_clicked_id = None;
                                 if let Some(slot) = delete_slot_rect {
                                     let mut del_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
@@ -649,13 +898,29 @@ pub fn render_left_rail(
                                         )
                                         .on_hover_text("Delete PR review");
                                     if del_resp.clicked() {
-                                        delete_clicked = true;
+                                        delete_clicked_id = Some(del_resp.id);
                                     }
                                 }
 
-                                if delete_clicked {
-                                    actions.delete_mission = Some(mission.id);
+                                if let Some(del_id) = delete_clicked_id {
+                                    actions.request_delete = Some(
+                                        DeleteRequest::new(
+                                            DeleteTarget::Mission {
+                                                mission_id: mission.id,
+                                            },
+                                            "Delete PR review?",
+                                            &title_text,
+                                            "This PR review, its checks, and any PR-only squads will be permanently removed.",
+                                        )
+                                        .with_restore_focus(del_id),
+                                    );
+                                } else if rename_clicked || card_resp.double_clicked() {
+                                    actions.select_mission = Some(mission.id);
+                                    state.start_rename(mission);
                                 } else if card_resp.clicked() {
+                                    if state.renaming_mission_id.is_some() {
+                                        state.cancel_rename();
+                                    }
                                     actions.select_mission = Some(mission.id);
                                 }
                                 ui.add_space(6.0);

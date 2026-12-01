@@ -42,9 +42,15 @@ pub struct StepListConfig<'a> {
     pub empty_message: &'a str,
 }
 
+pub struct StepDeleteClick {
+    pub step_id: Uuid,
+    pub step_name: String,
+    pub trigger_id: egui::Id,
+}
+
 pub struct StepListOutcome {
     pub dirty: bool,
-    pub removed_step_id: Option<Uuid>,
+    pub request_delete_step: Option<StepDeleteClick>,
     pub toast: Option<(String, Color32)>,
 }
 
@@ -108,7 +114,7 @@ pub fn render_squad_steps_list(
 ) -> StepListOutcome {
     let mut outcome = StepListOutcome {
         dirty: false,
-        removed_step_id: None,
+        request_delete_step: None,
         toast: None,
     };
 
@@ -117,7 +123,6 @@ pub fn render_squad_steps_list(
     ordered_indices.sort_by_key(|&i| steps[i].wave);
 
     let mut duplicate_step_idx: Option<usize> = None;
-    let mut delete_step_idx: Option<usize> = None;
 
     if ordered_indices.is_empty() {
         Frame::new()
@@ -667,19 +672,21 @@ pub fn render_squad_steps_list(
                                         duplicate_step_idx = Some(idx);
                                     }
 
-                                    if ui
-                                        .add(
-                                            StyledButton::new(
-                                                tokens,
-                                                "Delete Agent",
-                                                ButtonTone::SoftAccent(tokens.accent_coral),
-                                            )
-                                            .font_size(11.5)
-                                            .corner_radius(6),
+                                    let del_agent_resp = ui.add(
+                                        StyledButton::new(
+                                            tokens,
+                                            "Delete Agent",
+                                            ButtonTone::SoftAccent(tokens.accent_coral),
                                         )
-                                        .clicked()
-                                    {
-                                        delete_step_idx = Some(idx);
+                                        .font_size(11.5)
+                                        .corner_radius(6),
+                                    );
+                                    if del_agent_resp.clicked() {
+                                        outcome.request_delete_step = Some(StepDeleteClick {
+                                            step_id: step.id,
+                                            step_name: step.name.clone(),
+                                            trigger_id: del_agent_resp.id,
+                                        });
                                     }
                                 });
                             },
@@ -699,18 +706,6 @@ pub fn render_squad_steps_list(
         request_focus_slot(ui.ctx(), config.focus_slot_agent_name);
         steps.push(dup);
         outcome.dirty = true;
-    }
-    if let Some(r_idx) = delete_step_idx {
-        let removed = steps.remove(r_idx);
-        if *state.expanded_step_id == Some(removed.id) {
-            *state.expanded_step_id = None;
-        }
-        if let Some(disabled_ids) = disabled_step_ids.as_mut() {
-            disabled_ids.retain(|id| *id != removed.id);
-        }
-        outcome.removed_step_id = Some(removed.id);
-        outcome.dirty = true;
-        outcome.toast = Some((format!("Removed {}", removed.name), tokens.accent_coral));
     }
 
     outcome
