@@ -3345,7 +3345,7 @@ fn new_pr_mode_modal_confirmation_cancel_and_keyboard_navigation() {
         .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
     harness.key_press(egui::Key::K);
     harness.run();
-    harness.state_mut().command_palette.query = "New PR Review".to_string();
+    harness.state_mut().command_palette.query = "New PR Review (Step 1)".to_string();
     harness.step();
     harness.key_press(egui::Key::Enter);
     harness.run();
