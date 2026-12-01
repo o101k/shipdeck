@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
 use crate::model::{
-    AutonomyLevel, FindingSeverity, FocusChip, MissionStatus, OutputTab, RepoProfile,
+    AutonomyLevel, FindingSeverity, FocusChip, Mission, MissionStatus, OutputTab, RepoProfile,
     ReportVerdict, format_model_effort_summary,
 };
 use crate::storage::AppData;
@@ -18,6 +18,10 @@ use super::motion::{
 use super::rich_editor::{
     RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
     starts_with_structured_block,
+};
+use super::squad_editor::{
+    StepListConfig, StepListState, render_add_agent_buttons, render_squad_steps_list,
+    step_edit_btn_id,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
@@ -32,6 +36,12 @@ const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
 const FOCUS_SLOT_ADD_REPO_NAME: &str = "wizard_add_repo_name";
 const FOCUS_SLOT_SUBAGENTS_TOGGLE: &str = "wizard_subagents_toggle";
 const FOCUS_SLOT_SUBAGENTS_FIRST: &str = "wizard_subagents_first";
+const PR_SQUAD_STEP_ID_PREFIX: &str = "wizard_pr_squad_step";
+const FOCUS_SLOT_PR_SQUAD_TOGGLE: &str = "wizard_pr_squad_toggle";
+const FOCUS_SLOT_PR_SQUAD_NAME: &str = "wizard_pr_squad_name";
+const FOCUS_SLOT_PR_SQUAD_AGENT_NAME: &str = "wizard_pr_squad_agent_name";
+const FOCUS_SLOT_PR_SQUAD_DELETE: &str = "wizard_pr_squad_delete";
+const FOCUS_SLOT_PR_SQUAD_DELETE_CANCEL: &str = "wizard_pr_squad_delete_cancel";
 
 fn step_note_btn_id(step_id: Uuid) -> egui::Id {
     egui::Id::unique(("wizard_step_note_btn", step_id))
@@ -75,11 +85,27 @@ pub struct WizardState {
     pub new_extra_check: String,
     pub customize_subagents_open: bool,
     pub expanded_step_note: Option<(Uuid, Uuid)>,
+    pub pr_squad_editor_open: bool,
+    pub expanded_local_step_id: Option<Uuid>,
+    pub local_step_advanced_open: bool,
+    pub local_squad_directive_open: bool,
+    pub confirm_delete_local_squad: bool,
+    confirm_delete_local_gen: u64,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
     extra_check_add_gen: u64,
     last_added_check_idx: Option<usize>,
+}
+
+impl WizardState {
+    pub fn reset_step2_editors(&mut self) {
+        self.expanded_step_note = None;
+        self.expanded_local_step_id = None;
+        self.local_step_advanced_open = false;
+        self.local_squad_directive_open = false;
+        self.confirm_delete_local_squad = false;
+    }
 }
 
 pub struct WizardActions {
@@ -188,7 +214,8 @@ pub fn render_wizard(
     let mission_changed = prev_mission.is_some() && prev_mission != Some(mission_id);
     if mission_changed {
         state.step_slide_dir = 0.0;
-        state.expanded_step_note = None;
+        state.reset_step2_editors();
+        state.pr_squad_editor_open = false;
     } else if let Some(prev) = prev_step
         && prev != step
     {
@@ -568,13 +595,17 @@ fn render_step1_repo(
                         let mission = &mut data.missions[m_idx];
                         let repo_changed = mission.repo_id != Some(repo.id);
                         mission.repo_id = Some(repo.id);
+                        let has_local_tpl = mission
+                            .template_id
+                            .is_some_and(|tid| mission.is_local_template(tid));
                         if mission.template_id.is_none()
-                            || (repo_changed && repo.default_template_id.is_some())
+                            || (repo_changed && !has_local_tpl && repo.default_template_id.is_some())
                         {
                             mission.template_id = repo
                                 .default_template_id
                                 .or_else(|| data.templates.first().map(|t| t.id));
-                            state.expanded_step_note = None;
+                            state.reset_step2_editors();
+                            state.pr_squad_editor_open = false;
                         }
                         actions.dirty = true;
                         actions.next_step = Some(WizardStep::Step2Checks);
@@ -796,6 +827,7 @@ fn render_step2_checks(
     actions: &mut WizardActions,
 ) {
     let templates_snapshot = data.templates.clone();
+    let blueprints_snapshot = data.blueprints.clone();
     let mission = &mut data.missions[m_idx];
 
     section_card(ui, tokens, |ui| {
@@ -809,20 +841,52 @@ fn render_step2_checks(
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Pick a review template, tap any extra focus areas, and add specific checks. Your agent auto-detects the branch, diff, and PR from your workspace.",
+                "Pick or customize a review squad for this PR, tap extra focus areas, and add specific checks. Your agent auto-detects the branch, diff, and PR from your workspace.",
             )
             .size(12.5)
             .color(tokens.text_secondary),
         );
         ui.add_space(10.0);
 
-        // 1. Choose a Template (Review Squad)
-        ui.label(
-            RichText::new("1. Choose a Template (Review Squad)")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
+        // 1. Choose a Template (Review Squad) + direct "+ New PR Squad" action
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("1. Choose a Template (Review Squad)")
+                    .size(12.5)
+                    .strong()
+                    .color(tokens.text_secondary),
+            );
+            right_aligned_horizontal(ui, "wizard_step2_tpl_header_actions", |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(
+                            tokens,
+                            "+ New PR Squad",
+                            ButtonTone::SoftAccent(tokens.accent_mint),
+                        )
+                        .font_size(11.5)
+                        .strong()
+                        .corner_radius(7)
+                        .padding(egui::vec2(9.0, 4.0)),
+                    )
+                    .on_hover_text(
+                        "Create a new review squad/template for this PR only — does not modify My Templates",
+                    )
+                    .clicked()
+                {
+                    mission.add_new_local_template(String::new(), String::new());
+                    state.reset_step2_editors();
+                    state.customize_subagents_open = false;
+                    state.pr_squad_editor_open = true;
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_NAME);
+                    actions.dirty = true;
+                    actions.toast = Some((
+                        "Created PR-only squad — customize it right here".to_string(),
+                        tokens.accent_mint,
+                    ));
+                }
+            });
+        });
         ui.add_space(6.0);
 
         for (pair_idx, pair) in templates_snapshot.chunks(2).enumerate() {
@@ -887,7 +951,8 @@ fn render_step2_checks(
                     }
                     if card_resp.clicked() && mission.template_id != Some(tpl.id) {
                         mission.template_id = Some(tpl.id);
-                        state.expanded_step_note = None;
+                        state.reset_step2_editors();
+                        state.pr_squad_editor_open = false;
                         actions.dirty = true;
                     }
                 }
@@ -895,8 +960,504 @@ fn render_step2_checks(
             ui.add_space(4.0);
         }
 
-        // Collapsible per-PR subagent customization for the selected squad
-        if let Some(tpl) = mission
+        // PR-only custom squads/templates created directly on this PR
+        if !mission.local_templates.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("This PR's Custom Squads (PR-only)")
+                    .size(11.5)
+                    .strong()
+                    .color(tokens.accent_mint),
+            );
+            ui.add_space(4.0);
+            let local_cards: Vec<(Uuid, String, String, usize)> = mission
+                .local_templates
+                .iter()
+                .map(|t| (t.id, t.name.clone(), t.description.clone(), t.steps.len()))
+                .collect();
+            for pair in local_cards.chunks(2) {
+                ui.columns(2, |cols| {
+                    for (col_idx, (id, name, desc, step_count)) in pair.iter().enumerate() {
+                        let ui = &mut cols[col_idx];
+                        let is_selected = mission.template_id == Some(*id);
+                        let display_name = if name.trim().is_empty() {
+                            "Untitled PR Squad"
+                        } else {
+                            name.as_str()
+                        };
+                        let card_resp = interactive_card(
+                            ui,
+                            tokens,
+                            InteractiveCardStyle::new(tokens.accent_mint)
+                                .selected(is_selected)
+                                .corner_radius(10)
+                                .inner_margin(Margin::symmetric(11, 8)),
+                            &format!("Select PR Squad: {display_name}"),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(display_name)
+                                                .size(13.0)
+                                                .strong()
+                                                .color(tokens.text_primary),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let count_label = format!("{step_count} agents");
+                                            badge_pill(
+                                                ui,
+                                                &count_label,
+                                                if is_selected {
+                                                    tokens.accent_mint
+                                                } else {
+                                                    tokens.accent_sky
+                                                },
+                                            );
+                                            badge_pill(ui, "PR Only", tokens.accent_mint);
+                                        },
+                                    );
+                                });
+                                ui.add_space(2.0);
+                                let display_desc = if desc.trim().is_empty() {
+                                    "Custom squad scoped to this PR only."
+                                } else {
+                                    desc.as_str()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(display_desc)
+                                            .size(11.0)
+                                            .color(tokens.text_muted),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            },
+                        );
+                        if card_resp.clicked() && mission.template_id != Some(*id) {
+                            mission.template_id = Some(*id);
+                            state.reset_step2_editors();
+                            state.customize_subagents_open = false;
+                            state.pr_squad_editor_open = true;
+                            actions.dirty = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+        }
+
+        // Inline editor: full PR Squad Editor when a PR-local squad is selected,
+        // or quick subagent customization + fork-to-edit when a shared template is selected.
+        let selected_local_idx = mission
+            .template_id
+            .and_then(|tid| mission.local_templates.iter().position(|t| t.id == tid));
+
+        if let Some(local_idx) = selected_local_idx {
+            let local_id = mission.local_templates[local_idx].id;
+
+            if state.pr_squad_editor_open && consume_escape_in_workspace(ui) {
+                if state.confirm_delete_local_squad {
+                    state.confirm_delete_local_squad = false;
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_DELETE);
+                } else if let Some(exp_id) = state.expanded_local_step_id.take() {
+                    restore_focus_id(ui.ctx(), step_edit_btn_id(PR_SQUAD_STEP_ID_PREFIX, exp_id));
+                } else {
+                    state.pr_squad_editor_open = false;
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_TOGGLE);
+                }
+            }
+
+            let arrow = if state.pr_squad_editor_open { "^" } else { "v" };
+            let muted_count = mission.local_templates[local_idx]
+                .steps
+                .iter()
+                .filter(|s| mission.disabled_step_ids.contains(&s.id))
+                .count();
+            let toggle_text = if muted_count == 0 {
+                format!("Edit PR Squad {arrow}")
+            } else {
+                format!("Edit PR Squad ({muted_count} muted) {arrow}")
+            };
+
+            let mut duplicate_local_now = false;
+            let mut delete_local_now = false;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let toggle_resp = ui.add(
+                    StyledButton::new(
+                        tokens,
+                        toggle_text,
+                        ButtonTone::SoftAccent(tokens.accent_mint),
+                    )
+                    .font_size(11.5)
+                    .strong()
+                    .selected(state.pr_squad_editor_open)
+                    .corner_radius(6)
+                    .padding(egui::vec2(8.0, 4.0)),
+                );
+                claim_focus_slot(ui, &toggle_resp, FOCUS_SLOT_PR_SQUAD_TOGGLE);
+                if toggle_resp.clicked() {
+                    state.pr_squad_editor_open = !state.pr_squad_editor_open;
+                    if state.pr_squad_editor_open {
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_NAME);
+                    } else {
+                        state.reset_step2_editors();
+                    }
+                }
+
+                right_aligned_horizontal(ui, ("wizard_pr_squad_bar_actions", local_id), |ui| {
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "Duplicate PR Squad", ButtonTone::Secondary)
+                                .font_size(11.0)
+                                .corner_radius(6)
+                                .padding(egui::vec2(8.0, 4.0)),
+                        )
+                        .on_hover_text("Create another PR-only copy of this squad")
+                        .clicked()
+                    {
+                        duplicate_local_now = true;
+                    }
+                });
+            });
+
+            animated_disclosure(
+                ui,
+                ("wizard_pr_squad_editor_disclosure", mission.id, local_id),
+                state.pr_squad_editor_open,
+                |ui| {
+                    ui.add_space(4.0);
+                    Frame::new()
+                        .fill(tokens.bg_input)
+                        .stroke(Stroke::new(
+                            1.0,
+                            color_with_alpha(tokens.accent_mint, 115),
+                        ))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "PR-only squad — edits stay on this PR and never modify My Templates.",
+                                    )
+                                    .size(11.0)
+                                    .color(tokens.text_muted),
+                                );
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("wizard_pr_squad_delete_actions", local_id),
+                                    |ui| {
+                                        if state.confirm_delete_local_squad {
+                                            let confirm_t = entrance_progress(
+                                                ui.ctx(),
+                                                egui::Id::unique((
+                                                    "wizard_pr_squad_confirm_del",
+                                                    state.confirm_delete_local_gen,
+                                                )),
+                                                DURATION_FAST,
+                                            );
+                                            with_slide_fade(
+                                                ui,
+                                                confirm_t,
+                                                egui::vec2(8.0, 0.0),
+                                                |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        let cancel_resp = ui.add(
+                                                            StyledButton::new(
+                                                                tokens,
+                                                                "Cancel",
+                                                                ButtonTone::Secondary,
+                                                            )
+                                                            .font_size(11.0)
+                                                            .corner_radius(6)
+                                                            .padding(egui::vec2(7.0, 3.0)),
+                                                        );
+                                                        claim_focus_slot(
+                                                            ui,
+                                                            &cancel_resp,
+                                                            FOCUS_SLOT_PR_SQUAD_DELETE_CANCEL,
+                                                        );
+                                                        if cancel_resp.clicked() {
+                                                            state.confirm_delete_local_squad =
+                                                                false;
+                                                            request_focus_slot(
+                                                                ui.ctx(),
+                                                                FOCUS_SLOT_PR_SQUAD_DELETE,
+                                                            );
+                                                        }
+                                                        if ui
+                                                            .add(
+                                                                StyledButton::new(
+                                                                    tokens,
+                                                                    "Confirm Delete",
+                                                                    ButtonTone::SolidAccent(
+                                                                        tokens.accent_coral,
+                                                                    ),
+                                                                )
+                                                                .font_size(11.0)
+                                                                .strong()
+                                                                .corner_radius(6)
+                                                                .padding(egui::vec2(7.0, 3.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            delete_local_now = true;
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        } else {
+                                            let del_resp = ui.add(
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Delete PR Squad",
+                                                    ButtonTone::SoftAccent(tokens.accent_coral),
+                                                )
+                                                .font_size(11.0)
+                                                .corner_radius(6)
+                                                .padding(egui::vec2(7.0, 3.0)),
+                                            );
+                                            claim_focus_slot(
+                                                ui,
+                                                &del_resp,
+                                                FOCUS_SLOT_PR_SQUAD_DELETE,
+                                            );
+                                            if del_resp.clicked() {
+                                                state.confirm_delete_local_squad = true;
+                                                state.confirm_delete_local_gen =
+                                                    state.confirm_delete_local_gen.wrapping_add(1);
+                                                request_focus_slot(
+                                                    ui.ctx(),
+                                                    FOCUS_SLOT_PR_SQUAD_DELETE_CANCEL,
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+
+                            ui.add_space(8.0);
+
+                            let Mission {
+                                local_templates,
+                                disabled_step_ids,
+                                ..
+                            } = mission;
+                            let local_tpl = &mut local_templates[local_idx];
+
+                            ui.columns(2, |cols| {
+                                let name_lbl = cols[0].label(
+                                    RichText::new("PR Squad Name")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(tokens.text_secondary),
+                                );
+                                cols[0].add_space(2.0);
+                                let name_resp = cols[0]
+                                    .add(
+                                        egui::TextEdit::singleline(&mut local_tpl.name)
+                                            .hint_text("e.g. Auth Migration Squad")
+                                            .desired_width(f32::INFINITY)
+                                            .margin(Margin::symmetric(8, 5)),
+                                    )
+                                    .labelled_by(name_lbl.id);
+                                enhance_standard_focus(&cols[0], &name_resp, 6, tokens);
+                                claim_focus_slot(&cols[0], &name_resp, FOCUS_SLOT_PR_SQUAD_NAME);
+                                if name_resp.changed() {
+                                    actions.dirty = true;
+                                }
+
+                                let desc_lbl = cols[1].label(
+                                    RichText::new("1-line Description")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(tokens.text_secondary),
+                                );
+                                cols[1].add_space(2.0);
+                                let desc_resp = cols[1]
+                                    .add(
+                                        egui::TextEdit::singleline(&mut local_tpl.description)
+                                            .hint_text("Short summary of what this PR squad checks")
+                                            .desired_width(f32::INFINITY)
+                                            .margin(Margin::symmetric(8, 5)),
+                                    )
+                                    .labelled_by(desc_lbl.id);
+                                enhance_standard_focus(&cols[1], &desc_resp, 6, tokens);
+                                if desc_resp.changed() {
+                                    actions.dirty = true;
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("Agents in this PR Squad")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(tokens.text_primary),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(
+                                    "Click any agent to edit what it checks, adjust its wave, or toggle it On/Off.",
+                                )
+                                .size(11.0)
+                                .color(tokens.text_muted),
+                            );
+                            ui.add_space(6.0);
+
+                            let step_outcome = render_squad_steps_list(
+                                ui,
+                                tokens,
+                                &mut local_tpl.steps,
+                                Some(disabled_step_ids),
+                                StepListState {
+                                    expanded_step_id: &mut state.expanded_local_step_id,
+                                    advanced_step_open: &mut state.local_step_advanced_open,
+                                },
+                                &StepListConfig {
+                                    id_prefix: PR_SQUAD_STEP_ID_PREFIX,
+                                    focus_slot_agent_name: FOCUS_SLOT_PR_SQUAD_AGENT_NAME,
+                                    empty_message:
+                                        "No agents in this PR squad yet — add a preset or custom agent below.",
+                                },
+                            );
+                            if step_outcome.dirty {
+                                actions.dirty = true;
+                            }
+                            if let Some(toast) = step_outcome.toast {
+                                actions.toast = Some(toast);
+                            }
+
+                            ui.add_space(4.0);
+                            let next_wave =
+                                local_tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                if let Some((new_step, toast_msg)) = render_add_agent_buttons(
+                                    ui,
+                                    tokens,
+                                    &blueprints_snapshot,
+                                    next_wave,
+                                ) {
+                                    state.expanded_local_step_id = Some(new_step.id);
+                                    state.local_step_advanced_open = false;
+                                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_AGENT_NAME);
+                                    local_tpl.steps.push(new_step);
+                                    actions.dirty = true;
+                                    if let Some(msg) = toast_msg {
+                                        actions.toast = Some((msg, tokens.accent_sky));
+                                    }
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            let dir_arrow = if state.local_squad_directive_open {
+                                "^"
+                            } else {
+                                "v"
+                            };
+                            if ui
+                                .add(
+                                    StyledButton::new(
+                                        tokens,
+                                        format!("Squad directive & output contract {dir_arrow}"),
+                                        ButtonTone::Ghost,
+                                    )
+                                    .font_size(11.0)
+                                    .selected(state.local_squad_directive_open)
+                                    .corner_radius(6)
+                                    .padding(egui::vec2(7.0, 3.0)),
+                                )
+                                .clicked()
+                            {
+                                state.local_squad_directive_open =
+                                    !state.local_squad_directive_open;
+                            }
+
+                            animated_disclosure(
+                                ui,
+                                ("wizard_pr_squad_directive_disclosure", local_id),
+                                state.local_squad_directive_open,
+                                |ui| {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("Orchestrator Directive")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(tokens.text_secondary),
+                                    );
+                                    ui.add_space(3.0);
+                                    if rich_text_editor(
+                                        ui,
+                                        tokens,
+                                        ("wizard_pr_squad_directive", local_id),
+                                        &mut local_tpl.orchestrator_system_directive,
+                                        RichEditorConfig::new(
+                                            "High-level guidance for the Lead Orchestrator...",
+                                            2,
+                                        )
+                                        .with_accessible_label("PR Squad Orchestrator Directive"),
+                                    )
+                                    .changed
+                                    {
+                                        actions.dirty = true;
+                                    }
+
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("Final Output Contract")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(tokens.text_secondary),
+                                    );
+                                    ui.add_space(3.0);
+                                    if rich_text_editor(
+                                        ui,
+                                        tokens,
+                                        ("wizard_pr_squad_final_contract", local_id),
+                                        &mut local_tpl.final_output_contract,
+                                        RichEditorConfig::new(
+                                            "Expected final summary format, blockers, and proof...",
+                                            2,
+                                        )
+                                        .with_accessible_label("PR Squad Final Output Contract"),
+                                    )
+                                    .changed
+                                    {
+                                        actions.dirty = true;
+                                    }
+                                },
+                            );
+                        });
+                },
+            );
+
+            if duplicate_local_now {
+                let src = mission.local_templates[local_idx].clone();
+                mission.fork_template_for_pr(&src);
+                state.reset_step2_editors();
+                state.pr_squad_editor_open = true;
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_NAME);
+                actions.dirty = true;
+                actions.toast = Some(("Duplicated PR-only squad".to_string(), tokens.accent_sky));
+            } else if delete_local_now && mission.remove_local_template(local_id, &templates_snapshot)
+            {
+                state.reset_step2_editors();
+                state.pr_squad_editor_open = false;
+                actions.dirty = true;
+                actions.toast = Some(("Deleted PR-only squad".to_string(), tokens.accent_coral));
+            }
+        } else if let Some(tpl) = mission
             .template_id
             .and_then(|tid| templates_snapshot.iter().find(|t| t.id == tid))
         {
@@ -929,22 +1490,49 @@ fn render_step2_checks(
                 }
             };
 
-            let sub_toggle_resp = ui.add(
-                StyledButton::new(tokens, toggle_text, ButtonTone::Ghost)
-                    .font_size(11.5)
-                    .selected(state.customize_subagents_open)
-                    .corner_radius(6)
-                    .padding(egui::vec2(8.0, 4.0)),
-            );
-            claim_focus_slot(ui, &sub_toggle_resp, FOCUS_SLOT_SUBAGENTS_TOGGLE);
-            if sub_toggle_resp.clicked() {
-                state.customize_subagents_open = !state.customize_subagents_open;
-                if state.customize_subagents_open {
-                    request_focus_slot(ui.ctx(), FOCUS_SLOT_SUBAGENTS_FIRST);
-                } else {
-                    state.expanded_step_note = None;
+            let mut fork_squad_now = false;
+            let mut fork_with_step: Option<(crate::model::SubagentStep, Option<String>)> = None;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let sub_toggle_resp = ui.add(
+                    StyledButton::new(tokens, toggle_text, ButtonTone::Ghost)
+                        .font_size(11.5)
+                        .selected(state.customize_subagents_open)
+                        .corner_radius(6)
+                        .padding(egui::vec2(8.0, 4.0)),
+                );
+                claim_focus_slot(ui, &sub_toggle_resp, FOCUS_SLOT_SUBAGENTS_TOGGLE);
+                if sub_toggle_resp.clicked() {
+                    state.customize_subagents_open = !state.customize_subagents_open;
+                    if state.customize_subagents_open {
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_SUBAGENTS_FIRST);
+                    } else {
+                        state.expanded_step_note = None;
+                    }
                 }
-            }
+
+                right_aligned_horizontal(ui, ("wizard_generic_tpl_actions", tpl.id), |ui| {
+                    if ui
+                        .add(
+                            StyledButton::new(
+                                tokens,
+                                "Edit Squad for This PR",
+                                ButtonTone::SoftAccent(tokens.accent_sky),
+                            )
+                            .font_size(11.0)
+                            .corner_radius(6)
+                            .padding(egui::vec2(8.0, 4.0)),
+                        )
+                        .on_hover_text(
+                            "Clone this squad for this PR so you can add, remove, or edit agents without modifying the generic template",
+                        )
+                        .clicked()
+                    {
+                        fork_squad_now = true;
+                    }
+                });
+            });
 
             animated_disclosure(
                 ui,
@@ -1318,9 +1906,64 @@ fn render_step2_checks(
                                 );
                                 ui.add_space(3.0);
                             }
+
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            let next_wave =
+                                tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                ui.label(
+                                    RichText::new("Add agents for this PR:")
+                                        .size(11.0)
+                                        .color(tokens.text_muted),
+                                );
+                                if let Some(added) = render_add_agent_buttons(
+                                    ui,
+                                    tokens,
+                                    &blueprints_snapshot,
+                                    next_wave,
+                                ) {
+                                    fork_with_step = Some(added);
+                                }
+                            });
                         });
                 },
             );
+
+            if let Some((new_step, toast_msg)) = fork_with_step {
+                let new_step_id = new_step.id;
+                let forked_id = mission.fork_template_for_pr(tpl);
+                if let Some(local_tpl) = mission.local_template_mut(forked_id) {
+                    local_tpl.steps.push(new_step);
+                }
+                state.customize_subagents_open = false;
+                state.reset_step2_editors();
+                state.pr_squad_editor_open = true;
+                state.expanded_local_step_id = Some(new_step_id);
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_AGENT_NAME);
+                actions.dirty = true;
+                let msg = match toast_msg {
+                    Some(m) => format!("{m} to PR-only squad (generic template untouched)"),
+                    None => "Added agent to PR-only squad (generic template untouched)".to_string(),
+                };
+                actions.toast = Some((msg, tokens.accent_mint));
+            } else if fork_squad_now {
+                mission.fork_template_for_pr(tpl);
+                state.customize_subagents_open = false;
+                state.reset_step2_editors();
+                state.pr_squad_editor_open = true;
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_NAME);
+                actions.dirty = true;
+                actions.toast = Some((
+                    format!(
+                        "Created PR-only editable copy of '{}' (generic template untouched)",
+                        tpl.name
+                    ),
+                    tokens.accent_mint,
+                ));
+            }
         }
 
         ui.add_space(10.0);
@@ -1526,19 +2169,22 @@ fn render_step3_copy(
         .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
         .map(|r| r.name.clone())
         .unwrap_or_else(|| "No repo".to_string());
-    let tpl_opt = data.missions[m_idx]
-        .template_id
-        .and_then(|tid| data.templates.iter().find(|t| t.id == tid));
+    let tpl_opt = data.missions[m_idx].resolve_template(&data.templates);
+    let is_local_tpl = tpl_opt
+        .is_some_and(|tpl| data.missions[m_idx].is_local_template(tpl.id));
     let tpl_name = tpl_opt
         .map(|t| t.name.clone())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "No template".to_string());
-    let tpl_custom_badge = tpl_opt.and_then(|tpl| {
-        match data.missions[m_idx].customized_step_count(tpl) {
+    let tpl_custom_badge = if is_local_tpl {
+        None
+    } else {
+        tpl_opt.and_then(|tpl| match data.missions[m_idx].customized_step_count(tpl) {
             0 => None,
             1 => Some("1 custom agent".to_string()),
             n => Some(format!("{n} custom agents")),
-        }
-    });
+        })
+    };
 
     let mission = &mut data.missions[m_idx];
 
@@ -1557,7 +2203,9 @@ fn render_step3_copy(
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             badge_pill(ui, &repo_name, tokens.accent_primary);
             badge_pill(ui, &tpl_name, tokens.accent_amber);
-            if let Some(custom_lbl) = &tpl_custom_badge {
+            if is_local_tpl {
+                badge_pill(ui, "PR-Only Squad", tokens.accent_mint);
+            } else if let Some(custom_lbl) = &tpl_custom_badge {
                 badge_pill(ui, custom_lbl, tokens.accent_mint);
             }
             if !mission.active_chip_ids.is_empty() {

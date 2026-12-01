@@ -372,9 +372,7 @@ fn get_mission(ctx: &ToolContext, args: &Value) -> ToolResult {
     let repo = mission
         .repo_id
         .and_then(|rid| data.repos.iter().find(|r| r.id == rid));
-    let template = mission
-        .template_id
-        .and_then(|tid| data.templates.iter().find(|t| t.id == tid));
+    let template = mission.resolve_template(&data.templates);
     let compiled = compile_mission(
         mission,
         repo,

@@ -472,3 +472,57 @@ fn daemon_start_probe_mcp_request_and_stop_lifecycle() {
     daemon::stop(&paths, port).expect("stop daemon");
     assert_eq!(daemon::probe(&paths, port), ServerStatus::Stopped);
 }
+
+#[test]
+fn mcp_get_mission_and_list_missions_serve_pr_local_squad() {
+    use squaddeck::model::{Mission, SubagentStep};
+
+    let tmp = TempDir::new("mcp_pr_local_squad");
+    let storage = StorageManager::with_root(&tmp.path);
+    let (mut data, _) = storage.load_or_seed().expect("seed");
+
+    let mut mission = Mission {
+        id: Uuid::new_v4(),
+        repo_id: data.repos.first().map(|r| r.id),
+        ..Default::default()
+    };
+    let local_id = mission.add_new_local_template(
+        "One-Off Cache Audit Squad".to_string(),
+        "PR-only squad for Redis TTL changes".to_string(),
+    );
+    mission
+        .local_template_mut(local_id)
+        .unwrap()
+        .steps
+        .push(SubagentStep {
+            id: Uuid::new_v4(),
+            name: "TTL Invalidation Scout".to_string(),
+            role: "Cache Auditor".to_string(),
+            badge_code: "CACH".to_string(),
+            wave: 1,
+            model_name: "Claude Sonnet 4.6".to_string(),
+            effort: "high".to_string(),
+            objective: "Verify cache keys invalidate atomically on write.".to_string(),
+            output_contract: "List every cache key and TTL path.".to_string(),
+            ..Default::default()
+        });
+    let mission_id = mission.id;
+    data.missions.insert(0, mission);
+    storage.save_missions(&data.missions).expect("save missions");
+
+    let ctx = ToolContext::new(storage);
+    let listed = call_tool(&ctx, "list_missions", &json!({ "status": "active" })).unwrap();
+    assert!(listed.contains("One-Off Cache Audit Squad"));
+
+    let playbook = call_tool(
+        &ctx,
+        "get_mission",
+        &json!({ "mission_id": mission_id.to_string(), "mark_reviewing": false }),
+    )
+    .unwrap();
+    assert!(playbook.contains("One-Off Cache Audit Squad"));
+    assert!(playbook.contains("TTL Invalidation Scout"));
+    assert!(playbook.contains("Verify cache keys invalidate atomically on write."));
+    assert!(playbook.contains("`Claude Sonnet 4.6`"));
+}
+

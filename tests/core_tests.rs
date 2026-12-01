@@ -1842,5 +1842,173 @@ fn missions_lock_and_external_report_merge_prevent_lost_reports() {
     );
 }
 
+#[test]
+fn pr_local_templates_create_fork_compile_persist_and_legacy_toml_compat() {
+    use squaddeck::model::{ModelHint, StageKind, SubagentStep};
+    use squaddeck::storage::DirtyStores;
+
+    let tmp = TempDir::new("pr_local_templates");
+    let manager = StorageManager::with_root(&tmp.path);
+    let (mut data, warnings) = manager.load_or_seed().expect("seed");
+    assert!(warnings.is_empty());
+
+    let baseline = data.clone();
+    let repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_ACME_API_RUST)
+        .unwrap()
+        .clone();
+    let shared_deep = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
+        .unwrap()
+        .clone();
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 12, 1, 14, 0, 0).unwrap();
+
+    // 1. Create a brand-new PR-local squad directly on a Mission (generic templates untouched)
+    let mut mission = Mission {
+        id: Uuid::new_v4(),
+        repo_id: Some(repo.id),
+        ..Default::default()
+    };
+    let custom_id = mission.add_new_local_template(
+        "Billing Migration Squad".to_string(),
+        "One-off squad for invoice backfill PR".to_string(),
+    );
+    assert!(mission.is_local_template(custom_id));
+    assert_eq!(mission.template_id, Some(custom_id));
+    assert_eq!(
+        mission.display_label(&data.templates, "Fallback"),
+        "Billing Migration Squad"
+    );
+    mission
+        .local_template_mut(custom_id)
+        .unwrap()
+        .steps
+        .push(SubagentStep {
+            id: Uuid::new_v4(),
+            name: "Backfill Verifier".to_string(),
+            role: "SQL Backfill Specialist".to_string(),
+            badge_code: "SQL".to_string(),
+            accent_hex: "#22D399".to_string(),
+            wave: 1,
+            stage_kind: StageKind::Sequential,
+            model_hint: ModelHint::DeepReason,
+            model_name: "Claude Opus 4.6".to_string(),
+            effort: "high".to_string(),
+            objective: "Verify invoice backfill is idempotent in {{REPO_NAME}}.".to_string(),
+            output_contract: "Pass/fail table with query plans.".to_string(),
+            guardrails: "Do not modify production seed data.".to_string(),
+            can_edit_files: false,
+            max_iterations: 1,
+            ..Default::default()
+        });
+
+    for autonomy in [AutonomyLevel::Autonomous, AutonomyLevel::Guided, AutonomyLevel::Strict] {
+        mission.autonomy = autonomy;
+        let resolved = mission.resolve_template(&data.templates);
+        assert!(resolved.is_some());
+        let compiled = compile_mission(&mission, Some(&repo), resolved, &catalog, &tmp.path, now);
+        assert!(compiled.mission_md.contains("Billing Migration Squad"));
+        assert!(compiled.mission_md.contains("Backfill Verifier"));
+        assert!(compiled.mission_md.contains("idempotent in acme-api-rust"));
+        assert!(compiled.mission_md.contains("`Claude Opus 4.6`"));
+        assert!(compiled.mission_md.contains("`high`"));
+        if autonomy != AutonomyLevel::Autonomous {
+            assert!(compiled.one_liner.contains("Billing Migration Squad"));
+        }
+        assert!(compiled.mcp_prompt.contains("Billing Migration Squad"));
+    }
+
+    // 2. Fork a shared template after applying per-PR overrides & muting -> carries both over
+    mission.autonomy = AutonomyLevel::Guided;
+    mission.template_id = Some(shared_deep.id);
+    let orig_step0 = &shared_deep.steps[0];
+    let orig_step1 = &shared_deep.steps[1];
+    mission.set_step_custom_model_name(shared_deep.id, orig_step0, "GPT-5.4".to_string());
+    mission.set_step_custom_effort(shared_deep.id, orig_step0, "medium".to_string());
+    mission.set_step_custom_instructions(
+        shared_deep.id,
+        orig_step0.id,
+        "Check billing retry queue callers.".to_string(),
+    );
+    mission.disabled_step_ids.push(orig_step1.id);
+
+    let forked_id = mission.fork_template_for_pr(&shared_deep);
+    assert!(mission.is_local_template(forked_id));
+    assert_eq!(mission.template_id, Some(forked_id));
+    assert_eq!(mission.local_templates.len(), 2);
+
+    let forked_tpl = mission.resolve_template(&data.templates).expect("forked tpl");
+    assert_eq!(forked_tpl.name, format!("{} (PR Copy)", shared_deep.name));
+    assert_eq!(forked_tpl.category, "PR-Only");
+    assert_ne!(forked_tpl.steps[0].id, orig_step0.id);
+    assert_eq!(forked_tpl.steps[0].model_name, "GPT-5.4");
+    assert_eq!(forked_tpl.steps[0].effort, "medium");
+    assert!(
+        forked_tpl.steps[0]
+            .objective
+            .contains("Check billing retry queue callers.")
+    );
+    assert!(
+        mission.disabled_step_ids.contains(&forked_tpl.steps[1].id),
+        "muted step state must be preserved on the forked step's new ID"
+    );
+
+    // 3. Persistence: only missions.toml is dirty; templates.toml stays completely untouched
+    data.missions.insert(0, mission.clone());
+    let dirty = DirtyStores::diff(&data, &baseline);
+    assert!(dirty.missions);
+    assert!(!dirty.templates);
+    manager.save_dirty(&data, dirty).expect("save dirty missions");
+
+    let (reloaded, reload_warnings) = manager.load_or_seed().expect("reload");
+    assert!(reload_warnings.is_empty());
+    assert_eq!(reloaded.templates, baseline.templates);
+    let reloaded_m = reloaded
+        .missions
+        .iter()
+        .find(|m| m.id == mission.id)
+        .expect("reloaded mission");
+    assert_eq!(reloaded_m, &mission);
+    assert_eq!(reloaded_m.local_templates.len(), 2);
+
+    // 4. Deleting a PR-local template cleans up its step references & falls back cleanly
+    let forked_step1_id = forked_tpl.steps[1].id;
+    let mut after_remove = mission.clone();
+    assert!(after_remove.remove_local_template(forked_id, &data.templates));
+    assert!(!after_remove.is_local_template(forked_id));
+    assert!(!after_remove.disabled_step_ids.contains(&forked_step1_id));
+    assert_eq!(after_remove.template_id, Some(custom_id));
+    assert!(after_remove.remove_local_template(custom_id, &data.templates));
+    assert!(after_remove.local_templates.is_empty());
+    assert_eq!(after_remove.template_id, data.templates.first().map(|t| t.id));
+
+    // 5. Backwards-compatible TOML deserialization of legacy missions.toml without `local_templates`
+    let legacy_mission_toml = r##"
+id = "00000005-0000-4000-8000-000000000099"
+title = "Legacy PR Review"
+pr_ref = "#404"
+branch = "fix/legacy"
+base_branch = "main"
+status = "Queued"
+active_chip_ids = []
+disabled_step_ids = []
+extra_checks = ["Check legacy compat"]
+dispatch_style = "Concise"
+autonomy = "Guided"
+notes = ""
+created_at = "2026-11-01T10:00:00Z"
+"##;
+    let parsed_legacy: Mission =
+        toml::from_str(legacy_mission_toml).expect("parse legacy mission without local_templates");
+    assert_eq!(parsed_legacy.title, "Legacy PR Review");
+    assert!(parsed_legacy.local_templates.is_empty());
+}
+
+
 
 

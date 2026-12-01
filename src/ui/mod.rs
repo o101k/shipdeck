@@ -9,6 +9,7 @@ pub mod ports_config;
 pub mod rich_editor;
 pub mod simple_repos;
 pub mod simple_templates;
+pub mod squad_editor;
 pub mod theme;
 pub mod top_bar;
 pub mod widgets;

@@ -110,6 +110,7 @@ pub fn sample_missions() -> Vec<Mission> {
             completed_at: None,
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
+            local_templates: Vec::new(),
         },
         Mission {
             id: MISSION_SAMPLE_MODAL,
@@ -136,6 +137,7 @@ pub fn sample_missions() -> Vec<Mission> {
             completed_at: None,
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
+            local_templates: Vec::new(),
         },
         Mission {
             id: MISSION_SAMPLE_INGRESS,
@@ -163,6 +165,7 @@ pub fn sample_missions() -> Vec<Mission> {
             completed_at: None,
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
+            local_templates: Vec::new(),
         },
     ]
 }

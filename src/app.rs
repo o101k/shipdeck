@@ -205,9 +205,7 @@ impl SquadDeckApp {
         let repo = mission
             .repo_id
             .and_then(|rid| self.data.repos.iter().find(|r| r.id == rid));
-        let template = mission
-            .template_id
-            .and_then(|tid| self.data.templates.iter().find(|t| t.id == tid));
+        let template = mission.resolve_template(&self.data.templates);
         let missions_dir = self.storage.missions_dir(&self.data.settings);
         Some(compile_mission(
             mission,
@@ -774,7 +772,8 @@ impl SquadDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
-        self.wizard_state.expanded_step_note = None;
+        self.wizard_state.pr_squad_editor_open = false;
+        self.wizard_state.reset_step2_editors();
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         self.feedback
@@ -1081,7 +1080,8 @@ impl SquadDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     m.template_id = Some(tpl_id);
-                    self.wizard_state.expanded_step_note = None;
+                    self.wizard_state.pr_squad_editor_open = false;
+                    self.wizard_state.reset_step2_editors();
                     self.dirty = true;
                 }
                 self.templates_state.selected_template_id = Some(tpl_id);

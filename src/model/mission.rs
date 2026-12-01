@@ -95,6 +95,10 @@ pub struct Mission {
     /// Per-PR customizations for individual templates (keyed by `OrchestrationTemplate.id`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub template_customizations: BTreeMap<Uuid, TemplateCustomization>,
+    /// PR-specific squads/templates created or edited directly for this PR only
+    /// (persisted inside `missions.toml` without modifying generic `templates.toml`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_templates: Vec<OrchestrationTemplate>,
 }
 
 impl Default for Mission {
@@ -121,11 +125,157 @@ impl Default for Mission {
             completed_at: None,
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
+            local_templates: Vec::new(),
         }
     }
 }
 
 impl Mission {
+    /// Resolves this mission's active template, checking PR-local templates first
+    /// and falling back to the shared `templates` library.
+    pub fn resolve_template<'a>(
+        &'a self,
+        shared_templates: &'a [OrchestrationTemplate],
+    ) -> Option<&'a OrchestrationTemplate> {
+        let tid = self.template_id?;
+        self.local_templates
+            .iter()
+            .find(|t| t.id == tid)
+            .or_else(|| shared_templates.iter().find(|t| t.id == tid))
+    }
+
+    /// Returns true if `template_id` belongs to this mission's PR-only local templates.
+    pub fn is_local_template(&self, template_id: Uuid) -> bool {
+        self.local_templates.iter().any(|t| t.id == template_id)
+    }
+
+    /// Returns a mutable reference to a PR-local template by ID, if present.
+    pub fn local_template_mut(&mut self, template_id: Uuid) -> Option<&mut OrchestrationTemplate> {
+        self.local_templates.iter_mut().find(|t| t.id == template_id)
+    }
+
+    /// Creates a brand-new PR-only squad/template directly on this mission,
+    /// selects it as the active template, and returns its ID.
+    pub fn add_new_local_template(&mut self, name: String, description: String) -> Uuid {
+        let id = Uuid::new_v4();
+        let trimmed_name = name.trim();
+        let resolved_name = if trimmed_name.is_empty() {
+            let n = self.local_templates.len() + 1;
+            if n == 1 {
+                "PR Custom Squad".to_string()
+            } else {
+                format!("PR Custom Squad {n}")
+            }
+        } else {
+            trimmed_name.to_string()
+        };
+        let trimmed_desc = description.trim();
+        let resolved_desc = if trimmed_desc.is_empty() {
+            "Custom review squad scoped to this PR only.".to_string()
+        } else {
+            trimmed_desc.to_string()
+        };
+        let short_id = &id.to_string()[..5];
+        let slug_base = slugify_template_name(&resolved_name);
+        let tpl = OrchestrationTemplate {
+            id,
+            name: resolved_name,
+            slug: format!("{slug_base}-{short_id}"),
+            description: resolved_desc,
+            category: "PR-Only".to_string(),
+            orchestrator_system_directive:
+                "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
+            steps: Vec::new(),
+            final_output_contract:
+                "Deliver a concise summary, blockers, and verification results.".to_string(),
+            is_sample: false,
+        };
+        self.local_templates.push(tpl);
+        self.template_id = Some(id);
+        id
+    }
+
+    /// Clones `source` into an editable PR-only squad/template on this mission
+    /// without mutating `source`. Preserves any existing per-PR step customizations
+    /// (model, effort, instructions) and muted step states on the cloned steps,
+    /// selects the new PR-only squad, and returns its ID.
+    pub fn fork_template_for_pr(&mut self, source: &OrchestrationTemplate) -> Uuid {
+        let new_id = Uuid::new_v4();
+        let is_already_local = self.is_local_template(source.id);
+        let mut forked = source.clone();
+        forked.id = new_id;
+        forked.name = if is_already_local {
+            format!("{} (Copy)", source.name.trim())
+        } else {
+            format!("{} (PR Copy)", source.name.trim())
+        };
+        let short_id = &new_id.to_string()[..4];
+        let base_slug = if source.slug.trim().is_empty() {
+            slugify_template_name(&source.name)
+        } else {
+            source.slug.trim().to_string()
+        };
+        forked.slug = format!("{base_slug}-pr-{short_id}");
+        forked.category = "PR-Only".to_string();
+        forked.is_sample = false;
+
+        let existing_custom = self.template_customizations.get(&source.id).cloned();
+        let mut newly_disabled = Vec::new();
+        for step in &mut forked.steps {
+            let old_step_id = step.id;
+            let new_step_id = Uuid::new_v4();
+            step.id = new_step_id;
+
+            if self.disabled_step_ids.contains(&old_step_id) {
+                newly_disabled.push(new_step_id);
+            }
+
+            if let Some(custom) = &existing_custom {
+                if let Some(model_override) = custom.step_model_override(old_step_id) {
+                    step.model_name = model_override.to_string();
+                }
+                if let Some(effort_override) = custom.step_effort_override(old_step_id) {
+                    step.effort = effort_override.to_string();
+                }
+                if let Some(extra_instr) = custom.step_instructions_for(old_step_id) {
+                    if step.objective.trim().is_empty() {
+                        step.objective = extra_instr.to_string();
+                    } else {
+                        step.objective = format!("{}\n\n{extra_instr}", step.objective.trim_end());
+                    }
+                }
+            }
+        }
+        self.disabled_step_ids.extend(newly_disabled);
+        self.local_templates.push(forked);
+        self.template_id = Some(new_id);
+        new_id
+    }
+
+    /// Deletes a PR-local template from this mission, cleans up its step references,
+    /// and selects a sensible fallback template if it was active.
+    pub fn remove_local_template(
+        &mut self,
+        template_id: Uuid,
+        fallback_shared: &[OrchestrationTemplate],
+    ) -> bool {
+        let Some(pos) = self.local_templates.iter().position(|t| t.id == template_id) else {
+            return false;
+        };
+        let removed = self.local_templates.remove(pos);
+        let removed_step_ids: Vec<Uuid> = removed.steps.iter().map(|s| s.id).collect();
+        self.disabled_step_ids
+            .retain(|id| !removed_step_ids.contains(id));
+        self.template_customizations.remove(&template_id);
+        if self.template_id == Some(template_id) {
+            self.template_id = self
+                .local_templates
+                .first()
+                .map(|t| t.id)
+                .or_else(|| fallback_shared.first().map(|t| t.id));
+        }
+        true
+    }
     /// Returns the PR-specific instructions for `step_id` inside `template_id`, if non-empty.
     pub fn step_custom_instructions(&self, template_id: Uuid, step_id: Uuid) -> Option<&str> {
         self.template_customizations
@@ -312,9 +462,7 @@ impl Mission {
         if let Some(first_check) = self.extra_checks.iter().find(|c| !c.trim().is_empty()) {
             return first_check.trim().to_string();
         }
-        if let Some(tpl) = self
-            .template_id
-            .and_then(|tid| templates.iter().find(|t| t.id == tid))
+        if let Some(tpl) = self.resolve_template(templates)
             && !tpl.name.trim().is_empty()
         {
             return tpl.name.trim().to_string();
@@ -326,6 +474,28 @@ impl Mission {
             return self.branch.trim().to_string();
         }
         fallback.to_string()
+    }
+}
+
+fn slugify_template_name(input: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in input.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "pr-squad".to_string()
+    } else {
+        out
     }
 }
 
