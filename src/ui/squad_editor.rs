@@ -38,7 +38,7 @@ pub struct StepListState<'a> {
 
 pub struct StepListConfig<'a> {
     pub id_prefix: &'a str,
-    pub focus_slot_agent_name: &'a str,
+    pub focus_slot_agent_name: &'static str,
     pub empty_message: &'a str,
 }
 
