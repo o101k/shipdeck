@@ -77,8 +77,10 @@ fn render_all_views_screenshots() {
     harness.get_by_label("Switch to SquadDeck").click();
     harness.run_steps(2);
 
-    // 1. Step 1: Pick Repo (+ New PR Review)
+    // 1. Step 1: Pick Repo (+ New PR Review -> Normal Mode)
     harness.get_by_label("+ New PR Review").click();
+    harness.run_steps(2);
+    harness.get_by_label("Normal Mode").click();
     harness.run_steps(2);
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "01_step1_pick_repo.png");

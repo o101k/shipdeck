@@ -61,7 +61,9 @@ pub fn render_mission_markdown(
         if !directive.trim().is_empty() {
             out.push_str(&format!("- **Squad Directive:** {directive}\n"));
         }
-        out.push_str(&format!("- **Squad Template:** {} ({})\n", tpl.name, tpl.category));
+        if !tpl.name.trim().is_empty() {
+            out.push_str(&format!("- **Squad Template:** {} ({})\n", tpl.name, tpl.category));
+        }
     }
     out.push('\n');
 
@@ -148,7 +150,11 @@ pub fn render_mission_markdown(
 
     // Repository Context
     if let Some(r) = repo {
-        out.push_str(&format!("## Repository Context: `{}`\n\n", r.name));
+        if !r.name.trim().is_empty() {
+            out.push_str(&format!("## Repository Context: `{}`\n\n", r.name.trim()));
+        } else {
+            out.push_str("## Repository Context\n\n");
+        }
         if let Some(wt) = &mission.worktree_path {
             out.push_str(&format!(
                 "- **Working Directory (Worktree):** `{}`\n",
@@ -233,165 +239,194 @@ pub fn render_mission_markdown(
         }
 
         if mission.autonomy == AutonomyLevel::Autonomous {
-            out.push_str("## Suggested Specialist Angles (Adapt Freely)\n\n");
-            for all_steps in waves.values() {
-                for step in all_steps
-                    .iter()
-                    .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-                {
-                    out.push_str(&format!(
-                        "- **{}** (`{}`): {}\n",
-                        step.name,
-                        step.role,
-                        substitute_vars(&step.objective, mission, repo)
-                    ));
-                    let (step_model, step_effort) =
-                        super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
-                    match (&step_model, &step_effort) {
-                        (Some(model), Some(eff)) => {
+            if !waves.is_empty() {
+                out.push_str("## Suggested Specialist Angles (Adapt Freely)\n\n");
+                for all_steps in waves.values() {
+                    for step in all_steps
+                        .iter()
+                        .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                    {
+                        let step_name = if step.name.trim().is_empty() {
+                            "Agent"
+                        } else {
+                            step.name.trim()
+                        };
+                        let role_part = if step.role.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (`{}`)", step.role.trim())
+                        };
+                        let resolved_obj = substitute_vars(&step.objective, mission, repo);
+                        let obj_trimmed = resolved_obj.trim();
+                        if obj_trimmed.is_empty() {
+                            out.push_str(&format!("- **{step_name}**{role_part}\n"));
+                        } else {
+                            out.push_str(&format!("- **{step_name}**{role_part}: {obj_trimmed}\n"));
+                        }
+                        let (step_model, step_effort) =
+                            super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
+                        match (&step_model, &step_effort) {
+                            (Some(model), Some(eff)) => {
+                                out.push_str(&format!(
+                                    "  - **Model & Effort:** `{model}` (effort: `{eff}`) _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
+                                ));
+                            }
+                            (Some(model), None) => {
+                                out.push_str(&format!(
+                                    "  - **Model:** `{model}` _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
+                                ));
+                            }
+                            (None, Some(eff)) => {
+                                out.push_str(&format!(
+                                    "  - **Effort:** `{eff}` _(use the harness's default model; never higher than the model selected in this chat)_\n"
+                                ));
+                            }
+                            (None, None) => {}
+                        }
+                        if let Some(step_custom) =
+                            mission.step_custom_instructions(tpl.id, step.id)
+                        {
+                            let resolved = substitute_vars(step_custom, mission, repo);
                             out.push_str(&format!(
-                                "  - **Model & Effort:** `{model}` (effort: `{eff}`) _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
+                                "  - **PR-Specific Focus:**{}\n",
+                                format_labeled_value(resolved.trim(), "    ")
                             ));
                         }
-                        (Some(model), None) => {
-                            out.push_str(&format!(
-                                "  - **Model:** `{model}` _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
-                            ));
-                        }
-                        (None, Some(eff)) => {
-                            out.push_str(&format!(
-                                "  - **Effort:** `{eff}` _(use the harness's default model; never higher than the model selected in this chat)_\n"
-                            ));
-                        }
-                        (None, None) => {}
-                    }
-                    if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
-                        let resolved = substitute_vars(step_custom, mission, repo);
-                        out.push_str(&format!(
-                            "  - **PR-Specific Focus:**{}\n",
-                            format_labeled_value(resolved.trim(), "    ")
-                        ));
                     }
                 }
+                out.push('\n');
             }
-            out.push('\n');
         } else {
-            out.push_str("## Execution Waves\n\n");
+            if !waves.is_empty() {
+                out.push_str("## Execution Waves\n\n");
 
-            let last_wave_num = waves.keys().copied().max();
-            let has_verifier_step = tpl
-                .steps
-                .iter()
-                .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-                .any(|s| s.stage_kind == StageKind::VerifierLoop);
-
-            for (wave_num, all_steps) in &waves {
-                let active_steps: Vec<&&SubagentStep> = all_steps
+                let last_wave_num = waves.keys().copied().max();
+                let has_verifier_step = tpl
+                    .steps
                     .iter()
                     .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-                    .collect();
-                let muted_count = all_steps.len().saturating_sub(active_steps.len());
+                    .any(|s| s.stage_kind == StageKind::VerifierLoop);
 
-                if active_steps.is_empty() {
-                    out.push_str(&format!(
-                        "### Wave {wave_num} — _(Skipped: all {muted_count} step(s) muted for this mission)_\n\n"
-                    ));
-                    continue;
-                }
+                for (wave_num, all_steps) in &waves {
+                    let active_steps: Vec<&&SubagentStep> = all_steps
+                        .iter()
+                        .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                        .collect();
+                    let muted_count = all_steps.len().saturating_sub(active_steps.len());
 
-                let wave_kind = active_steps[0].stage_kind;
-                let muted_note = if muted_count > 0 {
-                    format!(" ({muted_count} muted)")
-                } else {
-                    String::new()
-                };
-                out.push_str(&format!(
-                    "### Wave {wave_num} — [{}]{muted_note}\n\n",
-                    wave_kind.short_badge()
-                ));
+                    if active_steps.is_empty() {
+                        out.push_str(&format!(
+                            "### Wave {wave_num} — _(Skipped: all {muted_count} step(s) muted for this mission)_\n\n"
+                        ));
+                        continue;
+                    }
 
-                for step in active_steps {
-                    let edit_perm = match (step.can_edit_files, mission.dispatch_style) {
-                        (true, _) => "Edit Allowed",
-                        (false, DispatchStyle::AutoFixAndVerify) => {
-                            "Read-Only Scout (or Auto-Fix if safe & scoped)"
-                        }
-                        (false, _) => "Read-Only",
+                    let wave_kind = active_steps[0].stage_kind;
+                    let muted_note = if muted_count > 0 {
+                        format!(" ({muted_count} muted)")
+                    } else {
+                        String::new()
                     };
                     out.push_str(&format!(
-                        "#### {} (`{}` | {} | max {} pass(es))\n\n",
-                        step.name,
-                        step.role,
-                        edit_perm,
-                        step.max_iterations.max(1)
+                        "### Wave {wave_num} — [{}]{muted_note}\n\n",
+                        wave_kind.short_badge()
                     ));
-                    let (step_model, step_effort) =
-                        super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
-                    if let Some(model) = &step_model {
-                        out.push_str(&format!(
-                            "- **Model:** `{model}` _(if it does not exist or is unavailable in your harness, fall back to the harness's default model; never higher than the model selected in this chat)_\n"
-                        ));
-                    } else {
-                        out.push_str(&format!(
-                            "- **Model Hint:** `{}` _(use the harness's default model; never higher than the model selected in this chat)_\n",
-                            step.model_hint.directive_hint()
-                        ));
-                    }
-                    if let Some(eff) = &step_effort {
-                        out.push_str(&format!(
-                            "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
-                        ));
-                    }
-                    out.push_str(&format!(
-                        "- **Objective:**{}\n",
-                        format_labeled_value(
-                            substitute_vars(&step.objective, mission, repo).trim(),
-                            "  "
-                        )
-                    ));
-                    if let Some(step_custom) = mission.step_custom_instructions(tpl.id, step.id) {
-                        let resolved = substitute_vars(step_custom, mission, repo);
-                        out.push_str(&format!(
-                            "- **PR-Specific Instructions:**{}\n",
-                            format_labeled_value(resolved.trim(), "  ")
-                        ));
-                    }
-                    out.push_str(&format!(
-                        "- **Output Contract:**{}\n",
-                        format_labeled_value(
-                            substitute_vars(&step.output_contract, mission, repo).trim(),
-                            "  "
-                        )
-                    ));
-                    if !step.guardrails.trim().is_empty() {
-                        out.push_str(&format!(
-                            "- **Guardrails:**{}\n",
-                            format_labeled_value(
-                                substitute_vars(&step.guardrails, mission, repo).trim(),
-                                "  "
-                            )
-                        ));
-                    }
 
-                    // Inject extra_checks into VerifierLoop steps (or the final wave if no explicit VerifierLoop exists)
-                    let is_final_verifier_target = step.stage_kind == StageKind::VerifierLoop
-                        || (!has_verifier_step && Some(*wave_num) == last_wave_num);
-                    if is_final_verifier_target && !mission.extra_checks.is_empty() {
-                        let verifier_checks_label = match mission.autonomy {
-                            AutonomyLevel::Guided => "PR Checks to Verify",
-                            AutonomyLevel::Strict => "Mandatory PR Extra Checks to Verify",
-                            AutonomyLevel::Autonomous => "PR Checks to Verify",
+                    for step in active_steps {
+                        let edit_perm = match (step.can_edit_files, mission.dispatch_style) {
+                            (true, _) => "Edit Allowed",
+                            (false, DispatchStyle::AutoFixAndVerify) => {
+                                "Read-Only Scout (or Auto-Fix if safe & scoped)"
+                            }
+                            (false, _) => "Read-Only",
                         };
-                        out.push_str(&format!("- **{verifier_checks_label}:**\n"));
-                        for check in &mission.extra_checks {
-                            let resolved = substitute_vars(check.trim(), mission, repo);
+                        let step_name = if step.name.trim().is_empty() {
+                            "Agent"
+                        } else {
+                            step.name.trim()
+                        };
+                        let max_passes = step.max_iterations.max(1);
+                        if step.role.trim().is_empty() {
                             out.push_str(&format!(
-                                "  - [ ] {}\n",
-                                format_checklist_item_body(&resolved, "    ")
+                                "#### {step_name} ({edit_perm} | max {max_passes} pass(es))\n\n"
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "#### {step_name} (`{}` | {edit_perm} | max {max_passes} pass(es))\n\n",
+                                step.role.trim()
                             ));
                         }
+                        let (step_model, step_effort) =
+                            super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
+                        if let Some(model) = &step_model {
+                            out.push_str(&format!(
+                                "- **Model:** `{model}` _(if it does not exist or is unavailable in your harness, fall back to the harness's default model; never higher than the model selected in this chat)_\n"
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "- **Model Hint:** `{}` _(use the harness's default model; never higher than the model selected in this chat)_\n",
+                                step.model_hint.directive_hint()
+                            ));
+                        }
+                        if let Some(eff) = &step_effort {
+                            out.push_str(&format!(
+                                "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
+                            ));
+                        }
+                        let resolved_objective = substitute_vars(&step.objective, mission, repo);
+                        if !resolved_objective.trim().is_empty() {
+                            out.push_str(&format!(
+                                "- **Objective:**{}\n",
+                                format_labeled_value(resolved_objective.trim(), "  ")
+                            ));
+                        }
+                        if let Some(step_custom) =
+                            mission.step_custom_instructions(tpl.id, step.id)
+                        {
+                            let resolved = substitute_vars(step_custom, mission, repo);
+                            out.push_str(&format!(
+                                "- **PR-Specific Instructions:**{}\n",
+                                format_labeled_value(resolved.trim(), "  ")
+                            ));
+                        }
+                        let resolved_contract =
+                            substitute_vars(&step.output_contract, mission, repo);
+                        if !resolved_contract.trim().is_empty() {
+                            out.push_str(&format!(
+                                "- **Output Contract:**{}\n",
+                                format_labeled_value(resolved_contract.trim(), "  ")
+                            ));
+                        }
+                        if !step.guardrails.trim().is_empty() {
+                            out.push_str(&format!(
+                                "- **Guardrails:**{}\n",
+                                format_labeled_value(
+                                    substitute_vars(&step.guardrails, mission, repo).trim(),
+                                    "  "
+                                )
+                            ));
+                        }
+
+                        // Inject extra_checks into VerifierLoop steps (or the final wave if no explicit VerifierLoop exists)
+                        let is_final_verifier_target = step.stage_kind == StageKind::VerifierLoop
+                            || (!has_verifier_step && Some(*wave_num) == last_wave_num);
+                        if is_final_verifier_target && !mission.extra_checks.is_empty() {
+                            let verifier_checks_label = match mission.autonomy {
+                                AutonomyLevel::Guided => "PR Checks to Verify",
+                                AutonomyLevel::Strict => "Mandatory PR Extra Checks to Verify",
+                                AutonomyLevel::Autonomous => "PR Checks to Verify",
+                            };
+                            out.push_str(&format!("- **{verifier_checks_label}:**\n"));
+                            for check in &mission.extra_checks {
+                                let resolved = substitute_vars(check.trim(), mission, repo);
+                                out.push_str(&format!(
+                                    "  - [ ] {}\n",
+                                    format_checklist_item_body(&resolved, "    ")
+                                ));
+                            }
+                        }
+                        out.push('\n');
                     }
-                    out.push('\n');
                 }
             }
 

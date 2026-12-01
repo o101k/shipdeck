@@ -8,8 +8,9 @@ use egui::{
 use super::motion::{DURATION_MICRO, anim_bool};
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, StyledButton, enhance_checkbox_focus, is_keyboard_focus_visible,
-    paint_focus_ring_animated, register_focusable, set_keyboard_focus_visible,
+    ButtonTone, StyledButton, claim_form_entry_focus, enhance_checkbox_focus,
+    is_keyboard_focus_visible, paint_focus_ring_animated, register_focusable,
+    set_keyboard_focus_visible,
 };
 
 /// Configuration for [`rich_text_editor`].
@@ -23,6 +24,8 @@ pub struct RichEditorConfig<'a> {
     /// `Shift+Enter` or any block formatting (bullets, headings, etc.) switches
     /// seamlessly into multi-block rich editing.
     pub submit_on_singleline_enter: bool,
+    /// When `true`, the first text block claims form-entry focus when requested.
+    pub claim_entry_focus: bool,
 }
 
 impl<'a> RichEditorConfig<'a> {
@@ -32,6 +35,7 @@ impl<'a> RichEditorConfig<'a> {
             min_rows,
             accessible_label: None,
             submit_on_singleline_enter: false,
+            claim_entry_focus: false,
         }
     }
 
@@ -42,6 +46,11 @@ impl<'a> RichEditorConfig<'a> {
 
     pub fn with_submit_on_singleline_enter(mut self, enabled: bool) -> Self {
         self.submit_on_singleline_enter = enabled;
+        self
+    }
+
+    pub fn with_claim_entry_focus(mut self, enabled: bool) -> Self {
+        self.claim_entry_focus = enabled;
         self
     }
 }
@@ -1438,6 +1447,9 @@ pub fn rich_text_editor(
                         }
 
                         register_focusable(ui, &edit_resp);
+                        if config.claim_entry_focus && idx == 0 {
+                            claim_form_entry_focus(ui, &edit_resp);
+                        }
                         if edit_resp.gained_focus() {
                             edit_resp.scroll_to_me(None);
                         }

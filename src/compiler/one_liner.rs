@@ -15,11 +15,13 @@ pub fn render_one_liner(
     mission_file_path: &Path,
 ) -> String {
     let repo_label = repo
-        .map(|r| {
-            if !r.name.is_empty() {
-                r.name.as_str()
+        .and_then(|r| {
+            if !r.name.trim().is_empty() {
+                Some(r.name.trim())
+            } else if !r.slug.trim().is_empty() {
+                Some(r.slug.trim())
             } else {
-                r.slug.as_str()
+                None
             }
         })
         .unwrap_or("target repo");
@@ -46,8 +48,13 @@ pub fn render_one_liner(
     };
 
     let squad_name = template
-        .map(|t| t.name.as_str())
-        .unwrap_or("Default Review Squad");
+        .map(|t| t.name.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if mission.is_fast_mode() {
+            "Custom Review Plan"
+        } else {
+            "Default Review Squad"
+        });
 
     let mut extras = Vec::new();
     if let Some(wt) = &mission.worktree_path {
@@ -150,7 +157,15 @@ pub fn render_mcp_prompt(
     active_chips: &[&FocusChip],
 ) -> String {
     let repo_label = repo
-        .map(|r| if !r.name.is_empty() { r.name.as_str() } else { r.slug.as_str() })
+        .and_then(|r| {
+            if !r.name.trim().is_empty() {
+                Some(r.name.trim())
+            } else if !r.slug.trim().is_empty() {
+                Some(r.slug.trim())
+            } else {
+                None
+            }
+        })
         .unwrap_or("target repo");
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
@@ -170,8 +185,13 @@ pub fn render_mcp_prompt(
         ""
     };
     let squad_name = template
-        .map(|t| t.name.as_str())
-        .unwrap_or("Default Review Squad");
+        .map(|t| t.name.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if mission.is_fast_mode() {
+            "Custom Review Plan"
+        } else {
+            "Default Review Squad"
+        });
     let worktree_clause = mission
         .worktree_path
         .as_ref()

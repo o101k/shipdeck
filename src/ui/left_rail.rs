@@ -405,11 +405,25 @@ pub fn render_left_rail(
                                 );
                                 let title_text =
                                     mission.display_label(templates, "New PR Review");
-                                let repo_name = mission
-                                    .repo_id
-                                    .and_then(|id| repos.iter().find(|r| r.id == id))
-                                    .map(|r| r.name.as_str())
-                                    .unwrap_or("Pick repo");
+                                let is_fast = mission.is_fast_mode();
+                                let inline_repo_name = if is_fast {
+                                    mission
+                                        .inline_repo
+                                        .as_ref()
+                                        .map(|r| r.name.trim())
+                                        .filter(|s| !s.is_empty())
+                                } else {
+                                    None
+                                };
+                                let repo_name = if is_fast {
+                                    inline_repo_name.unwrap_or("Fast mode")
+                                } else {
+                                    mission
+                                        .repo_id
+                                        .and_then(|id| repos.iter().find(|r| r.id == id))
+                                        .map(|r| r.name.as_str())
+                                        .unwrap_or("Pick repo")
+                                };
                                 let status_text = calm_status_label(mission.status);
                                 let title_color = if is_selected || is_renaming {
                                     tokens.text_primary
@@ -687,19 +701,44 @@ pub fn render_left_rail(
 
                                 // Line 2: repo name pill + calm status label (To Do / Sent / Done)
                                 prepared.content_ui.horizontal(|ui| {
-                                    let pill_stroke = if is_selected {
-                                        Stroke::new(
-                                            0.8,
+                                    let (pill_fill, pill_stroke, pill_text_col) = if is_fast {
+                                        (
                                             color_with_alpha(
-                                                tokens.accent_primary,
-                                                if tokens.is_dark { 95 } else { 75 },
+                                                tokens.accent_mint,
+                                                if tokens.is_dark { 26 } else { 18 },
                                             ),
+                                            Stroke::new(
+                                                0.9,
+                                                color_with_alpha(
+                                                    tokens.accent_mint,
+                                                    if tokens.is_dark { 125 } else { 105 },
+                                                ),
+                                            ),
+                                            if inline_repo_name.is_some() {
+                                                tokens.text_secondary
+                                            } else {
+                                                tokens.accent_mint
+                                            },
                                         )
                                     } else {
-                                        Stroke::NONE
+                                        (
+                                            tokens.bg_input,
+                                            if is_selected {
+                                                Stroke::new(
+                                                    0.8,
+                                                    color_with_alpha(
+                                                        tokens.accent_primary,
+                                                        if tokens.is_dark { 95 } else { 75 },
+                                                    ),
+                                                )
+                                            } else {
+                                                Stroke::NONE
+                                            },
+                                            tokens.text_secondary,
+                                        )
                                     };
                                     Frame::new()
-                                        .fill(tokens.bg_input)
+                                        .fill(pill_fill)
                                         .stroke(pill_stroke)
                                         .corner_radius(CornerRadius::same(5))
                                         .inner_margin(Margin::symmetric(6, 2))
@@ -708,11 +747,31 @@ pub fn render_left_rail(
                                                 egui::Label::new(
                                                     RichText::new(repo_name)
                                                         .size(10.5)
-                                                        .color(tokens.text_secondary),
+                                                        .color(pill_text_col),
                                                 )
                                                 .selectable(false),
                                             );
                                         });
+                                    if is_fast && inline_repo_name.is_some() {
+                                        Frame::new()
+                                            .fill(color_with_alpha(
+                                                tokens.accent_mint,
+                                                if tokens.is_dark { 30 } else { 20 },
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(5, 2))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new("FAST")
+                                                            .size(9.5)
+                                                            .strong()
+                                                            .color(tokens.accent_mint),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            });
+                                    }
 
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),

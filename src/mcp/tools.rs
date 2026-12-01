@@ -163,10 +163,17 @@ fn mission_label(data: &AppData, m: &Mission) -> String {
 }
 
 fn repo_name(data: &AppData, m: &Mission) -> String {
-    m.repo_id
-        .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
-        .map(|r| r.name.clone())
-        .unwrap_or_else(|| "(no repo)".to_string())
+    m.resolve_repo(&data.repos)
+        .map(|r| r.name.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if m.is_fast_mode() {
+                "(fast mode)".to_string()
+            } else {
+                "(no repo)".to_string()
+            }
+        })
 }
 
 /// Resolves a mission reference: full UUID, unique UUID prefix (>= 4 chars), or unique PR ref.
@@ -301,11 +308,9 @@ fn list_missions(ctx: &ToolContext, args: &Value) -> ToolResult {
         })
         .filter(|m| {
             let Some(rf) = &repo_filter else { return true };
-            m.repo_id
-                .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
-                .is_some_and(|r| {
-                    r.name.to_ascii_lowercase().contains(rf) || r.slug.to_ascii_lowercase().contains(rf)
-                })
+            m.resolve_repo(&data.repos).is_some_and(|r| {
+                r.name.to_ascii_lowercase().contains(rf) || r.slug.to_ascii_lowercase().contains(rf)
+            })
         })
         .take(limit)
         .map(|m| {
@@ -369,9 +374,7 @@ fn get_mission(ctx: &ToolContext, args: &Value) -> ToolResult {
     };
 
     let mission = &data.missions[idx];
-    let repo = mission
-        .repo_id
-        .and_then(|rid| data.repos.iter().find(|r| r.id == rid));
+    let repo = mission.resolve_repo(&data.repos);
     let template = mission.resolve_template(&data.templates);
     let compiled = compile_mission(
         mission,
