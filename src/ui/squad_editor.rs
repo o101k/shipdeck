@@ -80,6 +80,28 @@ pub fn make_step_from_blueprint(bp: &SubagentBlueprint, wave: u8) -> SubagentSte
     }
 }
 
+/// Builds a blank starter `SubagentStep` for Fast Mode (zero pre-defined boilerplate).
+pub fn make_fast_step(wave: u8) -> SubagentStep {
+    SubagentStep {
+        id: Uuid::new_v4(),
+        blueprint_id: None,
+        name: String::new(),
+        role: String::new(),
+        badge_code: "AGNT".to_string(),
+        accent_hex: "#7C5CFF".to_string(),
+        wave: wave.clamp(1, 9),
+        stage_kind: StageKind::Parallel,
+        model_hint: ModelHint::Balanced,
+        model_name: String::new(),
+        effort: String::new(),
+        objective: String::new(),
+        output_contract: String::new(),
+        guardrails: String::new(),
+        can_edit_files: false,
+        max_iterations: 1,
+    }
+}
+
 /// Builds a starter custom `SubagentStep`.
 pub fn make_custom_step(wave: u8) -> SubagentStep {
     SubagentStep {
@@ -197,8 +219,13 @@ pub fn render_squad_steps_list(
 
                 // Header row: [BADGE] Name — Wave N · StageKind + actions
                 let mut row_clicked = false;
+                let step_display_name = if steps[idx].name.trim().is_empty() {
+                    "Untitled Agent".to_string()
+                } else {
+                    steps[idx].name.trim().to_string()
+                };
                 ui.horizontal(|ui| {
-                    let header_label = format!("Toggle agent details: {}", steps[idx].name);
+                    let header_label = format!("Toggle agent details: {step_display_name}");
                     let header_resp = interactive_card(
                         ui,
                         tokens,
@@ -215,7 +242,7 @@ pub fn render_squad_steps_list(
                                 badge_pill(ui, &steps[idx].badge_code, badge_col);
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&steps[idx].name)
+                                        RichText::new(&step_display_name)
                                             .size(13.0)
                                             .strong()
                                             .color(name_col),
@@ -366,6 +393,7 @@ pub fn render_squad_steps_list(
                             let agent_name_resp = cols[0]
                                 .add(
                                     egui::TextEdit::singleline(&mut step.name)
+                                        .hint_text("e.g. Security Reviewer")
                                         .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(agent_name_lbl.id);
@@ -388,6 +416,7 @@ pub fn render_squad_steps_list(
                             let role_resp = cols[1]
                                 .add(
                                     egui::TextEdit::singleline(&mut step.role)
+                                        .hint_text("e.g. Auth & Edge Cases (optional)")
                                         .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(role_lbl.id);
@@ -682,9 +711,14 @@ pub fn render_squad_steps_list(
                                         .corner_radius(6),
                                     );
                                     if del_agent_resp.clicked() {
+                                        let del_name = if step.name.trim().is_empty() {
+                                            "Untitled Agent".to_string()
+                                        } else {
+                                            step.name.clone()
+                                        };
                                         outcome.request_delete_step = Some(StepDeleteClick {
                                             step_id: step.id,
-                                            step_name: step.name.clone(),
+                                            step_name: del_name,
                                             trigger_id: del_agent_resp.id,
                                         });
                                     }
@@ -700,7 +734,12 @@ pub fn render_squad_steps_list(
     if let Some(d_idx) = duplicate_step_idx {
         let mut dup = steps[d_idx].clone();
         dup.id = Uuid::new_v4();
-        dup.name = format!("{} (Copy)", dup.name);
+        let base_name = if dup.name.trim().is_empty() {
+            "Untitled Agent"
+        } else {
+            dup.name.trim()
+        };
+        dup.name = format!("{base_name} (Copy)");
         *state.expanded_step_id = Some(dup.id);
         *state.advanced_step_open = false;
         request_focus_slot(ui.ctx(), config.focus_slot_agent_name);

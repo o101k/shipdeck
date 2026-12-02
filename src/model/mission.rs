@@ -6,9 +6,40 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    AutonomyLevel, DispatchStyle, MissionStatus, OrchestrationTemplate, ResolvedHarnessModel,
-    SubagentStep, ThemeMode, resolve_model_for_harness,
+    AutonomyLevel, DispatchStyle, MissionStatus, OrchestrationTemplate, RepoProfile,
+    ResolvedHarnessModel, SubagentStep, ThemeMode, resolve_model_for_harness,
 };
+
+/// Creation mode for a PR review mission.
+///
+/// - `Normal`: links to saved repos (`repos.toml`) and shared squad templates (`templates.toml`).
+/// - `Fast`: self-contained PR where repo context, requirements, and agents are typed directly
+///   inside the mission without referencing any saved repos, templates, or presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum MissionMode {
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl MissionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Fast => "Fast",
+        }
+    }
+
+    pub fn is_fast(self) -> bool {
+        matches!(self, Self::Fast)
+    }
+}
+
+impl std::fmt::Display for MissionMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
 
 /// PR-specific per-subagent customizations layered on top of a reusable `OrchestrationTemplate`.
 ///
@@ -84,6 +115,8 @@ pub struct Mission {
     pub dispatch_style: DispatchStyle,
     #[serde(default)]
     pub autonomy: AutonomyLevel,
+    #[serde(default)]
+    pub mode: MissionMode,
     pub notes: String,
     pub last_mission_file: Option<PathBuf>,
     pub created_at: DateTime<Utc>,
@@ -99,6 +132,10 @@ pub struct Mission {
     /// (persisted inside `missions.toml` without modifying generic `templates.toml`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_templates: Vec<OrchestrationTemplate>,
+    /// Inline repo/project context for Fast Mode PRs (persisted inside `missions.toml`
+    /// without referencing or modifying `repos.toml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_repo: Option<RepoProfile>,
 }
 
 impl Default for Mission {
@@ -118,6 +155,7 @@ impl Default for Mission {
             extra_checks: Vec::new(),
             dispatch_style: DispatchStyle::Concise,
             autonomy: AutonomyLevel::Guided,
+            mode: MissionMode::Normal,
             notes: String::new(),
             last_mission_file: None,
             created_at: Utc::now(),
@@ -126,17 +164,101 @@ impl Default for Mission {
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
             local_templates: Vec::new(),
+            inline_repo: None,
         }
     }
 }
 
 impl Mission {
+    /// Returns true when this PR uses self-contained Fast Mode (no saved repo or template links).
+    pub fn is_fast_mode(&self) -> bool {
+        self.mode.is_fast()
+    }
+
+    /// Returns true if this mission has inline Fast Mode repo/project context filled in.
+    pub fn has_inline_repo_content(&self) -> bool {
+        self.inline_repo
+            .as_ref()
+            .is_some_and(repo_profile_has_content)
+    }
+
+    /// Returns true if any PR-local squad defines at least one agent step.
+    pub fn has_local_steps(&self) -> bool {
+        self.local_templates.iter().any(|t| !t.steps.is_empty())
+    }
+
+    /// Ensures this mission has an editable inline `RepoProfile` (used by Fast Mode Step 1)
+    /// and returns a mutable reference to it.
+    pub fn ensure_inline_repo_mut(&mut self) -> &mut RepoProfile {
+        self.inline_repo.get_or_insert_with(RepoProfile::default)
+    }
+
+    /// Ensures this Fast Mode mission has a self-contained PR-local squad (with no pre-defined
+    /// boilerplate) selected as `template_id`, and returns its index in `self.local_templates`.
+    pub fn ensure_fast_local_template_idx(&mut self) -> usize {
+        if let Some(tid) = self.template_id
+            && let Some(pos) = self.local_templates.iter().position(|t| t.id == tid)
+        {
+            return pos;
+        }
+        if !self.local_templates.is_empty() {
+            self.template_id = Some(self.local_templates[0].id);
+            return 0;
+        }
+        let id = Uuid::new_v4();
+        let short_id = &id.to_string()[..5];
+        self.local_templates.push(OrchestrationTemplate {
+            id,
+            name: String::new(),
+            slug: format!("fast-pr-{short_id}"),
+            description: String::new(),
+            category: "Fast Mode".to_string(),
+            orchestrator_system_directive: String::new(),
+            steps: Vec::new(),
+            final_output_contract: String::new(),
+            is_sample: false,
+        });
+        self.template_id = Some(id);
+        self.local_templates.len() - 1
+    }
+
+    /// Resolves this mission's active repository context.
+    ///
+    /// - In Fast Mode: returns the inline repo context only if non-empty, never referencing `shared_repos`.
+    /// - In Normal Mode: resolves `repo_id` from `shared_repos`.
+    pub fn resolve_repo<'a>(
+        &'a self,
+        shared_repos: &'a [RepoProfile],
+    ) -> Option<&'a RepoProfile> {
+        if self.is_fast_mode() {
+            return self
+                .inline_repo
+                .as_ref()
+                .filter(|r| repo_profile_has_content(r));
+        }
+        let rid = self.repo_id?;
+        shared_repos.iter().find(|r| r.id == rid)
+    }
+
     /// Resolves this mission's active template, checking PR-local templates first
-    /// and falling back to the shared `templates` library.
+    /// and falling back to the shared `templates` library (in Normal Mode only).
+    ///
+    /// In Fast Mode, shared templates are never referenced and an empty local squad
+    /// with no agents, directive, or final contract resolves to `None`.
     pub fn resolve_template<'a>(
         &'a self,
         shared_templates: &'a [OrchestrationTemplate],
     ) -> Option<&'a OrchestrationTemplate> {
+        if self.is_fast_mode() {
+            let tpl = self
+                .template_id
+                .and_then(|tid| self.local_templates.iter().find(|t| t.id == tid))
+                .or_else(|| self.local_templates.first())?;
+            let has_content = !tpl.steps.is_empty()
+                || !tpl.orchestrator_system_directive.trim().is_empty()
+                || !tpl.final_output_contract.trim().is_empty();
+            return has_content.then_some(tpl);
+        }
         let tid = self.template_id?;
         self.local_templates
             .iter()
@@ -467,6 +589,12 @@ impl Mission {
         {
             return tpl.name.trim().to_string();
         }
+        if self.is_fast_mode()
+            && let Some(r) = self.inline_repo.as_ref()
+            && !r.name.trim().is_empty()
+        {
+            return format!("{} Review", r.name.trim());
+        }
         if !self.pr_ref.trim().is_empty() {
             return format!("PR {}", self.pr_ref.trim());
         }
@@ -475,6 +603,15 @@ impl Mission {
         }
         fallback.to_string()
     }
+}
+
+fn repo_profile_has_content(repo: &RepoProfile) -> bool {
+    !repo.name.trim().is_empty()
+        || !repo.verification_notes.trim().is_empty()
+        || !repo.conventions.trim().is_empty()
+        || !repo.architecture_notes.trim().is_empty()
+        || !repo.tech_stack.is_empty()
+        || !repo.sensitive_paths.is_empty()
 }
 
 fn slugify_template_name(input: &str) -> String {

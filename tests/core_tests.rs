@@ -7,8 +7,8 @@ use uuid::Uuid;
 use squaddeck::compiler::{compile_mission, render_agents_md};
 use squaddeck::fuzzy::fuzzy_match;
 use squaddeck::model::{
-    AgentReport, AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionStatus, RepoCommands,
-    RepoProfile, RepoVar, ReportVerdict,
+    AgentReport, AutonomyLevel, DailyStats, DispatchStyle, Mission, MissionMode, MissionStatus,
+    RepoCommands, RepoProfile, RepoVar, ReportVerdict, SubagentStep,
 };
 use squaddeck::presets::{
     focus_chips_catalog, merge_sample_presets, seed_initial_data,
@@ -2007,7 +2007,164 @@ created_at = "2026-11-01T10:00:00Z"
         toml::from_str(legacy_mission_toml).expect("parse legacy mission without local_templates");
     assert_eq!(parsed_legacy.title, "Legacy PR Review");
     assert!(parsed_legacy.local_templates.is_empty());
+    assert_eq!(parsed_legacy.mode, MissionMode::Normal);
+    assert!(parsed_legacy.inline_repo.is_none());
 }
+
+#[test]
+fn fast_mode_mission_isolation_compilation_persistence_and_toml_compat() {
+    use squaddeck::storage::DirtyStores;
+
+    let tmp = TempDir::new("fast_mode_mission");
+    let manager = StorageManager::with_root(&tmp.path);
+    let (mut data, warnings) = manager.load_or_seed().expect("seed");
+    assert!(warnings.is_empty());
+    let baseline = data.clone();
+
+    let catalog = focus_chips_catalog();
+    let now = Utc.with_ymd_and_hms(2026, 12, 1, 15, 0, 0).unwrap();
+
+    // 1. Create a Fast Mode mission with zero links to shared repos or shared templates
+    let mut mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Checkout retry hardening".to_string(),
+        mode: MissionMode::Fast,
+        repo_id: Some(data.repos[0].id), // even if populated, Fast Mode must ignore shared repos!
+        template_id: Some(data.templates[0].id), // and ignore shared templates!
+        extra_checks: vec![
+            "Verify retry backoff caps at 30s".to_string(),
+            "Confirm duplicate webhook events are no-ops".to_string(),
+        ],
+        ..Default::default()
+    };
+
+    // Before filling inline_repo or fast local template, both resolve to None (never shared!)
+    assert!(mission.is_fast_mode());
+    assert!(mission.resolve_repo(&data.repos).is_none());
+    assert!(mission.resolve_template(&data.templates).is_none());
+
+    // Requirements-only Fast Mode PR compiles cleanly with zero empty squad/repo boilerplate
+    let req_only = compile_mission(
+        &mission,
+        mission.resolve_repo(&data.repos),
+        mission.resolve_template(&data.templates),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(
+        req_only
+            .mission_md
+            .contains("# SquadDeck Mission: Checkout retry hardening")
+    );
+    assert!(
+        req_only
+            .mission_md
+            .contains("Verify retry backoff caps at 30s")
+    );
+    assert!(!req_only.mission_md.contains("acme-api-rust"));
+    assert!(!req_only.mission_md.contains("Deep PR Review Squad"));
+    assert!(!req_only.mission_md.contains("## Execution Waves"));
+    assert!(!req_only.mission_md.contains("## Repository Context"));
+    assert!(!req_only.mission_md.contains("{{"));
+
+    // 2. Fill inline repo context & define a custom Fast Mode agent directly on the mission
+    {
+        let inline = mission.ensure_inline_repo_mut();
+        inline.name = "checkout-service".to_string();
+        inline.slug = "checkout-service".to_string();
+        inline.verification_notes = "Run unit tests and check idempotency keys.".to_string();
+    }
+    let local_idx = mission.ensure_fast_local_template_idx();
+    mission.local_templates[local_idx].steps.push(SubagentStep {
+        id: Uuid::new_v4(),
+        name: "Idempotency Auditor".to_string(),
+        role: String::new(),
+        model_name: "Claude Sonnet 4.6".to_string(),
+        effort: "high".to_string(),
+        objective: "Check every retry path in {{REPO_NAME}} for duplicate side effects.".to_string(),
+        output_contract: String::new(),
+        guardrails: String::new(),
+        ..Default::default()
+    });
+
+    assert_eq!(
+        mission.resolve_repo(&data.repos).map(|r| r.name.as_str()),
+        Some("checkout-service")
+    );
+    assert!(mission.resolve_template(&data.templates).is_some());
+
+    for autonomy in AutonomyLevel::all() {
+        mission.autonomy = *autonomy;
+        let compiled = compile_mission(
+            &mission,
+            mission.resolve_repo(&data.repos),
+            mission.resolve_template(&data.templates),
+            &catalog,
+            &tmp.path,
+            now,
+        );
+        assert!(compiled.mission_md.contains("## Repository Context: `checkout-service`"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("Run unit tests and check idempotency keys.")
+        );
+        assert!(compiled.mission_md.contains("Idempotency Auditor"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("Check every retry path in checkout-service for duplicate side effects.")
+        );
+        assert!(compiled.mission_md.contains("`Claude Sonnet 4.6`"));
+        assert!(!compiled.mission_md.contains("- **Output Contract:**"));
+        assert!(!compiled.mission_md.contains("- **Squad Template:**"));
+        assert!(!compiled.mission_md.contains("acme-api-rust"));
+        assert!(!compiled.mission_md.contains("Deep PR Review Squad"));
+        assert!(!compiled.mission_md.contains("{{"));
+    }
+
+    // 3. Persistence: only missions.toml is dirty; repos.toml and templates.toml stay untouched
+    mission.repo_id = None;
+    data.missions.insert(0, mission.clone());
+    let dirty = DirtyStores::diff(&data, &baseline);
+    assert!(dirty.missions);
+    assert!(!dirty.repos);
+    assert!(!dirty.templates);
+    manager.save_dirty(&data, dirty).expect("save fast mission");
+
+    let (reloaded, reload_warnings) = manager.load_or_seed().expect("reload");
+    assert!(reload_warnings.is_empty());
+    assert_eq!(reloaded.repos, baseline.repos);
+    assert_eq!(reloaded.templates, baseline.templates);
+    let reloaded_m = reloaded
+        .missions
+        .iter()
+        .find(|m| m.id == mission.id)
+        .expect("reloaded fast mission");
+    assert_eq!(reloaded_m, &mission);
+    assert_eq!(reloaded_m.mode, MissionMode::Fast);
+    assert_eq!(
+        reloaded_m
+            .inline_repo
+            .as_ref()
+            .map(|r| r.name.as_str()),
+        Some("checkout-service")
+    );
+
+    // 4. Backwards-compatible TOML deserialization when `mode` and `inline_repo` are absent
+    let legacy_toml = r##"
+id = "00000005-0000-4000-8000-000000000123"
+title = "Pre-Fast-Mode Mission"
+status = "Queued"
+dispatch_style = "Concise"
+autonomy = "Guided"
+"##;
+    let parsed: Mission = toml::from_str(legacy_toml).expect("parse legacy mission");
+    assert_eq!(parsed.mode, MissionMode::Normal);
+    assert!(parsed.inline_repo.is_none());
+}
+
 
 
 

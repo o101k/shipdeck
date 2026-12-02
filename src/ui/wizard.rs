@@ -21,8 +21,8 @@ use super::rich_editor::{
     starts_with_structured_block,
 };
 use super::squad_editor::{
-    StepListConfig, StepListState, render_add_agent_buttons, render_squad_steps_list,
-    step_edit_btn_id,
+    StepListConfig, StepListState, make_fast_step, render_add_agent_buttons,
+    render_squad_steps_list, step_edit_btn_id,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
@@ -205,10 +205,12 @@ pub fn render_wizard(
     };
 
     let active_pr_title = data.missions[m_idx].display_label(&data.templates, "New PR Review");
+    let active_pr_is_fast = data.missions[m_idx].is_fast_mode();
     let active_pr_repo = data.missions[m_idx]
-        .repo_id
-        .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
-        .map(|r| r.name.clone());
+        .resolve_repo(&data.repos)
+        .map(|r| r.name.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let active_pr_status = data.missions[m_idx].status;
 
     // 3-step clickable stepper bar + active PR indicator on the right
@@ -218,6 +220,7 @@ pub fn render_wizard(
         step,
         &active_pr_title,
         active_pr_repo.as_deref(),
+        active_pr_is_fast,
         active_pr_status,
         &mut actions,
     );
@@ -289,12 +292,14 @@ pub fn render_wizard(
     actions
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_stepper_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     current: WizardStep,
     pr_title: &str,
     repo_name: Option<&str>,
+    is_fast_mode: bool,
     status: MissionStatus,
     actions: &mut WizardActions,
 ) {
@@ -442,22 +447,29 @@ fn render_stepper_bar(
                 // Compact right-aligned active PR pill on the same row (adds zero vertical height)
                 let rem_w = ui.available_width();
                 if rem_w >= 88.0 {
+                    let pill_accent = if is_fast_mode {
+                        tokens.accent_mint
+                    } else {
+                        tokens.accent_primary
+                    };
+                    let mode_tag = if is_fast_mode { " (Fast Mode)" } else { "" };
+                    let repo_fallback = if is_fast_mode { "Fast mode" } else { "No repo" };
                     let tooltip = format!(
-                        "Active PR: {pr_title} · {} · {}",
-                        repo_name.unwrap_or("No repo"),
+                        "Active PR{mode_tag}: {pr_title} · {} · {}",
+                        repo_name.unwrap_or(repo_fallback),
                         calm_status_label(status)
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let pill_resp = Frame::new()
                             .fill(blend_color(
                                 tokens.bg_surface_elevated,
-                                tokens.accent_primary,
+                                pill_accent,
                                 if tokens.is_dark { 0.16 } else { 0.10 },
                             ))
                             .stroke(Stroke::new(
                                 1.0,
                                 color_with_alpha(
-                                    tokens.accent_primary,
+                                    pill_accent,
                                     if tokens.is_dark { 130 } else { 110 },
                                 ),
                             ))
@@ -508,6 +520,11 @@ fn render_step1_repo(
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
+    if data.missions[m_idx].is_fast_mode() {
+        render_step1_fast_repo(ui, tokens, data, m_idx, actions);
+        return;
+    }
+
     section_card(ui, tokens, |ui| {
         ui.add_space(4.0);
         ui.label(
@@ -832,6 +849,177 @@ fn render_step1_repo(
     });
 }
 
+fn render_step1_fast_repo(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    data: &mut AppData,
+    m_idx: usize,
+    actions: &mut WizardActions,
+) {
+    let mission = &mut data.missions[m_idx];
+    let Mission {
+        id: mission_id,
+        title,
+        inline_repo,
+        ..
+    } = mission;
+    let mission_id = *mission_id;
+    let repo = inline_repo.get_or_insert_with(RepoProfile::default);
+
+    section_card(ui, tokens, |ui| {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new("Repo & Context")
+                    .size(19.0)
+                    .family(super::theme::semibold_family())
+                    .color(tokens.text_primary),
+            );
+            badge_pill(ui, "FAST MODE", tokens.accent_mint);
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Type your repo context directly for this PR — nothing is saved to or linked with My Repos. All fields are optional.",
+            )
+            .size(13.0)
+            .color(tokens.text_secondary),
+        );
+        ui.add_space(14.0);
+
+        ui.columns(2, |cols| {
+            let repo_lbl = cols[0].label(
+                RichText::new("1. Repo Name (optional)")
+                    .size(12.0)
+                    .strong()
+                    .color(tokens.text_secondary),
+            );
+            cols[0].add_space(3.0);
+            let repo_resp = cols[0]
+                .add(
+                    egui::TextEdit::singleline(&mut repo.name)
+                        .id_salt(("wizard_fast_repo_name", mission_id))
+                        .hint_text("e.g. my-api (blank = auto-detect)")
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(10, 7)),
+                )
+                .labelled_by(repo_lbl.id);
+            enhance_standard_focus(&cols[0], &repo_resp, 6, tokens);
+            claim_form_entry_focus(&cols[0], &repo_resp);
+            if repo_resp.changed() {
+                repo.slug = if repo.name.trim().is_empty() {
+                    String::new()
+                } else {
+                    slugify_simple(&repo.name)
+                };
+                actions.dirty = true;
+            }
+
+            let pr_lbl = cols[1].label(
+                RichText::new("PR Name (optional)")
+                    .size(12.0)
+                    .strong()
+                    .color(tokens.text_secondary),
+            );
+            cols[1].add_space(3.0);
+            let pr_resp = cols[1]
+                .add(
+                    egui::TextEdit::singleline(title)
+                        .id_salt(("wizard_fast_pr_name", mission_id))
+                        .hint_text("e.g. Auth token refresh race")
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(10, 7)),
+                )
+                .labelled_by(pr_lbl.id);
+            enhance_standard_focus(&cols[1], &pr_resp, 6, tokens);
+            if pr_resp.changed() {
+                actions.dirty = true;
+            }
+        });
+
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(
+                "2. What should the agent know or verify? (optional, plain English)",
+            )
+            .size(12.0)
+            .strong()
+            .color(tokens.text_secondary),
+        );
+        ui.add_space(4.0);
+        if rich_text_editor(
+            ui,
+            tokens,
+            ("wizard_fast_repo_guidance", mission_id),
+            &mut repo.verification_notes,
+            RichEditorConfig::new(
+                "e.g. Run tests, check types, watch auth/ migrations, key repo conventions...",
+                4,
+            )
+            .with_accessible_label("Fast Repo Verification Guidance"),
+        )
+        .changed
+        {
+            actions.dirty = true;
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for label in [
+                "+ Run tests",
+                "+ Lint & types",
+                "+ Build check",
+                "+ Verify migrations",
+            ] {
+                let phrase = label.strip_prefix("+ ").unwrap_or(label);
+                let has_phrase = repo
+                    .verification_notes
+                    .to_lowercase()
+                    .contains(&phrase.to_lowercase());
+                if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
+                    && !has_phrase
+                {
+                    let trimmed = repo
+                        .verification_notes
+                        .trim()
+                        .trim_end_matches(';')
+                        .trim_end();
+                    if trimmed.is_empty() {
+                        repo.verification_notes = phrase.to_string();
+                    } else if is_multiline_or_block_markdown(trimmed) {
+                        repo.verification_notes = format!("{trimmed}\n- {phrase}");
+                    } else {
+                        repo.verification_notes = format!("{trimmed}; {phrase}");
+                    }
+                    actions.dirty = true;
+                }
+            }
+        });
+
+        ui.add_space(16.0);
+
+        // Bottom navigation bar
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Next: What to Check ->", ButtonTone::Primary)
+                            .font_size(13.0)
+                            .strong()
+                            .corner_radius(9)
+                            .min_size(egui::vec2(200.0, 38.0)),
+                    )
+                    .clicked()
+                {
+                    actions.next_step = Some(WizardStep::Step2Checks);
+                }
+            });
+        });
+    });
+}
+
 fn render_step2_checks(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -841,6 +1029,11 @@ fn render_step2_checks(
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
+    if data.missions[m_idx].is_fast_mode() {
+        render_step2_fast_checks(ui, tokens, data, m_idx, state, actions);
+        return;
+    }
+
     let templates_snapshot = data.templates.clone();
     let blueprints_snapshot = data.blueprints.clone();
     let mission = &mut data.missions[m_idx];
@@ -1980,237 +2173,449 @@ fn render_step2_checks(
         ui.add_space(10.0);
 
         // 3. Anything specific for THIS PR? (Optional — Plain English)
-        ui.label(
-            RichText::new("3. Anything specific for THIS PR? (Optional — Plain English)")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
+        render_extra_checks_section(
+            ui,
+            tokens,
+            mission,
+            state,
+            actions,
+            "3. Anything specific for THIS PR? (Optional — Plain English)",
+            "+ Type a specific check or rich notes for this PR (Enter to add, Shift+Enter for new line)...",
+            false,
         );
-        ui.add_space(5.0);
 
-        if state
-            .editing_extra_check_idx
-            .is_some_and(|i| i >= mission.extra_checks.len())
-        {
-            state.editing_extra_check_idx = None;
-            state.editing_extra_check_buf.clear();
-        }
-        if state.editing_extra_check_idx.is_some() && consume_escape_in_workspace(ui) {
-            state.editing_extra_check_idx = None;
-            state.editing_extra_check_buf.clear();
-        }
+        ui.add_space(12.0);
 
-        let total_checks = mission.extra_checks.len();
-        let mut move_up_idx: Option<usize> = None;
-        let mut move_down_idx: Option<usize> = None;
-        let mut start_edit_idx: Option<usize> = None;
-        let mut save_edit: Option<(usize, String)> = None;
-        let mut cancel_edit = false;
-
-        for (idx, check) in mission.extra_checks.iter().enumerate() {
-            let is_editing = state.editing_extra_check_idx == Some(idx);
-            let enter_t = if state.last_added_check_idx == Some(idx) {
-                entrance_progress(
-                    ui.ctx(),
-                    egui::Id::unique(("wizard_extra_check_enter", state.extra_check_add_gen)),
-                    DURATION_MEDIUM,
+        // Bottom navigation bar
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                        .font_size(12.5)
+                        .corner_radius(9)
+                        .min_size(egui::vec2(100.0, 36.0)),
                 )
-            } else {
-                1.0
-            };
-            with_slide_fade(ui, enter_t, egui::vec2(0.0, 8.0), |ui| {
-                Frame::new()
-                    .fill(tokens.bg_surface_elevated)
-                    .stroke(Stroke::new(
-                        if is_editing { 1.4 } else { 1.0 },
-                        if is_editing {
-                            tokens.accent_primary
-                        } else {
-                            tokens.border_subtle
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        if is_editing {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("Editing check {}", idx + 1))
-                                        .size(11.5)
-                                        .strong()
-                                        .color(tokens.accent_primary),
-                                );
-                                right_aligned_horizontal(
-                                    ui,
-                                    ("wizard_extra_check_edit_hdr_actions", mission.id, idx),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 3.0;
-                                        if ui
-                                            .add_enabled(
-                                                idx > 0,
-                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                                    .font_size(11.5)
-                                                    .text_color(tokens.text_muted)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(22.0, 22.0))
-                                                    .padding(egui::vec2(4.0, 2.0))
-                                                    .accessible_label(format!(
-                                                        "Move check {} up",
-                                                        idx + 1
-                                                    )),
-                                            )
-                                            .on_hover_text("Move check up")
-                                            .on_disabled_hover_text("Already first")
-                                            .clicked()
-                                        {
-                                            move_up_idx = Some(idx);
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                idx + 1 < total_checks,
-                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                                    .font_size(11.5)
-                                                    .text_color(tokens.text_muted)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(22.0, 22.0))
-                                                    .padding(egui::vec2(4.0, 2.0))
-                                                    .accessible_label(format!(
-                                                        "Move check {} down",
-                                                        idx + 1
-                                                    )),
-                                            )
-                                            .on_hover_text("Move check down")
-                                            .on_disabled_hover_text("Already last")
-                                            .clicked()
-                                        {
-                                            move_down_idx = Some(idx);
-                                        }
-                                        let del_resp = ui
-                                            .add(
-                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                                    .font_size(12.0)
-                                                    .text_color(tokens.text_muted)
-                                                    .selected_accent(tokens.accent_coral)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(22.0, 22.0))
-                                                    .padding(egui::vec2(4.0, 2.0))
-                                                    .accessible_label(format!(
-                                                        "Remove check {}",
-                                                        idx + 1
-                                                    )),
-                                            )
-                                            .on_hover_text("Delete check");
-                                        if del_resp.clicked() {
-                                            actions.request_delete = Some(
-                                                DeleteRequest::new(
-                                                    DeleteTarget::ExtraCheck {
-                                                        mission_id: mission.id,
-                                                        index: idx,
-                                                    },
-                                                    "Delete PR check?",
-                                                    check,
-                                                    "This PR-specific check will be permanently removed.",
-                                                )
-                                                .with_restore_focus(del_resp.id),
-                                            );
-                                        }
-                                    },
-                                );
-                            });
-                            ui.add_space(5.0);
-                            let edit_acc_label = format!("Edit Check {}", idx + 1);
-                            let edit_resp = rich_text_editor(
-                                ui,
+                .clicked()
+            {
+                actions.next_step = Some(WizardStep::Step1Repo);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Next: Generate Prompt ->", ButtonTone::Primary)
+                            .font_size(13.0)
+                            .strong()
+                            .corner_radius(9)
+                            .min_size(egui::vec2(210.0, 38.0)),
+                    )
+                    .clicked()
+                {
+                    actions.next_step = Some(WizardStep::Step3Copy);
+                }
+            });
+        });
+    });
+}
+
+fn render_step2_fast_checks(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    data: &mut AppData,
+    m_idx: usize,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    let mission = &mut data.missions[m_idx];
+    let local_idx = mission.ensure_fast_local_template_idx();
+    let local_id = mission.local_templates[local_idx].id;
+
+    section_card(ui, tokens, |ui| {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new("What should your agent check?")
+                    .size(18.5)
+                    .family(super::theme::semibold_family())
+                    .color(tokens.text_primary),
+            );
+            badge_pill(ui, "FAST MODE", tokens.accent_mint);
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                "Write your requirements and define agents directly inside this PR — no saved templates or presets referenced.",
+            )
+            .size(12.5)
+            .color(tokens.text_secondary),
+        );
+        ui.add_space(10.0);
+
+        // 1. Requirements & Checks (Plain English) — immediately ready to type
+        render_extra_checks_section(
+            ui,
+            tokens,
+            mission,
+            state,
+            actions,
+            "1. Requirements & Checks (Plain English)",
+            "+ Write a requirement, acceptance criterion, or check (Enter to add, Shift+Enter for new line)...",
+            true,
+        );
+
+        ui.add_space(12.0);
+
+        // 2. Define Agents directly inside this PR (always open — zero preset links)
+        if state.expanded_local_step_id.is_some()
+            && state.editing_extra_check_idx.is_none()
+            && consume_escape_in_workspace(ui)
+            && let Some(exp_id) = state.expanded_local_step_id.take()
+        {
+            restore_focus_id(ui.ctx(), step_edit_btn_id(PR_SQUAD_STEP_ID_PREFIX, exp_id));
+        }
+
+        let mut add_fast_agent_now = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("2. Agents for this PR (Optional)")
+                    .size(12.5)
+                    .strong()
+                    .color(tokens.text_secondary),
+            );
+            right_aligned_horizontal(ui, ("wizard_fast_agents_hdr_actions", local_id), |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(
+                            tokens,
+                            "+ Add Agent",
+                            ButtonTone::SoftAccent(tokens.accent_mint),
+                        )
+                        .font_size(11.5)
+                        .strong()
+                        .corner_radius(7)
+                        .padding(egui::vec2(9.0, 4.0)),
+                    )
+                    .on_hover_text(
+                        "Add a new custom agent directly to this PR (zero preset templates linked)",
+                    )
+                    .clicked()
+                {
+                    add_fast_agent_now = true;
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                "Define the agents you want right here — click any agent to set its role, model, effort, and instructions.",
+            )
+            .size(11.0)
+            .color(tokens.text_muted),
+        );
+        ui.add_space(6.0);
+
+        Frame::new()
+            .fill(tokens.bg_input)
+            .stroke(Stroke::new(
+                1.0,
+                color_with_alpha(tokens.accent_mint, 105),
+            ))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+
+                let Mission {
+                    id: mission_id,
+                    local_templates,
+                    disabled_step_ids,
+                    ..
+                } = mission;
+                let local_id_mission = *mission_id;
+                let local_tpl = &mut local_templates[local_idx];
+
+                let step_outcome = render_squad_steps_list(
+                    ui,
+                    tokens,
+                    &mut local_tpl.steps,
+                    Some(disabled_step_ids),
+                    StepListState {
+                        expanded_step_id: &mut state.expanded_local_step_id,
+                        advanced_step_open: &mut state.local_step_advanced_open,
+                    },
+                    &StepListConfig {
+                        id_prefix: PR_SQUAD_STEP_ID_PREFIX,
+                        focus_slot_agent_name: FOCUS_SLOT_PR_SQUAD_AGENT_NAME,
+                        empty_message:
+                            "No agents defined yet — click + Add Agent to add one, or skip to run with your requirements directly.",
+                    },
+                );
+                if step_outcome.dirty {
+                    actions.dirty = true;
+                }
+                if let Some(del) = step_outcome.request_delete_step {
+                    actions.request_delete = Some(
+                        DeleteRequest::new(
+                            DeleteTarget::LocalSquadStep {
+                                mission_id: local_id_mission,
+                                template_id: local_id,
+                                step_id: del.step_id,
+                            },
+                            "Delete agent?",
+                            del.step_name,
+                            "This agent will be removed from this PR.",
+                        )
+                        .with_restore_focus(del.trigger_id),
+                    );
+                }
+                if let Some(toast) = step_outcome.toast {
+                    actions.toast = Some(toast);
+                }
+
+                if add_fast_agent_now {
+                    let next_wave =
+                        local_tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
+                    let new_step = make_fast_step(next_wave);
+                    state.expanded_local_step_id = Some(new_step.id);
+                    state.local_step_advanced_open = false;
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_AGENT_NAME);
+                    local_tpl.steps.push(new_step);
+                    actions.dirty = true;
+                }
+
+                ui.add_space(6.0);
+                let dir_arrow = if state.local_squad_directive_open {
+                    "^"
+                } else {
+                    "v"
+                };
+                ui.horizontal(|ui| {
+                    if !local_tpl.steps.is_empty()
+                        && ui
+                            .add(
+                                StyledButton::new(tokens, "+ Add Another Agent", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(6)
+                                    .padding(egui::vec2(8.0, 4.0)),
+                            )
+                            .clicked()
+                    {
+                        let next_wave =
+                            local_tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
+                        let new_step = make_fast_step(next_wave);
+                        state.expanded_local_step_id = Some(new_step.id);
+                        state.local_step_advanced_open = false;
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_AGENT_NAME);
+                        local_tpl.steps.push(new_step);
+                        actions.dirty = true;
+                    }
+                    if ui
+                        .add(
+                            StyledButton::new(
                                 tokens,
-                                ("wizard_edit_extra_check", mission.id),
-                                &mut state.editing_extra_check_buf,
-                                RichEditorConfig::new("Edit PR check...", 3)
-                                    .with_accessible_label(&edit_acc_label)
-                                    .with_submit_on_singleline_enter(true),
+                                format!("Squad details & directive {dir_arrow}"),
+                                ButtonTone::Ghost,
+                            )
+                            .font_size(11.0)
+                            .selected(state.local_squad_directive_open)
+                            .corner_radius(6)
+                            .padding(egui::vec2(7.0, 3.0)),
+                        )
+                        .clicked()
+                    {
+                        state.local_squad_directive_open = !state.local_squad_directive_open;
+                    }
+                });
+
+                animated_disclosure(
+                    ui,
+                    ("wizard_fast_squad_directive_disclosure", local_id),
+                    state.local_squad_directive_open,
+                    |ui| {
+                        ui.add_space(6.0);
+                        let squad_name_lbl = ui.label(
+                            RichText::new("Squad Name (optional)")
+                                .size(11.5)
+                                .strong()
+                                .color(tokens.text_secondary),
+                        );
+                        ui.add_space(2.0);
+                        let squad_name_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut local_tpl.name)
+                                    .id_salt(("wizard_fast_squad_name", local_id))
+                                    .hint_text("e.g. Fast Auth Squad")
+                                    .desired_width(f32::INFINITY)
+                                    .margin(Margin::symmetric(8, 5)),
+                            )
+                            .labelled_by(squad_name_lbl.id);
+                        enhance_standard_focus(ui, &squad_name_resp, 6, tokens);
+                        if squad_name_resp.changed() {
+                            actions.dirty = true;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Orchestrator Directive (optional)")
+                                .size(11.5)
+                                .strong()
+                                .color(tokens.text_secondary),
+                        );
+                        ui.add_space(3.0);
+                        if rich_text_editor(
+                            ui,
+                            tokens,
+                            ("wizard_fast_squad_directive", local_id),
+                            &mut local_tpl.orchestrator_system_directive,
+                            RichEditorConfig::new(
+                                "High-level guidance for the Lead Orchestrator...",
+                                2,
+                            )
+                            .with_accessible_label("Fast Squad Orchestrator Directive"),
+                        )
+                        .changed
+                        {
+                            actions.dirty = true;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Final Output Contract (optional)")
+                                .size(11.5)
+                                .strong()
+                                .color(tokens.text_secondary),
+                        );
+                        ui.add_space(3.0);
+                        if rich_text_editor(
+                            ui,
+                            tokens,
+                            ("wizard_fast_squad_final_contract", local_id),
+                            &mut local_tpl.final_output_contract,
+                            RichEditorConfig::new(
+                                "Expected final summary format, blockers, and proof...",
+                                2,
+                            )
+                            .with_accessible_label("Fast Squad Final Output Contract"),
+                        )
+                        .changed
+                        {
+                            actions.dirty = true;
+                        }
+                    },
+                );
+            });
+
+        ui.add_space(12.0);
+
+        // Bottom navigation bar
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                        .font_size(12.5)
+                        .corner_radius(9)
+                        .min_size(egui::vec2(100.0, 36.0)),
+                )
+                .clicked()
+            {
+                actions.next_step = Some(WizardStep::Step1Repo);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Next: Generate Prompt ->", ButtonTone::Primary)
+                            .font_size(13.0)
+                            .strong()
+                            .corner_radius(9)
+                            .min_size(egui::vec2(210.0, 38.0)),
+                    )
+                    .clicked()
+                {
+                    actions.next_step = Some(WizardStep::Step3Copy);
+                }
+            });
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_extra_checks_section(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+    heading: &str,
+    hint_text: &str,
+    claim_entry_focus: bool,
+) {
+    ui.label(
+        RichText::new(heading)
+            .size(12.5)
+            .strong()
+            .color(tokens.text_secondary),
+    );
+    ui.add_space(5.0);
+
+    if state
+        .editing_extra_check_idx
+        .is_some_and(|i| i >= mission.extra_checks.len())
+    {
+        state.editing_extra_check_idx = None;
+        state.editing_extra_check_buf.clear();
+    }
+    if state.editing_extra_check_idx.is_some() && consume_escape_in_workspace(ui) {
+        state.editing_extra_check_idx = None;
+        state.editing_extra_check_buf.clear();
+    }
+
+    let total_checks = mission.extra_checks.len();
+    let mut move_up_idx: Option<usize> = None;
+    let mut move_down_idx: Option<usize> = None;
+    let mut start_edit_idx: Option<usize> = None;
+    let mut save_edit: Option<(usize, String)> = None;
+    let mut cancel_edit = false;
+
+    for (idx, check) in mission.extra_checks.iter().enumerate() {
+        let is_editing = state.editing_extra_check_idx == Some(idx);
+        let enter_t = if state.last_added_check_idx == Some(idx) {
+            entrance_progress(
+                ui.ctx(),
+                egui::Id::unique(("wizard_extra_check_enter", state.extra_check_add_gen)),
+                DURATION_MEDIUM,
+            )
+        } else {
+            1.0
+        };
+        with_slide_fade(ui, enter_t, egui::vec2(0.0, 8.0), |ui| {
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(
+                    if is_editing { 1.4 } else { 1.0 },
+                    if is_editing {
+                        tokens.accent_primary
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if is_editing {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Editing check {}", idx + 1))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(tokens.accent_primary),
                             );
-                            ui.add_space(6.0);
-                            let mut clicked_save = false;
-                            ui.horizontal(|ui| {
-                                let hint_msg = if is_multiline_or_block_markdown(
-                                    &state.editing_extra_check_buf,
-                                ) {
-                                    "Multi-line rich note · Click Save · Esc to cancel"
-                                } else {
-                                    "Enter to save · Shift+Enter for new line · Esc to cancel"
-                                };
-                                ui.label(
-                                    RichText::new(hint_msg)
-                                        .size(10.5)
-                                        .color(tokens.text_muted),
-                                );
-                                right_aligned_horizontal(
-                                    ui,
-                                    ("wizard_edit_extra_check_footer", mission.id),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        if ui
-                                            .add(
-                                                StyledButton::new(
-                                                    tokens,
-                                                    "Cancel",
-                                                    ButtonTone::Secondary,
-                                                )
-                                                .font_size(11.5)
-                                                .corner_radius(6)
-                                                .padding(egui::vec2(10.0, 4.0))
-                                                .accessible_label("Cancel check edit"),
-                                            )
-                                            .clicked()
-                                        {
-                                            cancel_edit = true;
-                                        }
-                                        let can_save =
-                                            !state.editing_extra_check_buf.trim().is_empty();
-                                        clicked_save = ui
-                                            .add_enabled(
-                                                can_save,
-                                                StyledButton::new(
-                                                    tokens,
-                                                    "Save",
-                                                    ButtonTone::Primary,
-                                                )
-                                                .font_size(11.5)
-                                                .strong()
-                                                .corner_radius(6)
-                                                .padding(egui::vec2(12.0, 4.0))
-                                                .accessible_label("Save check edit"),
-                                            )
-                                            .on_disabled_hover_text("Check cannot be empty")
-                                            .clicked();
-                                    },
-                                );
-                            });
-                            if edit_resp.submitted || clicked_save {
-                                let updated = state.editing_extra_check_buf.trim().to_string();
-                                if !updated.is_empty() {
-                                    save_edit = Some((idx, updated));
-                                }
-                            }
-                        } else {
-                            ui.horizontal_top(|ui| {
-                                if !starts_with_structured_block(check) {
-                                    ui.label(
-                                        RichText::new("•")
-                                            .size(13.0)
-                                            .strong()
-                                            .color(tokens.accent_amber),
-                                    );
-                                }
-                                let content_w = (ui.available_width() - 126.0).max(150.0);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(content_w, 0.0),
-                                    egui::Layout::top_down(egui::Align::LEFT),
-                                    |ui| {
-                                        render_rich_markdown(ui, tokens, check);
-                                    },
-                                );
-                                ui.horizontal(|ui| {
+                            right_aligned_horizontal(
+                                ui,
+                                ("wizard_extra_check_edit_hdr_actions", mission.id, idx),
+                                |ui| {
                                     ui.spacing_mut().item_spacing.x = 3.0;
                                     if ui
                                         .add_enabled(
@@ -2252,25 +2657,6 @@ fn render_step2_checks(
                                     {
                                         move_down_idx = Some(idx);
                                     }
-                                    if ui
-                                        .add(
-                                            StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
-                                                .font_size(11.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_primary)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(38.0, 22.0))
-                                                .padding(egui::vec2(6.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Edit check {}",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Edit check")
-                                        .clicked()
-                                    {
-                                        start_edit_idx = Some(idx);
-                                    }
                                     let del_resp = ui
                                         .add(
                                             StyledButton::new(tokens, "×", ButtonTone::Ghost)
@@ -2300,141 +2686,291 @@ fn render_step2_checks(
                                             .with_restore_focus(del_resp.id),
                                         );
                                     }
-                                });
-                            });
+                                },
+                            );
+                        });
+                        ui.add_space(5.0);
+                        let edit_acc_label = format!("Edit Check {}", idx + 1);
+                        let edit_resp = rich_text_editor(
+                            ui,
+                            tokens,
+                            ("wizard_edit_extra_check", mission.id),
+                            &mut state.editing_extra_check_buf,
+                            RichEditorConfig::new("Edit PR check...", 3)
+                                .with_accessible_label(&edit_acc_label)
+                                .with_submit_on_singleline_enter(true),
+                        );
+                        ui.add_space(6.0);
+                        let mut clicked_save = false;
+                        ui.horizontal(|ui| {
+                            let hint_msg = if is_multiline_or_block_markdown(
+                                &state.editing_extra_check_buf,
+                            ) {
+                                "Multi-line rich note · Click Save · Esc to cancel"
+                            } else {
+                                "Enter to save · Shift+Enter for new line · Esc to cancel"
+                            };
+                            ui.label(
+                                RichText::new(hint_msg)
+                                    .size(10.5)
+                                    .color(tokens.text_muted),
+                            );
+                            right_aligned_horizontal(
+                                ui,
+                                ("wizard_edit_extra_check_footer", mission.id),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if ui
+                                        .add(
+                                            StyledButton::new(
+                                                tokens,
+                                                "Cancel",
+                                                ButtonTone::Secondary,
+                                            )
+                                            .font_size(11.5)
+                                            .corner_radius(6)
+                                            .padding(egui::vec2(10.0, 4.0))
+                                            .accessible_label("Cancel check edit"),
+                                        )
+                                        .clicked()
+                                    {
+                                        cancel_edit = true;
+                                    }
+                                    let can_save =
+                                        !state.editing_extra_check_buf.trim().is_empty();
+                                    clicked_save = ui
+                                        .add_enabled(
+                                            can_save,
+                                            StyledButton::new(
+                                                tokens,
+                                                "Save",
+                                                ButtonTone::Primary,
+                                            )
+                                            .font_size(11.5)
+                                            .strong()
+                                            .corner_radius(6)
+                                            .padding(egui::vec2(12.0, 4.0))
+                                            .accessible_label("Save check edit"),
+                                        )
+                                        .on_disabled_hover_text("Check cannot be empty")
+                                        .clicked();
+                                },
+                            );
+                        });
+                        if edit_resp.submitted || clicked_save {
+                            let updated = state.editing_extra_check_buf.trim().to_string();
+                            if !updated.is_empty() {
+                                save_edit = Some((idx, updated));
+                            }
                         }
-                    });
-            });
-            ui.add_space(3.0);
-        }
-
-        if cancel_edit {
-            state.editing_extra_check_idx = None;
-            state.editing_extra_check_buf.clear();
-        } else if let Some((idx, updated)) = save_edit
-            && idx < mission.extra_checks.len()
-        {
-            mission.extra_checks[idx] = updated;
-            state.editing_extra_check_idx = None;
-            state.editing_extra_check_buf.clear();
-            actions.dirty = true;
-        }
-        if let Some(idx) = start_edit_idx
-            && idx < mission.extra_checks.len()
-        {
-            state.editing_extra_check_idx = Some(idx);
-            state.editing_extra_check_buf = mission.extra_checks[idx].clone();
-        }
-        if let Some(idx) = move_up_idx
-            && idx > 0
-            && idx < mission.extra_checks.len()
-        {
-            mission.extra_checks.swap(idx, idx - 1);
-            if let Some(edit_i) = state.editing_extra_check_idx {
-                if edit_i == idx {
-                    state.editing_extra_check_idx = Some(idx - 1);
-                } else if edit_i == idx - 1 {
-                    state.editing_extra_check_idx = Some(idx);
-                }
-            }
-            state.last_added_check_idx = None;
-            actions.dirty = true;
-        } else if let Some(idx) = move_down_idx
-            && idx + 1 < mission.extra_checks.len()
-        {
-            mission.extra_checks.swap(idx, idx + 1);
-            if let Some(edit_i) = state.editing_extra_check_idx {
-                if edit_i == idx {
-                    state.editing_extra_check_idx = Some(idx + 1);
-                } else if edit_i == idx + 1 {
-                    state.editing_extra_check_idx = Some(idx);
-                }
-            }
-            state.last_added_check_idx = None;
-            actions.dirty = true;
-        }
-
-        let extra_resp = rich_text_editor(
-            ui,
-            tokens,
-            ("wizard_extra_check", mission.id),
-            &mut state.new_extra_check,
-            RichEditorConfig::new(
-                "+ Type a specific check or rich notes for this PR (Enter to add, Shift+Enter for new line)...",
-                3,
-            )
-            .with_accessible_label("Add Extra Check")
-            .with_submit_on_singleline_enter(true),
-        );
-
-        ui.add_space(5.0);
-        let mut clicked_add = false;
-        ui.horizontal(|ui| {
-            let hint_msg = if is_multiline_or_block_markdown(&state.new_extra_check) {
-                "Multi-line rich note · Click Add when ready"
-            } else {
-                "Enter to add · Shift+Enter for new line"
-            };
-            ui.label(RichText::new(hint_msg).size(11.0).color(tokens.text_muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_add = !state.new_extra_check.trim().is_empty();
-                clicked_add = ui
-                    .add_enabled(
-                        can_add,
-                        StyledButton::new(tokens, "Add", ButtonTone::Secondary)
-                            .font_size(12.0)
-                            .strong()
-                            .corner_radius(7)
-                            .min_size(egui::vec2(72.0, 28.0)),
-                    )
-                    .on_disabled_hover_text("Type a check above before adding")
-                    .clicked();
-            });
+                    } else {
+                        ui.horizontal_top(|ui| {
+                            if !starts_with_structured_block(check) {
+                                ui.label(
+                                    RichText::new("•")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(tokens.accent_amber),
+                                );
+                            }
+                            let content_w = (ui.available_width() - 126.0).max(150.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(content_w, 0.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    render_rich_markdown(ui, tokens, check);
+                                },
+                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if ui
+                                    .add_enabled(
+                                        idx > 0,
+                                        StyledButton::new(tokens, "↑", ButtonTone::Ghost)
+                                            .font_size(11.5)
+                                            .text_color(tokens.text_muted)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(22.0, 22.0))
+                                            .padding(egui::vec2(4.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Move check {} up",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Move check up")
+                                    .on_disabled_hover_text("Already first")
+                                    .clicked()
+                                {
+                                    move_up_idx = Some(idx);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        idx + 1 < total_checks,
+                                        StyledButton::new(tokens, "↓", ButtonTone::Ghost)
+                                            .font_size(11.5)
+                                            .text_color(tokens.text_muted)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(22.0, 22.0))
+                                            .padding(egui::vec2(4.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Move check {} down",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Move check down")
+                                    .on_disabled_hover_text("Already last")
+                                    .clicked()
+                                {
+                                    move_down_idx = Some(idx);
+                                }
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                            .font_size(11.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_primary)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(38.0, 22.0))
+                                            .padding(egui::vec2(6.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Edit check {}",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Edit check")
+                                    .clicked()
+                                {
+                                    start_edit_idx = Some(idx);
+                                }
+                                let del_resp = ui
+                                    .add(
+                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                            .font_size(12.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_coral)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(22.0, 22.0))
+                                            .padding(egui::vec2(4.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Remove check {}",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Delete check");
+                                if del_resp.clicked() {
+                                    actions.request_delete = Some(
+                                        DeleteRequest::new(
+                                            DeleteTarget::ExtraCheck {
+                                                mission_id: mission.id,
+                                                index: idx,
+                                            },
+                                            "Delete PR check?",
+                                            check,
+                                            "This PR-specific check will be permanently removed.",
+                                        )
+                                        .with_restore_focus(del_resp.id),
+                                    );
+                                }
+                            });
+                        });
+                    }
+                });
         });
+        ui.add_space(3.0);
+    }
 
-        if extra_resp.submitted || clicked_add {
-            let text = state.new_extra_check.trim().to_string();
-            if !text.is_empty() {
-                mission.extra_checks.push(text);
-                state.extra_check_add_gen = state.extra_check_add_gen.wrapping_add(1);
-                state.last_added_check_idx = Some(mission.extra_checks.len() - 1);
-                state.new_extra_check.clear();
-                actions.dirty = true;
+    if cancel_edit {
+        state.editing_extra_check_idx = None;
+        state.editing_extra_check_buf.clear();
+    } else if let Some((idx, updated)) = save_edit
+        && idx < mission.extra_checks.len()
+    {
+        mission.extra_checks[idx] = updated;
+        state.editing_extra_check_idx = None;
+        state.editing_extra_check_buf.clear();
+        actions.dirty = true;
+    }
+    if let Some(idx) = start_edit_idx
+        && idx < mission.extra_checks.len()
+    {
+        state.editing_extra_check_idx = Some(idx);
+        state.editing_extra_check_buf = mission.extra_checks[idx].clone();
+    }
+    if let Some(idx) = move_up_idx
+        && idx > 0
+        && idx < mission.extra_checks.len()
+    {
+        mission.extra_checks.swap(idx, idx - 1);
+        if let Some(edit_i) = state.editing_extra_check_idx {
+            if edit_i == idx {
+                state.editing_extra_check_idx = Some(idx - 1);
+            } else if edit_i == idx - 1 {
+                state.editing_extra_check_idx = Some(idx);
             }
         }
-
-        ui.add_space(12.0);
-
-        // Bottom navigation bar
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
-                        .font_size(12.5)
-                        .corner_radius(9)
-                        .min_size(egui::vec2(100.0, 36.0)),
-                )
-                .clicked()
-            {
-                actions.next_step = Some(WizardStep::Step1Repo);
+        state.last_added_check_idx = None;
+        actions.dirty = true;
+    } else if let Some(idx) = move_down_idx
+        && idx + 1 < mission.extra_checks.len()
+    {
+        mission.extra_checks.swap(idx, idx + 1);
+        if let Some(edit_i) = state.editing_extra_check_idx {
+            if edit_i == idx {
+                state.editing_extra_check_idx = Some(idx + 1);
+            } else if edit_i == idx + 1 {
+                state.editing_extra_check_idx = Some(idx);
             }
+        }
+        state.last_added_check_idx = None;
+        actions.dirty = true;
+    }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        StyledButton::new(tokens, "Next: Generate Prompt ->", ButtonTone::Primary)
-                            .font_size(13.0)
-                            .strong()
-                            .corner_radius(9)
-                            .min_size(egui::vec2(210.0, 38.0)),
-                    )
-                    .clicked()
-                {
-                    actions.next_step = Some(WizardStep::Step3Copy);
-                }
-            });
+    let extra_resp = rich_text_editor(
+        ui,
+        tokens,
+        ("wizard_extra_check", mission.id),
+        &mut state.new_extra_check,
+        RichEditorConfig::new(hint_text, 3)
+            .with_accessible_label("Add Extra Check")
+            .with_submit_on_singleline_enter(true)
+            .with_claim_entry_focus(claim_entry_focus),
+    );
+
+    ui.add_space(5.0);
+    let mut clicked_add = false;
+    ui.horizontal(|ui| {
+        let hint_msg = if is_multiline_or_block_markdown(&state.new_extra_check) {
+            "Multi-line rich note · Click Add when ready"
+        } else {
+            "Enter to add · Shift+Enter for new line"
+        };
+        ui.label(RichText::new(hint_msg).size(11.0).color(tokens.text_muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let can_add = !state.new_extra_check.trim().is_empty();
+            clicked_add = ui
+                .add_enabled(
+                    can_add,
+                    StyledButton::new(tokens, "Add", ButtonTone::Secondary)
+                        .font_size(12.0)
+                        .strong()
+                        .corner_radius(7)
+                        .min_size(egui::vec2(72.0, 28.0)),
+                )
+                .on_disabled_hover_text("Type a check above before adding")
+                .clicked();
         });
     });
+
+    if extra_resp.submitted || clicked_add {
+        let text = state.new_extra_check.trim().to_string();
+        if !text.is_empty() {
+            mission.extra_checks.push(text);
+            state.extra_check_add_gen = state.extra_check_add_gen.wrapping_add(1);
+            state.last_added_check_idx = Some(mission.extra_checks.len() - 1);
+            state.new_extra_check.clear();
+            actions.dirty = true;
+        }
+    }
 }
 
 fn render_step3_copy(
@@ -2446,18 +2982,36 @@ fn render_step3_copy(
     compiled: Option<&CompiledMission>,
     actions: &mut WizardActions,
 ) {
-    let repo_name = data.missions[m_idx]
-        .repo_id
-        .and_then(|rid| data.repos.iter().find(|r| r.id == rid))
-        .map(|r| r.name.clone())
+    let is_fast = data.missions[m_idx].is_fast_mode();
+    let resolved_repo_name = data.missions[m_idx]
+        .resolve_repo(&data.repos)
+        .map(|r| r.name.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let repo_name = resolved_repo_name
+        .clone()
         .unwrap_or_else(|| "No repo".to_string());
     let tpl_opt = data.missions[m_idx].resolve_template(&data.templates);
     let is_local_tpl = tpl_opt
         .is_some_and(|tpl| data.missions[m_idx].is_local_template(tpl.id));
-    let tpl_name = tpl_opt
-        .map(|t| t.name.clone())
-        .filter(|s| !s.trim().is_empty())
+    let tpl_name_opt = tpl_opt
+        .map(|t| t.name.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let tpl_name = tpl_name_opt
+        .clone()
         .unwrap_or_else(|| "No template".to_string());
+    let active_fast_agent_count = if is_fast {
+        tpl_opt
+            .map(|tpl| {
+                tpl.steps
+                    .iter()
+                    .filter(|s| !data.missions[m_idx].disabled_step_ids.contains(&s.id))
+                    .count()
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let tpl_custom_badge = if is_local_tpl {
         None
     } else {
@@ -2483,19 +3037,37 @@ fn render_step3_copy(
         // Crisp summary strip of linked context pills
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            badge_pill(ui, &repo_name, tokens.accent_primary);
-            badge_pill(ui, &tpl_name, tokens.accent_amber);
-            if is_local_tpl {
-                badge_pill(ui, "PR-Only Squad", tokens.accent_mint);
-            } else if let Some(custom_lbl) = &tpl_custom_badge {
-                badge_pill(ui, custom_lbl, tokens.accent_mint);
-            }
-            if !mission.active_chip_ids.is_empty() {
-                badge_pill(
-                    ui,
-                    &format!("{} focus", mission.active_chip_ids.len()),
-                    tokens.accent_sky,
-                );
+            if is_fast {
+                badge_pill(ui, "Fast Mode", tokens.accent_mint);
+                if let Some(name) = &resolved_repo_name {
+                    badge_pill(ui, name, tokens.accent_primary);
+                }
+                if let Some(name) = &tpl_name_opt {
+                    badge_pill(ui, name, tokens.accent_amber);
+                }
+                if active_fast_agent_count > 0 {
+                    let label = if active_fast_agent_count == 1 {
+                        "1 agent".to_string()
+                    } else {
+                        format!("{active_fast_agent_count} agents")
+                    };
+                    badge_pill(ui, &label, tokens.accent_sky);
+                }
+            } else {
+                badge_pill(ui, &repo_name, tokens.accent_primary);
+                badge_pill(ui, &tpl_name, tokens.accent_amber);
+                if is_local_tpl {
+                    badge_pill(ui, "PR-Only Squad", tokens.accent_mint);
+                } else if let Some(custom_lbl) = &tpl_custom_badge {
+                    badge_pill(ui, custom_lbl, tokens.accent_mint);
+                }
+                if !mission.active_chip_ids.is_empty() {
+                    badge_pill(
+                        ui,
+                        &format!("{} focus", mission.active_chip_ids.len()),
+                        tokens.accent_sky,
+                    );
+                }
             }
             if !mission.extra_checks.is_empty() {
                 let n = mission.extra_checks.len();

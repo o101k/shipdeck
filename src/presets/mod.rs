@@ -4,7 +4,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::model::{
-    AppSettings, AutonomyLevel, DailyStats, DispatchStyle, FocusChip, Mission, MissionStatus,
+    AppSettings, AutonomyLevel, DailyStats, DispatchStyle, FocusChip, Mission, MissionMode,
+    MissionStatus,
 };
 use crate::storage::AppData;
 
@@ -102,6 +103,7 @@ pub fn sample_missions() -> Vec<Mission> {
             ],
             dispatch_style: DispatchStyle::StrictVerifier,
             autonomy: AutonomyLevel::Strict,
+            mode: MissionMode::Normal,
             notes: "High-priority billing PR. Double-check Postgres unique constraint + retry backoff."
                 .to_string(),
             last_mission_file: None,
@@ -111,6 +113,7 @@ pub fn sample_missions() -> Vec<Mission> {
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
             local_templates: Vec::new(),
+            inline_repo: None,
         },
         Mission {
             id: MISSION_SAMPLE_MODAL,
@@ -130,6 +133,7 @@ pub fn sample_missions() -> Vec<Mission> {
             ],
             dispatch_style: DispatchStyle::Concise,
             autonomy: AutonomyLevel::Guided,
+            mode: MissionMode::Normal,
             notes: "Verify mobile viewport scroll lock and screen-reader aria-labelledby.".to_string(),
             last_mission_file: None,
             created_at: now,
@@ -138,6 +142,7 @@ pub fn sample_missions() -> Vec<Mission> {
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
             local_templates: Vec::new(),
+            inline_repo: None,
         },
         Mission {
             id: MISSION_SAMPLE_INGRESS,
@@ -157,6 +162,7 @@ pub fn sample_missions() -> Vec<Mission> {
             ],
             dispatch_style: DispatchStyle::AutoFixAndVerify,
             autonomy: AutonomyLevel::Guided,
+            mode: MissionMode::Normal,
             notes: "Confirm kustomize build clusters/prod renders clean diff with zero secret leaks."
                 .to_string(),
             last_mission_file: None,
@@ -166,6 +172,7 @@ pub fn sample_missions() -> Vec<Mission> {
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
             local_templates: Vec::new(),
+            inline_repo: None,
         },
     ]
 }

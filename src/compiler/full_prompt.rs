@@ -34,18 +34,20 @@ pub fn render_full_prompt(
     out.push_str("\n\n");
 
     if let Some(tpl) = template {
+        let squad_label = if tpl.name.trim().is_empty() {
+            "your custom agent squad"
+        } else {
+            tpl.name.trim()
+        };
         let lead_preamble = match mission.autonomy {
             AutonomyLevel::Autonomous => format!(
-                "You have full autonomy on this mission (inspired by **{}**). Treat the brief below as context and goals — choose your own subagent strategy, investigation depth, and response format.\n\n",
-                tpl.name
+                "You have full autonomy on this mission (inspired by **{squad_label}**). Treat the brief below as context and goals — choose your own subagent strategy, investigation depth, and response format.\n\n"
             ),
             AutonomyLevel::Guided => format!(
-                "You are the Lead Orchestrator using **{}** as a flexible playbook. Use the waves and roles below as a strong starting point, and adapt, skip, or deepen steps wherever your engineering judgment warrants.\n\n",
-                tpl.name
+                "You are the Lead Orchestrator using **{squad_label}** as a flexible playbook. Use the waves and roles below as a strong starting point, and adapt, skip, or deepen steps wherever your engineering judgment warrants.\n\n"
             ),
             AutonomyLevel::Strict => format!(
-                "You are the Lead Orchestrator running **{}**. Coordinate all active subagent waves in order and enforce the Final Output Contract.\n\n",
-                tpl.name
+                "You are the Lead Orchestrator running **{squad_label}**. Coordinate all active subagent waves in order and enforce the Final Output Contract.\n\n"
             ),
         };
         out.push_str(&lead_preamble);

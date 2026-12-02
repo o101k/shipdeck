@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use squaddeck::app::MainView;
 use squaddeck::model::{
-    AgentReport, AutonomyLevel, FindingSeverity, MissionStatus, OutputTab, ReportFinding,
-    ReportVerdict, ThemeMode,
+    AgentReport, AutonomyLevel, FindingSeverity, MissionMode, MissionStatus, OutputTab,
+    ReportFinding, ReportVerdict, ThemeMode,
 };
 use squaddeck::storage::StorageManager;
 use squaddeck::ui::left_rail::SidebarFilter;
@@ -62,6 +62,30 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
         )
 }
 
+fn start_normal_pr(harness: &mut Harness<'_, SquadDeckApp>) {
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert!(
+        harness.state().new_pr_modal.is_open(),
+        "Clicking + New PR Review must open the PR mode confirmation modal"
+    );
+    harness.get_by_label("Normal Mode").click();
+    harness.run();
+    assert!(!harness.state().new_pr_modal.is_open());
+}
+
+fn start_fast_pr(harness: &mut Harness<'_, SquadDeckApp>) {
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert!(
+        harness.state().new_pr_modal.is_open(),
+        "Clicking + New PR Review must open the PR mode confirmation modal"
+    );
+    harness.get_by_label("Fast Mode").click();
+    harness.run();
+    assert!(!harness.state().new_pr_modal.is_open());
+}
+
 #[test]
 fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     let tmp = TempDir::new("wizard_e2e");
@@ -85,10 +109,9 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     harness.run();
     assert_eq!(harness.state().data.settings.theme, ThemeMode::Dark);
 
-    // 1. Click + New PR Review -> starts fresh mission on Step 1: Pick Repo
+    // 1. Click + New PR Review -> choose Normal Mode -> starts fresh mission on Step 1: Pick Repo
     let initial_missions = harness.state().data.missions.len();
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     assert_eq!(harness.state().data.missions.len(), initial_missions + 1);
     assert_eq!(
         harness.state().main_view,
@@ -380,8 +403,7 @@ fn step1_quick_add_repo_requires_only_name_and_jumps_to_checks() {
     let tmp = TempDir::new("quick_add_repo_ui");
     let mut harness = new_test_harness(&tmp);
 
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step1Repo)
@@ -432,8 +454,7 @@ fn step1_selecting_repo_applies_default_template_and_advanced_repos_keeps_slug_a
         harness.state().data.templates.first().map(|t| t.id)
     );
 
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     let new_mission_id = harness.state().selected_mission_id.expect("new mission");
 
     harness.get_by_label("Select Repo: pulse-web-app").click();
@@ -466,8 +487,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     let mut harness = new_test_harness(&tmp);
 
     // 1. Wizard Step 1 -> + Add a New Repo has always-WYSIWYG rich editor (no Edit/Preview split!)
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     harness.get_by_label("+ Add a New Repo").click();
     harness.run();
 
@@ -721,8 +741,11 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
     harness.step();
     harness.check_accessibility();
 
-    // Step 1 + Add Repo form with multi-block checklist in rich editor
+    // Step 1 + New PR Mode modal + Add Repo form with multi-block checklist in rich editor
     harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    harness.check_accessibility();
+    harness.get_by_label("Normal Mode").click();
     harness.run();
     harness.check_accessibility();
     harness.get_by_label("+ Add a New Repo").click();
@@ -964,9 +987,8 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     let mut harness = new_test_harness(&tmp);
     harness.run();
 
-    // 1. Clicking + New PR Review jumps focus directly to the first item of Step 1's form
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    // 1. Clicking + New PR Review -> Normal Mode jumps focus directly to the first item of Step 1's form
+    start_normal_pr(&mut harness);
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step1Repo)
@@ -1117,8 +1139,7 @@ fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
     harness.run();
 
     // 1. WYSIWYG toolbar uses roving tabindex (1 single Tab stop + Arrow/Home/End navigation)
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     harness.get_by_label("+ Add a New Repo").click();
     harness.run();
     assert!(harness.get_by_label("1. Repo Name").is_focused());
@@ -1282,8 +1303,7 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     assert_eq!(harness.state().data.settings.theme, ThemeMode::Dark);
 
     // 2. Wizard directional step transitions & animated inline disclosures settle cleanly.
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step1Repo)
@@ -1784,8 +1804,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
     let mut harness = new_test_harness(&tmp);
 
     // Start a fresh PR review and select a repo -> Step 2 (Deep PR Review Squad selected by default)
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     let mission_id = harness.state().selected_mission_id.expect("new mission");
 
     harness.get_by_label("Select Repo: acme-api-rust").click();
@@ -2166,8 +2185,7 @@ fn rich_text_editor_command_a_selects_entire_multiline_document() {
     let mut harness = new_test_harness(&tmp);
 
     // Open Wizard Step 1 -> + Add a New Repo to access a multi-block WYSIWYG rich editor
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     harness.get_by_label("+ Add a New Repo").click();
     harness.run();
 
@@ -2473,8 +2491,7 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
         "Clicking a top-bar button with the mouse must not display an active focus ring"
     );
 
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     assert!(harness.get_by_label("Select Repo: acme-api-rust").is_focused());
     assert!(
         !is_keyboard_focus_visible(&harness.ctx),
@@ -2574,8 +2591,7 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     assert_eq!(initial_generic_templates.len(), 5);
 
     // 1. Start a new PR review and pick a repo -> lands on Step 2
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     let mission_id = harness.state().selected_mission_id.expect("new mission");
     harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run();
@@ -2799,8 +2815,7 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         let mut harness = new_test_harness(&tmp);
         harness.run();
 
-        harness.get_by_label("+ New PR Review").click();
-        harness.run();
+        start_normal_pr(&mut harness);
         let new_id = harness.state().selected_mission_id.expect("new mission");
 
         // Open inline PR rename from the sidebar card
@@ -2889,8 +2904,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     let tmp = TempDir::new("step2_checks_edit_reorder_delete");
     let mut harness = new_test_harness(&tmp);
 
-    harness.get_by_label("+ New PR Review").click();
-    harness.run();
+    start_normal_pr(&mut harness);
     harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run();
 
@@ -3242,5 +3256,331 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
 
     harness.check_accessibility();
 }
+
+#[test]
+fn new_pr_mode_modal_confirmation_cancel_and_keyboard_navigation() {
+    let tmp = TempDir::new("new_pr_mode_modal_ui");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let initial_missions = harness.state().data.missions.len();
+    assert!(!harness.state().new_pr_modal.is_open());
+
+    // 1. Clicking + New PR Review opens the confirmation modal without creating a mission yet
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert!(harness.state().new_pr_modal.is_open());
+    assert_eq!(harness.state().data.missions.len(), initial_missions);
+    assert!(harness.query_by_label("Choose PR Mode").is_some());
+    assert!(
+        harness.get_by_label("Normal Mode").is_focused(),
+        "Opening the New PR Mode modal should focus Normal Mode by default"
+    );
+    harness.check_accessibility();
+
+    // 2. ArrowRight / ArrowLeft switch focus cleanly between Normal Mode and Fast Mode
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(
+        harness.get_by_label("Fast Mode").is_focused(),
+        "ArrowRight should move focus from Normal Mode to Fast Mode"
+    );
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run();
+    assert!(
+        harness.get_by_label("Normal Mode").is_focused(),
+        "ArrowLeft should move focus from Fast Mode back to Normal Mode"
+    );
+
+    // 3. Escape dismisses the modal without creating a PR and restores focus to + New PR Review
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().new_pr_modal.is_open());
+    assert_eq!(harness.state().data.missions.len(), initial_missions);
+    assert!(
+        harness.get_by_label("+ New PR Review").is_focused(),
+        "Cancelling the New PR Mode modal should restore focus to + New PR Review"
+    );
+
+    // 4. Cancel button also dismisses without creating a PR
+    harness.get_by_label("+ New PR Review").click();
+    harness.run();
+    assert!(harness.state().new_pr_modal.is_open());
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!harness.state().new_pr_modal.is_open());
+    assert_eq!(harness.state().data.missions.len(), initial_missions);
+
+    // 5. Cmd/Ctrl+N opens the modal; ArrowRight -> Enter creates a Fast Mode PR directly
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::N);
+    harness.run();
+    assert!(harness.state().new_pr_modal.is_open());
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    assert!(harness.get_by_label("Fast Mode").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(!harness.state().new_pr_modal.is_open());
+    assert_eq!(harness.state().data.missions.len(), initial_missions + 1);
+    let created_id = harness.state().selected_mission_id.expect("created PR");
+    let created = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == created_id)
+        .unwrap();
+    assert_eq!(created.mode, MissionMode::Fast);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    // 6. Command Palette "New PR Review (Step 1)" also opens the mode confirmation modal
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    harness.state_mut().command_palette.query = "New PR Review (Step 1)".to_string();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().new_pr_modal.is_open());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().new_pr_modal.is_open());
+
+    harness.check_accessibility();
+}
+
+#[test]
+fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
+    let tmp = TempDir::new("fast_mode_e2e_ui");
+    let fast_mission_id = {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+
+        let baseline_repos = harness.state().data.repos.clone();
+        let baseline_templates = harness.state().data.templates.clone();
+
+        // 1. Create a Fast Mode PR via the confirmation modal
+        start_fast_pr(&mut harness);
+        let mission_id = harness.state().selected_mission_id.expect("fast mission");
+        assert_eq!(
+            harness.state().main_view,
+            MainView::Wizard(WizardStep::Step1Repo)
+        );
+        {
+            let m = harness
+                .state()
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == mission_id)
+                .unwrap();
+            assert_eq!(m.mode, MissionMode::Fast);
+            assert!(m.repo_id.is_none());
+        }
+
+        // Step 1 shows direct inline repo/context form — zero saved repo cards!
+        assert!(harness.query_by_label("Select Repo: acme-api-rust").is_none());
+        assert!(harness.query_by_label("+ Add a New Repo").is_none());
+        assert!(
+            harness.get_by_label("1. Repo Name (optional)").is_focused(),
+            "Fast Mode Step 1 should immediately focus Repo Name for direct typing"
+        );
+
+        harness.event(egui::Event::Text("checkout-service".to_string()));
+        harness.run();
+
+        harness.get_by_label("PR Name (optional)").click();
+        harness.run();
+        harness.event(egui::Event::Text("Idempotent Checkout Retry".to_string()));
+        harness.run();
+
+        harness.get_by_label("+ Run tests").click();
+        harness.run();
+        harness.check_accessibility();
+
+        // Saved My Repos remains completely untouched
+        assert_eq!(harness.state().data.repos, baseline_repos);
+
+        // 2. Step 2: direct requirements & agents forms — zero saved templates, chips, or preset menus!
+        harness.get_by_label("Next: What to Check ->").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Next: What to Check ->").click();
+        harness.run();
+        assert_eq!(
+            harness.state().main_view,
+            MainView::Wizard(WizardStep::Step2Checks)
+        );
+        assert!(
+            harness
+                .query_by_label("Select Template: Deep PR Review Squad")
+                .is_none()
+        );
+        assert!(harness.query_by_label("+ Security Scan").is_none());
+        assert!(harness.query_by_label("+ Add Preset Agent v").is_none());
+        assert!(
+            harness.get_by_label("Add Extra Check").is_focused(),
+            "Fast Mode Step 2 should immediately focus the requirements input"
+        );
+
+        // Write requirements directly
+        harness.event(egui::Event::Text(
+            "Verify idempotency key check happens before payment charge".to_string(),
+        ));
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+
+        harness.state_mut().wizard_state.new_extra_check =
+            "Confirm retry backoff caps at 30 seconds".to_string();
+        harness.run();
+        harness.get_by_label("Add").click();
+        harness.run();
+
+        // Add a custom agent directly inside Fast Mode Step 2 (blank starter fields, zero boilerplate)
+        harness.get_by_label("+ Add Agent").scroll_to_me();
+        harness.run();
+        harness.get_by_label("+ Add Agent").click();
+        harness.run();
+        assert!(
+            harness.get_by_label("Agent Name").is_focused(),
+            "Clicking + Add Agent should immediately focus Agent Name"
+        );
+
+        harness.event(egui::Event::Text("Payment Guard".to_string()));
+        harness.run();
+
+        harness.get_by_label("Role").click();
+        harness.run();
+        harness.event(egui::Event::Text("Idempotency".to_string()));
+        harness.run();
+
+        harness
+            .get_by_label("Model Name (Plain English)")
+            .scroll_to_me();
+        harness.run();
+        harness.get_by_label("Model Name (Plain English)").click();
+        harness.run();
+        harness.event(egui::Event::Text("Claude Sonnet 4.6".to_string()));
+        harness.run();
+
+        harness.get_by_label("Effort (Plain English)").click();
+        harness.run();
+        harness.event(egui::Event::Text("high".to_string()));
+        harness.run();
+
+        harness.get_by_label("Agent Objective").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Agent Objective").click();
+        harness.run();
+        harness.event(egui::Event::Text(
+            "Audit every retry path for duplicate payment side effects.".to_string(),
+        ));
+        harness.run();
+
+        // Saved My Templates and My Repos remain completely untouched
+        assert_eq!(harness.state().data.repos, baseline_repos);
+        assert_eq!(harness.state().data.templates, baseline_templates);
+        harness.check_accessibility();
+
+        // 3. Step 3: Copy & Send renders Fast Mode badges & self-contained compiled prompt
+        harness
+            .get_by_label("Next: Generate Prompt ->")
+            .scroll_to_me();
+        harness.run();
+        harness.get_by_label("Next: Generate Prompt ->").click();
+        harness.run();
+        assert_eq!(
+            harness.state().main_view,
+            MainView::Wizard(WizardStep::Step3Copy)
+        );
+        assert!(harness.query_by_label("Fast Mode").is_some());
+        assert!(harness.query_by_label("1 agent").is_some());
+        assert!(harness.query_by_label("2 checks").is_some());
+        assert!(harness.query_by_label("No template").is_none());
+        assert!(harness.query_by_label("No repo").is_none());
+
+        let compiled = harness
+            .state()
+            .compiled_selected()
+            .expect("compiled fast mode mission");
+        assert!(
+            compiled
+                .mission_md
+                .contains("# SquadDeck Mission: Idempotent Checkout Retry")
+        );
+        assert!(
+            compiled
+                .mission_md
+                .contains("## Repository Context: `checkout-service`")
+        );
+        assert!(compiled.mission_md.contains("Run tests"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("Verify idempotency key check happens before payment charge")
+        );
+        assert!(
+            compiled
+                .mission_md
+                .contains("Confirm retry backoff caps at 30 seconds")
+        );
+        assert!(compiled.mission_md.contains("Payment Guard"));
+        assert!(compiled.mission_md.contains("`Claude Sonnet 4.6`"));
+        assert!(compiled.mission_md.contains("`high`"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("Audit every retry path for duplicate payment side effects.")
+        );
+        assert!(!compiled.mission_md.contains("acme-api-rust"));
+        assert!(!compiled.mission_md.contains("Deep PR Review Squad"));
+        assert!(!compiled.mission_md.contains("{{"));
+
+        // Sidebar card shows the Fast Mode PR cleanly
+        assert!(
+            harness
+                .query_by_label("PR Review: Idempotent Checkout Retry (checkout-service, To Do)")
+                .is_some()
+        );
+        harness.check_accessibility();
+        mission_id
+    };
+
+    // 4. Reload from disk and verify full Fast Mode persistence
+    let mut reloaded = new_test_harness(&tmp);
+    reloaded.run();
+    assert_eq!(reloaded.state().selected_mission_id, Some(fast_mission_id));
+    assert_eq!(
+        reloaded.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    let persisted = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == fast_mission_id)
+        .expect("persisted fast mission");
+    assert_eq!(persisted.mode, MissionMode::Fast);
+    assert!(persisted.repo_id.is_none());
+    assert_eq!(persisted.title, "Idempotent Checkout Retry");
+    assert_eq!(
+        persisted.inline_repo.as_ref().map(|r| r.name.as_str()),
+        Some("checkout-service")
+    );
+    assert_eq!(persisted.extra_checks.len(), 2);
+    assert_eq!(persisted.local_templates.len(), 1);
+    assert_eq!(persisted.local_templates[0].steps[0].name, "Payment Guard");
+    reloaded.check_accessibility();
+}
+
 
 

@@ -10,7 +10,8 @@ use crate::compiler::{CompiledMission, compile_mission};
 use crate::mcp::daemon::ServerStatus;
 use crate::mcp::monitor::{McpCommand, McpMonitor, McpSnapshot};
 use crate::model::{
-    AutonomyLevel, FocusChip, Mission, MissionStatus, OutputTab, ThemeMode,
+    AutonomyLevel, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile,
+    ThemeMode,
 };
 use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::write_mission_file;
@@ -28,6 +29,7 @@ use crate::ui::motion::{
     DURATION_MEDIUM, DURATION_SLOW, ease_out_cubic, motion_enabled, transition_progress,
     with_slide_fade,
 };
+use crate::ui::new_pr_modal::{NewPrModalOutcome, NewPrModalState, render_new_pr_modal};
 use crate::ui::particles::FeedbackEngine;
 use crate::ui::ports_config::{PortsConfigState, render_ports_config};
 use crate::ui::simple_repos::{SimpleReposState, render_simple_repos};
@@ -79,6 +81,7 @@ pub struct SquadDeckApp {
     pub ports_state: PortsConfigState,
     pub command_palette: CommandPaletteState,
     pub confirm_modal: ConfirmDeleteState,
+    pub new_pr_modal: NewPrModalState,
     pub feedback: FeedbackEngine,
     mcp_monitor: Option<McpMonitor>,
     last_mcp_message: Option<String>,
@@ -170,6 +173,7 @@ impl SquadDeckApp {
             ports_state: PortsConfigState::default(),
             command_palette: CommandPaletteState::default(),
             confirm_modal: ConfirmDeleteState::default(),
+            new_pr_modal: NewPrModalState::default(),
             feedback,
             mcp_monitor: None,
             last_mcp_message: None,
@@ -209,9 +213,7 @@ impl SquadDeckApp {
     pub fn compiled_selected(&self) -> Option<CompiledMission> {
         let m_id = self.selected_mission_id?;
         let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
-        let repo = mission
-            .repo_id
-            .and_then(|rid| self.data.repos.iter().find(|r| r.id == rid));
+        let repo = mission.resolve_repo(&self.data.repos);
         let template = mission.resolve_template(&self.data.templates);
         let missions_dir = self.storage.missions_dir(&self.data.settings);
         Some(compile_mission(
@@ -294,7 +296,9 @@ impl SquadDeckApp {
         self.handle_global_shortcuts(&ctx, &tokens);
         begin_focus_frame(
             &ctx,
-            self.command_palette.is_open || self.confirm_modal.is_open(),
+            self.command_palette.is_open
+                || self.confirm_modal.is_open()
+                || self.new_pr_modal.is_open(),
         );
 
         let prev_active_app = self.active_app;
@@ -478,8 +482,7 @@ impl SquadDeckApp {
                                             self.action_toggle_done(&tokens, Some(origin));
                                         }
                                         if w_actions.start_next_pr {
-                                            self.create_new_pr_review(&tokens);
-                                            request_form_entry_focus(&ctx);
+                                            self.open_new_pr_modal(&ctx, None);
                                         }
                                         if let Some(req) = w_actions.request_delete {
                                             self.confirm_modal.open(req);
@@ -631,6 +634,13 @@ impl SquadDeckApp {
             self.execute_delete(&ctx, target, &tokens);
         }
 
+        if let Some(NewPrModalOutcome::Create(mode)) =
+            render_new_pr_modal(&ctx, &tokens, &mut self.new_pr_modal)
+        {
+            self.create_new_pr_review_with_mode(mode, &tokens);
+            request_form_entry_focus(&ctx);
+        }
+
         if self.active_app != prev_active_app || self.main_view != prev_main_view {
             anchor_focus_to_central_panel(&ctx);
         }
@@ -731,8 +741,7 @@ impl SquadDeckApp {
         tokens: &ThemeTokens,
     ) {
         if actions.new_pr_review {
-            self.create_new_pr_review(tokens);
-            request_form_entry_focus(ctx);
+            self.open_new_pr_modal(ctx, Some(FOCUS_SLOT_NEW_PR_BTN));
         }
         if let Some(id) = actions.select_mission {
             let same_mission_in_wizard = self.selected_mission_id == Some(id)
@@ -1006,17 +1015,39 @@ impl SquadDeckApp {
         }
     }
 
+    pub fn open_new_pr_modal(
+        &mut self,
+        ctx: &egui::Context,
+        restore_focus_slot: Option<&'static str>,
+    ) {
+        let prev_focus = ctx.memory(|m| m.focused());
+        self.new_pr_modal.open(prev_focus, restore_focus_slot);
+    }
+
     pub fn create_new_pr_review(&mut self, tokens: &ThemeTokens) {
-        let mission = Mission {
+        self.create_new_pr_review_with_mode(MissionMode::Normal, tokens);
+    }
+
+    pub fn create_new_pr_review_with_mode(&mut self, mode: MissionMode, tokens: &ThemeTokens) {
+        let mut mission = Mission {
             id: Uuid::new_v4(),
             repo_id: None,
             template_id: None,
             status: MissionStatus::Queued,
             dispatch_style: self.data.settings.default_dispatch_style,
             autonomy: self.data.settings.default_autonomy,
+            mode,
             created_at: Utc::now(),
+            inline_repo: if mode.is_fast() {
+                Some(RepoProfile::default())
+            } else {
+                None
+            },
             ..Default::default()
         };
+        if mode.is_fast() {
+            mission.ensure_fast_local_template_idx();
+        }
         let new_id = mission.id;
         self.data.missions.insert(0, mission);
         self.set_selected_mission(Some(new_id));
@@ -1028,8 +1059,15 @@ impl SquadDeckApp {
         self.wizard_state.reset_step2_editors();
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
-        self.feedback
-            .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
+        if mode.is_fast() {
+            self.feedback.push_toast(
+                "Started new Fast Mode PR — fill context, requirements & agents directly",
+                tokens.accent_mint,
+            );
+        } else {
+            self.feedback
+                .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
+        }
     }
 
     fn action_copy_prompt_and_write(
@@ -1192,8 +1230,7 @@ impl SquadDeckApp {
             }
             PaletteAction::NewPrReview => {
                 self.active_app = ActiveApp::SquadDeck;
-                self.create_new_pr_review(tokens);
-                request_form_entry_focus(ctx);
+                self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
             }
             PaletteAction::CopyPromptAndWrite => {
@@ -1322,8 +1359,15 @@ impl SquadDeckApp {
                 if let Some(m_id) = self.selected_mission_id
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
-                    m.repo_id = Some(repo_id);
-                    self.dirty = true;
+                    if m.is_fast_mode() {
+                        self.feedback.push_toast(
+                            "Fast Mode PRs do not link saved repos",
+                            tokens.accent_amber,
+                        );
+                    } else {
+                        m.repo_id = Some(repo_id);
+                        self.dirty = true;
+                    }
                 }
                 self.repos_state.selected_repo_id = Some(repo_id);
             }
@@ -1331,10 +1375,17 @@ impl SquadDeckApp {
                 if let Some(m_id) = self.selected_mission_id
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
-                    m.template_id = Some(tpl_id);
-                    self.wizard_state.pr_squad_editor_open = false;
-                    self.wizard_state.reset_step2_editors();
-                    self.dirty = true;
+                    if m.is_fast_mode() {
+                        self.feedback.push_toast(
+                            "Fast Mode PRs do not link saved templates",
+                            tokens.accent_amber,
+                        );
+                    } else {
+                        m.template_id = Some(tpl_id);
+                        self.wizard_state.pr_squad_editor_open = false;
+                        self.wizard_state.reset_step2_editors();
+                        self.dirty = true;
+                    }
                 }
                 self.templates_state.selected_template_id = Some(tpl_id);
             }
@@ -1346,7 +1397,7 @@ impl SquadDeckApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
-        if self.confirm_modal.is_open() {
+        if self.confirm_modal.is_open() || self.new_pr_modal.is_open() {
             return;
         }
 
@@ -1392,8 +1443,7 @@ impl SquadDeckApp {
         } else if cmd_d {
             self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
-            self.create_new_pr_review(tokens);
-            request_form_entry_focus(ctx);
+            self.open_new_pr_modal(ctx, None);
         } else if self.selected_mission_id.is_some() {
             if cmd_1 {
                 self.main_view = MainView::Wizard(WizardStep::Step1Repo);
@@ -1616,7 +1666,16 @@ pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
     match mission.status {
         MissionStatus::Dispatched | MissionStatus::Done => WizardStep::Step3Copy,
         MissionStatus::Queued | MissionStatus::Reviewing => {
-            if mission.repo_id.is_some() {
+            if mission.is_fast_mode() {
+                if mission.has_inline_repo_content()
+                    || !mission.extra_checks.is_empty()
+                    || mission.has_local_steps()
+                {
+                    WizardStep::Step2Checks
+                } else {
+                    WizardStep::Step1Repo
+                }
+            } else if mission.repo_id.is_some() {
                 WizardStep::Step2Checks
             } else {
                 WizardStep::Step1Repo
