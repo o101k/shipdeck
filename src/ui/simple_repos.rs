@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Str
 use uuid::Uuid;
 
 use crate::compiler::render_agents_md;
-use crate::model::{RepoProfile, RepoVar};
+use crate::model::{RepoProfile, RepoVar, collect_duplicable_repo_sources};
 use crate::presets;
 use crate::storage::AppData;
 
@@ -106,7 +106,7 @@ pub fn render_simple_repos(
         state.clear_inline_editors();
     }
 
-    // Header: My Repos + + Add Repo + <- Back to PR
+    // Header: My Repos + + Add Repo + Duplicate + <- Back to PR
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("My Repos")
@@ -143,6 +143,28 @@ pub fn render_simple_repos(
                 actions.toast = Some(("Added new repo".to_string(), tokens.accent_mint));
             }
 
+            if let Some(sel_id) = state.selected_repo_id
+                && ui
+                    .add(
+                        StyledButton::new(tokens, "Duplicate", ButtonTone::Secondary)
+                            .font_size(12.0)
+                            .corner_radius(8)
+                            .min_size(egui::vec2(88.0, 32.0)),
+                    )
+                    .clicked()
+                && let Some(orig) = data.repos.iter().find(|r| r.id == sel_id).cloned()
+            {
+                let default_tpl = data.templates.first().map(|t| t.id);
+                let dup = orig.duplicated_as_saved(None, default_tpl);
+                let new_id = dup.id;
+                data.repos.push(dup);
+                state.selected_repo_id = Some(new_id);
+                state.clear_inline_editors();
+                request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
+                actions.dirty = true;
+                actions.toast = Some(("Duplicated repo".to_string(), tokens.accent_sky));
+            }
+
             if ui
                 .add(
                     StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
@@ -158,6 +180,9 @@ pub fn render_simple_repos(
     });
 
     ui.add_space(10.0);
+
+    let fast_repo_sources: Vec<_> =
+        collect_duplicable_repo_sources(&[], &data.missions, None);
 
     // Clean pill strip of your repos
     section_card(ui, tokens, |ui| {
@@ -180,6 +205,51 @@ pub fn render_simple_repos(
                 }
             }
         });
+
+        if !fast_repo_sources.is_empty() {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                ui.label(
+                    RichText::new("Duplicate from Fast Mode PR:")
+                        .size(11.5)
+                        .color(tokens.text_muted),
+                );
+                let default_tpl = data.templates.first().map(|t| t.id);
+                for src in &fast_repo_sources {
+                    let btn_resp = ui
+                        .add(
+                            StyledButton::new(
+                                tokens,
+                                format!("+ {} (Fast)", src.display_name),
+                                ButtonTone::SoftAccent(tokens.accent_mint),
+                            )
+                            .font_size(11.5)
+                            .corner_radius(14)
+                            .padding(egui::vec2(10.0, 4.0)),
+                        )
+                        .on_hover_text("Duplicate this Fast Mode repo into My Repos");
+                    if btn_resp.clicked() {
+                        let dup = src
+                            .profile
+                            .duplicated_as_saved(Some(&src.display_name), default_tpl);
+                        let new_id = dup.id;
+                        let dup_name = dup.name.clone();
+                        data.repos.push(dup);
+                        state.selected_repo_id = Some(new_id);
+                        state.clear_inline_editors();
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
+                        actions.dirty = true;
+                        actions.toast = Some((
+                            format!("Duplicated '{}' into My Repos", dup_name),
+                            tokens.accent_sky,
+                        ));
+                    }
+                }
+            });
+        }
     });
 
     ui.add_space(10.0);

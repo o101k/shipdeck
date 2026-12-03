@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::compiler::CompiledMission;
 use crate::model::{
     AutonomyLevel, FindingSeverity, FocusChip, Mission, MissionStatus, OutputTab, RepoProfile,
-    ReportVerdict, format_model_effort_summary,
+    ReportVerdict, collect_duplicable_repo_sources, format_model_effort_summary,
 };
 use crate::storage::AppData;
 
@@ -35,6 +35,7 @@ use super::widgets::{
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
 const FOCUS_SLOT_ADD_REPO_NAME: &str = "wizard_add_repo_name";
+const FOCUS_SLOT_DUP_REPO_TOGGLE: &str = "wizard_dup_repo_toggle";
 const FOCUS_SLOT_SUBAGENTS_TOGGLE: &str = "wizard_subagents_toggle";
 const FOCUS_SLOT_SUBAGENTS_FIRST: &str = "wizard_subagents_first";
 const PR_SQUAD_STEP_ID_PREFIX: &str = "wizard_pr_squad_step";
@@ -80,6 +81,7 @@ impl WizardStep {
 #[derive(Default)]
 pub struct WizardState {
     pub add_repo_open: bool,
+    pub duplicate_repo_open: bool,
     pub new_repo_name: String,
     pub new_repo_guidance: String,
     pub new_extra_check: String,
@@ -521,7 +523,7 @@ fn render_step1_repo(
     actions: &mut WizardActions,
 ) {
     if data.missions[m_idx].is_fast_mode() {
-        render_step1_fast_repo(ui, tokens, data, m_idx, actions);
+        render_step1_fast_repo(ui, tokens, data, m_idx, state, actions);
         return;
     }
 
@@ -649,54 +651,99 @@ fn render_step1_repo(
 
         ui.add_space(6.0);
 
+        let duplicable_sources =
+            collect_duplicable_repo_sources(&data.repos, &data.missions, None);
+        if duplicable_sources.is_empty() {
+            state.duplicate_repo_open = false;
+        }
+
         if state.add_repo_open && consume_escape_in_workspace(ui) {
             state.add_repo_open = false;
             request_focus_slot(ui.ctx(), FOCUS_SLOT_ADD_REPO_TOGGLE);
+        } else if state.duplicate_repo_open && consume_escape_in_workspace(ui) {
+            state.duplicate_repo_open = false;
+            request_focus_slot(ui.ctx(), FOCUS_SLOT_DUP_REPO_TOGGLE);
         }
 
-        // + Add a New Repo inline expandable card
+        // + Add a New Repo & Duplicate Existing Repo inline expandable card
         let toggle_label = if state.add_repo_open {
             "- Hide Add Repo Form"
         } else {
             "+ Add a New Repo"
         };
+        let dup_toggle_label = if state.duplicate_repo_open {
+            "- Hide Duplicate Repo"
+        } else {
+            "Duplicate Existing Repo"
+        };
+        let drawer_open = state.add_repo_open || state.duplicate_repo_open;
+        let drawer_accent = if state.duplicate_repo_open {
+            tokens.accent_sky
+        } else {
+            tokens.accent_mint
+        };
         let add_repo_t = anim_bool(
             ui.ctx(),
             egui::Id::unique("wizard_add_repo_border"),
-            state.add_repo_open,
+            drawer_open,
             DURATION_MEDIUM,
         );
         Frame::new()
             .fill(tokens.bg_surface_elevated)
             .stroke(Stroke::new(
                 1.0 + 0.35 * add_repo_t,
-                blend_color(tokens.border_subtle, tokens.accent_mint, add_repo_t),
+                blend_color(tokens.border_subtle, drawer_accent, add_repo_t),
             ))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                let toggle_resp = ui.add(
-                    StyledButton::new(
-                        tokens,
-                        toggle_label,
-                        ButtonTone::SoftAccent(tokens.accent_mint),
-                    )
-                    .font_size(12.5)
-                    .strong()
-                    .selected(state.add_repo_open)
-                    .corner_radius(8),
-                );
-                if repos_snapshot.is_empty() {
-                    claim_form_entry_focus(ui, &toggle_resp);
-                }
-                claim_focus_slot(ui, &toggle_resp, FOCUS_SLOT_ADD_REPO_TOGGLE);
-                if toggle_resp.clicked() {
-                    state.add_repo_open = !state.add_repo_open;
-                    if state.add_repo_open {
-                        request_focus_slot(ui.ctx(), FOCUS_SLOT_ADD_REPO_NAME);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    let toggle_resp = ui.add(
+                        StyledButton::new(
+                            tokens,
+                            toggle_label,
+                            ButtonTone::SoftAccent(tokens.accent_mint),
+                        )
+                        .font_size(12.5)
+                        .strong()
+                        .selected(state.add_repo_open)
+                        .corner_radius(8),
+                    );
+                    if repos_snapshot.is_empty() {
+                        claim_form_entry_focus(ui, &toggle_resp);
                     }
-                }
+                    claim_focus_slot(ui, &toggle_resp, FOCUS_SLOT_ADD_REPO_TOGGLE);
+                    if toggle_resp.clicked() {
+                        state.add_repo_open = !state.add_repo_open;
+                        if state.add_repo_open {
+                            state.duplicate_repo_open = false;
+                            request_focus_slot(ui.ctx(), FOCUS_SLOT_ADD_REPO_NAME);
+                        }
+                    }
+
+                    if !duplicable_sources.is_empty() {
+                        let dup_resp = ui.add(
+                            StyledButton::new(
+                                tokens,
+                                dup_toggle_label,
+                                ButtonTone::SoftAccent(tokens.accent_sky),
+                            )
+                            .font_size(12.5)
+                            .strong()
+                            .selected(state.duplicate_repo_open)
+                            .corner_radius(8),
+                        );
+                        claim_focus_slot(ui, &dup_resp, FOCUS_SLOT_DUP_REPO_TOGGLE);
+                        if dup_resp.clicked() {
+                            state.duplicate_repo_open = !state.duplicate_repo_open;
+                            if state.duplicate_repo_open {
+                                state.add_repo_open = false;
+                            }
+                        }
+                    }
+                });
 
                 animated_disclosure(ui, "wizard_add_repo_disclosure", state.add_repo_open, |ui| {
                     ui.add_space(10.0);
@@ -820,6 +867,83 @@ fn render_step1_repo(
                         }
                     });
                 });
+
+                animated_disclosure(
+                    ui,
+                    "wizard_duplicate_repo_disclosure",
+                    state.duplicate_repo_open,
+                    |ui| {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(
+                                "Pick any saved or Fast Mode repo to duplicate into My Repos and select for this PR.",
+                            )
+                            .size(12.0)
+                            .color(tokens.text_secondary),
+                        );
+                        ui.add_space(8.0);
+                        let mut chosen_idx: Option<usize> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(7.0, 7.0);
+                            for (idx, src) in duplicable_sources.iter().enumerate() {
+                                let (btn_text, tone, a11y_label) = if src.is_fast {
+                                    (
+                                        format!("{} (Fast)", src.display_name),
+                                        ButtonTone::SoftAccent(tokens.accent_mint),
+                                        format!("Duplicate Fast Repo: {}", src.display_name),
+                                    )
+                                } else {
+                                    (
+                                        src.display_name.clone(),
+                                        ButtonTone::Secondary,
+                                        format!("Duplicate Repo: {}", src.display_name),
+                                    )
+                                };
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, btn_text, tone)
+                                            .font_size(12.0)
+                                            .strong()
+                                            .corner_radius(16)
+                                            .accessible_label(a11y_label),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen_idx = Some(idx);
+                                }
+                            }
+                        });
+                        if let Some(idx) = chosen_idx {
+                            let src = &duplicable_sources[idx];
+                            let default_tpl = data.templates.first().map(|t| t.id);
+                            let dup = src
+                                .profile
+                                .duplicated_as_saved(Some(&src.display_name), default_tpl);
+                            let dup_id = dup.id;
+                            let dup_name = dup.name.clone();
+                            let dup_default_tpl = dup.default_template_id;
+                            data.repos.push(dup);
+                            let mission = &mut data.missions[m_idx];
+                            mission.repo_id = Some(dup_id);
+                            let has_local_tpl = mission
+                                .template_id
+                                .is_some_and(|tid| mission.is_local_template(tid));
+                            if mission.template_id.is_none()
+                                || (!has_local_tpl && dup_default_tpl.is_some())
+                            {
+                                mission.template_id = dup_default_tpl.or(default_tpl);
+                                state.reset_step2_editors();
+                                state.pr_squad_editor_open = false;
+                            }
+                            state.duplicate_repo_open = false;
+                            actions.dirty = true;
+                            actions.toast = Some((
+                                format!("Duplicated '{}' as '{}'", src.display_name, dup_name),
+                                tokens.accent_sky,
+                            ));
+                        }
+                    },
+                );
             });
 
         ui.add_space(16.0);
@@ -854,170 +978,316 @@ fn render_step1_fast_repo(
     tokens: &ThemeTokens,
     data: &mut AppData,
     m_idx: usize,
+    state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
-    let mission = &mut data.missions[m_idx];
-    let Mission {
-        id: mission_id,
-        title,
-        inline_repo,
-        ..
-    } = mission;
-    let mission_id = *mission_id;
-    let repo = inline_repo.get_or_insert_with(RepoProfile::default);
+    let mission_id = data.missions[m_idx].id;
+    let duplicable_sources =
+        collect_duplicable_repo_sources(&data.repos, &data.missions, Some(mission_id));
+    if duplicable_sources.is_empty() {
+        state.duplicate_repo_open = false;
+    }
 
-    section_card(ui, tokens, |ui| {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+    let mut save_copy_to_my_repos: Option<(RepoProfile, String)> = None;
+
+    {
+        let mission = &mut data.missions[m_idx];
+        let Mission {
+            title, inline_repo, ..
+        } = mission;
+        let repo = inline_repo.get_or_insert_with(RepoProfile::default);
+
+        section_card(ui, tokens, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    RichText::new("Repo & Context")
+                        .size(19.0)
+                        .family(super::theme::semibold_family())
+                        .color(tokens.text_primary),
+                );
+                badge_pill(ui, "FAST MODE", tokens.accent_mint);
+            });
+            ui.add_space(4.0);
             ui.label(
-                RichText::new("Repo & Context")
-                    .size(19.0)
-                    .family(super::theme::semibold_family())
-                    .color(tokens.text_primary),
-            );
-            badge_pill(ui, "FAST MODE", tokens.accent_mint);
-        });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "Type your repo context directly for this PR — nothing is saved to or linked with My Repos. All fields are optional.",
-            )
-            .size(13.0)
-            .color(tokens.text_secondary),
-        );
-        ui.add_space(14.0);
-
-        ui.columns(2, |cols| {
-            let repo_lbl = cols[0].label(
-                RichText::new("1. Repo Name (optional)")
-                    .size(12.0)
-                    .strong()
-                    .color(tokens.text_secondary),
-            );
-            cols[0].add_space(3.0);
-            let repo_resp = cols[0]
-                .add(
-                    egui::TextEdit::singleline(&mut repo.name)
-                        .id_salt(("wizard_fast_repo_name", mission_id))
-                        .hint_text("e.g. my-api (blank = auto-detect)")
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 7)),
+                RichText::new(
+                    "Type your repo context directly for this PR — nothing is saved to or linked with My Repos. All fields are optional.",
                 )
-                .labelled_by(repo_lbl.id);
-            enhance_standard_focus(&cols[0], &repo_resp, 6, tokens);
-            claim_form_entry_focus(&cols[0], &repo_resp);
-            if repo_resp.changed() {
-                repo.slug = if repo.name.trim().is_empty() {
-                    String::new()
-                } else {
-                    slugify_simple(&repo.name)
-                };
-                actions.dirty = true;
-            }
-
-            let pr_lbl = cols[1].label(
-                RichText::new("PR Name (optional)")
-                    .size(12.0)
-                    .strong()
-                    .color(tokens.text_secondary),
+                .size(13.0)
+                .color(tokens.text_secondary),
             );
-            cols[1].add_space(3.0);
-            let pr_resp = cols[1]
-                .add(
-                    egui::TextEdit::singleline(title)
-                        .id_salt(("wizard_fast_pr_name", mission_id))
-                        .hint_text("e.g. Auth token refresh race")
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 7)),
-                )
-                .labelled_by(pr_lbl.id);
-            enhance_standard_focus(&cols[1], &pr_resp, 6, tokens);
-            if pr_resp.changed() {
-                actions.dirty = true;
-            }
-        });
+            ui.add_space(14.0);
 
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new(
-                "2. What should the agent know or verify? (optional, plain English)",
-            )
-            .size(12.0)
-            .strong()
-            .color(tokens.text_secondary),
-        );
-        ui.add_space(4.0);
-        if rich_text_editor(
-            ui,
-            tokens,
-            ("wizard_fast_repo_guidance", mission_id),
-            &mut repo.verification_notes,
-            RichEditorConfig::new(
-                "e.g. Run tests, check types, watch auth/ migrations, key repo conventions...",
-                4,
-            )
-            .with_accessible_label("Fast Repo Verification Guidance"),
-        )
-        .changed
-        {
-            actions.dirty = true;
-        }
-
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for label in [
-                "+ Run tests",
-                "+ Lint & types",
-                "+ Build check",
-                "+ Verify migrations",
-            ] {
-                let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                let has_phrase = repo
-                    .verification_notes
-                    .to_lowercase()
-                    .contains(&phrase.to_lowercase());
-                if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
-                    && !has_phrase
-                {
-                    let trimmed = repo
-                        .verification_notes
-                        .trim()
-                        .trim_end_matches(';')
-                        .trim_end();
-                    if trimmed.is_empty() {
-                        repo.verification_notes = phrase.to_string();
-                    } else if is_multiline_or_block_markdown(trimmed) {
-                        repo.verification_notes = format!("{trimmed}\n- {phrase}");
+            ui.columns(2, |cols| {
+                let repo_lbl = cols[0].label(
+                    RichText::new("1. Repo Name (optional)")
+                        .size(12.0)
+                        .strong()
+                        .color(tokens.text_secondary),
+                );
+                cols[0].add_space(3.0);
+                let repo_resp = cols[0]
+                    .add(
+                        egui::TextEdit::singleline(&mut repo.name)
+                            .id_salt(("wizard_fast_repo_name", mission_id))
+                            .hint_text("e.g. my-api (blank = auto-detect)")
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(10, 7)),
+                    )
+                    .labelled_by(repo_lbl.id);
+                enhance_standard_focus(&cols[0], &repo_resp, 6, tokens);
+                claim_form_entry_focus(&cols[0], &repo_resp);
+                if repo_resp.changed() {
+                    repo.slug = if repo.name.trim().is_empty() {
+                        String::new()
                     } else {
-                        repo.verification_notes = format!("{trimmed}; {phrase}");
-                    }
+                        slugify_simple(&repo.name)
+                    };
                     actions.dirty = true;
                 }
-            }
-        });
 
-        ui.add_space(16.0);
-
-        // Bottom navigation bar
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
+                let pr_lbl = cols[1].label(
+                    RichText::new("PR Name (optional)")
+                        .size(12.0)
+                        .strong()
+                        .color(tokens.text_secondary),
+                );
+                cols[1].add_space(3.0);
+                let pr_resp = cols[1]
                     .add(
-                        StyledButton::new(tokens, "Next: What to Check ->", ButtonTone::Primary)
-                            .font_size(13.0)
-                            .strong()
-                            .corner_radius(9)
-                            .min_size(egui::vec2(200.0, 38.0)),
+                        egui::TextEdit::singleline(title)
+                            .id_salt(("wizard_fast_pr_name", mission_id))
+                            .hint_text("e.g. Auth token refresh race")
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(10, 7)),
                     )
-                    .clicked()
-                {
-                    actions.next_step = Some(WizardStep::Step2Checks);
+                    .labelled_by(pr_lbl.id);
+                enhance_standard_focus(&cols[1], &pr_resp, 6, tokens);
+                if pr_resp.changed() {
+                    actions.dirty = true;
                 }
             });
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(
+                    "2. What should the agent know or verify? (optional, plain English)",
+                )
+                .size(12.0)
+                .strong()
+                .color(tokens.text_secondary),
+            );
+            ui.add_space(4.0);
+            if rich_text_editor(
+                ui,
+                tokens,
+                ("wizard_fast_repo_guidance", mission_id),
+                &mut repo.verification_notes,
+                RichEditorConfig::new(
+                    "e.g. Run tests, check types, watch auth/ migrations, key repo conventions...",
+                    4,
+                )
+                .with_accessible_label("Fast Repo Verification Guidance"),
+            )
+            .changed
+            {
+                actions.dirty = true;
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for label in [
+                    "+ Run tests",
+                    "+ Lint & types",
+                    "+ Build check",
+                    "+ Verify migrations",
+                ] {
+                    let phrase = label.strip_prefix("+ ").unwrap_or(label);
+                    let has_phrase = repo
+                        .verification_notes
+                        .to_lowercase()
+                        .contains(&phrase.to_lowercase());
+                    if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
+                        && !has_phrase
+                    {
+                        let trimmed = repo
+                            .verification_notes
+                            .trim()
+                            .trim_end_matches(';')
+                            .trim_end();
+                        if trimmed.is_empty() {
+                            repo.verification_notes = phrase.to_string();
+                        } else if is_multiline_or_block_markdown(trimmed) {
+                            repo.verification_notes = format!("{trimmed}\n- {phrase}");
+                        } else {
+                            repo.verification_notes = format!("{trimmed}; {phrase}");
+                        }
+                        actions.dirty = true;
+                    }
+                }
+            });
+
+            if !duplicable_sources.is_empty() {
+                ui.add_space(12.0);
+
+                if state.duplicate_repo_open && consume_escape_in_workspace(ui) {
+                    state.duplicate_repo_open = false;
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_DUP_REPO_TOGGLE);
+                }
+
+                let dup_toggle_label = if state.duplicate_repo_open {
+                    "- Hide Duplicate Repo Picker"
+                } else {
+                    "Duplicate from Existing Repo"
+                };
+                let dup_t = anim_bool(
+                    ui.ctx(),
+                    egui::Id::unique(("wizard_fast_dup_repo_border", mission_id)),
+                    state.duplicate_repo_open,
+                    DURATION_MEDIUM,
+                );
+                Frame::new()
+                    .fill(tokens.bg_surface_elevated)
+                    .stroke(Stroke::new(
+                        1.0 + 0.35 * dup_t,
+                        blend_color(tokens.border_subtle, tokens.accent_sky, dup_t),
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let dup_resp = ui.add(
+                            StyledButton::new(
+                                tokens,
+                                dup_toggle_label,
+                                ButtonTone::SoftAccent(tokens.accent_sky),
+                            )
+                            .font_size(12.5)
+                            .strong()
+                            .selected(state.duplicate_repo_open)
+                            .corner_radius(8),
+                        );
+                        claim_focus_slot(ui, &dup_resp, FOCUS_SLOT_DUP_REPO_TOGGLE);
+                        if dup_resp.clicked() {
+                            state.duplicate_repo_open = !state.duplicate_repo_open;
+                        }
+
+                        animated_disclosure(
+                            ui,
+                            ("wizard_fast_duplicate_repo_disclosure", mission_id),
+                            state.duplicate_repo_open,
+                            |ui| {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Copy an existing saved or Fast Mode repo into this PR (stays detached from My Repos).",
+                                    )
+                                    .size(12.0)
+                                    .color(tokens.text_secondary),
+                                );
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(7.0, 7.0);
+                                    for src in &duplicable_sources {
+                                        let (btn_text, tone, a11y_label) = if src.is_fast {
+                                            (
+                                                format!("{} (Fast)", src.display_name),
+                                                ButtonTone::SoftAccent(tokens.accent_mint),
+                                                format!("Duplicate Fast Repo: {}", src.display_name),
+                                            )
+                                        } else {
+                                            (
+                                                src.display_name.clone(),
+                                                ButtonTone::Secondary,
+                                                format!("Duplicate Repo: {}", src.display_name),
+                                            )
+                                        };
+                                        if ui
+                                            .add(
+                                                StyledButton::new(tokens, btn_text, tone)
+                                                    .font_size(12.0)
+                                                    .strong()
+                                                    .corner_radius(16)
+                                                    .accessible_label(a11y_label),
+                                            )
+                                            .clicked()
+                                        {
+                                            *repo = src
+                                                .profile
+                                                .duplicated_for_fast_mode(Some(&src.display_name));
+                                            state.duplicate_repo_open = false;
+                                            actions.dirty = true;
+                                            actions.toast = Some((
+                                                format!(
+                                                    "Duplicated '{}' into this Fast Mode PR",
+                                                    src.display_name
+                                                ),
+                                                tokens.accent_sky,
+                                            ));
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                    });
+            }
+
+            ui.add_space(16.0);
+
+            // Bottom navigation bar
+            ui.horizontal(|ui| {
+                if repo.has_content()
+                    && ui
+                        .add(
+                            StyledButton::new(tokens, "Save Copy to My Repos", ButtonTone::Secondary)
+                                .font_size(12.0)
+                                .corner_radius(8)
+                                .min_size(egui::vec2(160.0, 34.0)),
+                        )
+                        .on_hover_text(
+                            "Duplicate this Fast Mode repo into My Repos (this PR stays in Fast Mode)",
+                        )
+                        .clicked()
+                {
+                    save_copy_to_my_repos = Some((repo.clone(), title.clone()));
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "Next: What to Check ->", ButtonTone::Primary)
+                                .font_size(13.0)
+                                .strong()
+                                .corner_radius(9)
+                                .min_size(egui::vec2(200.0, 38.0)),
+                        )
+                        .clicked()
+                    {
+                        actions.next_step = Some(WizardStep::Step2Checks);
+                    }
+                });
+            });
         });
-    });
+    }
+
+    if let Some((inline_snapshot, pr_title)) = save_copy_to_my_repos {
+        let default_tpl = data.templates.first().map(|t| t.id);
+        let fallback = if pr_title.trim().is_empty() {
+            None
+        } else {
+            Some(pr_title.as_str())
+        };
+        let dup = inline_snapshot.duplicated_as_saved(fallback, default_tpl);
+        let dup_name = dup.name.clone();
+        data.repos.push(dup);
+        actions.dirty = true;
+        actions.toast = Some((
+            format!("Saved copy '{dup_name}' to My Repos"),
+            tokens.accent_sky,
+        ));
+    }
 }
 
 fn render_step2_checks(

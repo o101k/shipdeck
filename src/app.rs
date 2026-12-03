@@ -1053,6 +1053,8 @@ impl SquadDeckApp {
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
+        self.wizard_state.add_repo_open = false;
+        self.wizard_state.duplicate_repo_open = false;
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
         self.wizard_state.pr_squad_editor_open = false;

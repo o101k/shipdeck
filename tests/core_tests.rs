@@ -2165,6 +2165,117 @@ autonomy = "Guided"
     assert!(parsed.inline_repo.is_none());
 }
 
+#[test]
+fn repo_duplication_preserves_fields_and_collects_normal_and_fast_sources() {
+    use squaddeck::model::collect_duplicable_repo_sources;
+
+    let tpl_id = Uuid::new_v4();
+    let original = RepoProfile {
+        id: Uuid::new_v4(),
+        name: "payments-api".to_string(),
+        slug: "payments-api".to_string(),
+        local_path: Some(PathBuf::from("/workspace/payments-api")),
+        remote_url: "https://github.com/acme/payments-api".to_string(),
+        default_base_branch: "main".to_string(),
+        tech_stack: vec!["Rust".to_string(), "PostgreSQL".to_string()],
+        conventions: "No unwrap in prod.".to_string(),
+        architecture_notes: "Double-entry ledger.".to_string(),
+        sensitive_paths: vec!["src/ledger/".to_string()],
+        verification_notes: "Run cargo test and clippy.".to_string(),
+        commands: RepoCommands {
+            test: "cargo test".to_string(),
+            lint: "cargo clippy".to_string(),
+            build: "cargo build".to_string(),
+            typecheck: "cargo check".to_string(),
+        },
+        custom_vars: vec![RepoVar {
+            key: "SERVICE".to_string(),
+            value: "payments".to_string(),
+        }],
+        default_template_id: Some(tpl_id),
+        is_sample: true,
+    };
+
+    // 1. Saved duplicate appends (Copy), assigns new UUID & unique slug, clears is_sample, keeps all fields
+    let saved_dup = original.duplicated_as_saved(None, None);
+    assert_ne!(saved_dup.id, original.id);
+    assert_eq!(saved_dup.name, "payments-api (Copy)");
+    assert!(saved_dup.slug.starts_with("payments-api-copy-"));
+    assert!(!saved_dup.is_sample);
+    assert_eq!(saved_dup.local_path, original.local_path);
+    assert_eq!(saved_dup.remote_url, original.remote_url);
+    assert_eq!(saved_dup.default_base_branch, original.default_base_branch);
+    assert_eq!(saved_dup.tech_stack, original.tech_stack);
+    assert_eq!(saved_dup.conventions, original.conventions);
+    assert_eq!(saved_dup.architecture_notes, original.architecture_notes);
+    assert_eq!(saved_dup.sensitive_paths, original.sensitive_paths);
+    assert_eq!(saved_dup.verification_notes, original.verification_notes);
+    assert_eq!(saved_dup.commands, original.commands);
+    assert_eq!(saved_dup.custom_vars, original.custom_vars);
+    assert_eq!(saved_dup.default_template_id, Some(tpl_id));
+
+    // 2. Fast-mode duplicate keeps clean name (no " (Copy)") with fresh UUID & all fields
+    let fast_dup = original.duplicated_for_fast_mode(None);
+    assert_ne!(fast_dup.id, original.id);
+    assert_eq!(fast_dup.name, "payments-api");
+    assert_eq!(fast_dup.slug, "payments-api");
+    assert!(!fast_dup.is_sample);
+    assert_eq!(fast_dup.verification_notes, original.verification_notes);
+    assert_eq!(fast_dup.tech_stack, original.tech_stack);
+    assert_eq!(fast_dup.commands, original.commands);
+
+    // 3. collect_duplicable_repo_sources returns both saved repos and non-empty Fast Mode inline repos
+    let fast_with_repo = Mission {
+        id: Uuid::new_v4(),
+        mode: MissionMode::Fast,
+        title: "Fast Checkout Fix".to_string(),
+        inline_repo: Some(RepoProfile {
+            name: "checkout-service".to_string(),
+            verification_notes: "Run unit tests".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let fast_empty = Mission {
+        id: Uuid::new_v4(),
+        mode: MissionMode::Fast,
+        title: "Empty Fast PR".to_string(),
+        inline_repo: Some(RepoProfile::default()),
+        ..Default::default()
+    };
+    let normal_mission = Mission {
+        id: Uuid::new_v4(),
+        mode: MissionMode::Normal,
+        title: "Normal PR".to_string(),
+        repo_id: Some(original.id),
+        ..Default::default()
+    };
+
+    let all_sources = collect_duplicable_repo_sources(
+        std::slice::from_ref(&original),
+        &[
+            fast_with_repo.clone(),
+            fast_empty.clone(),
+            normal_mission.clone(),
+        ],
+        None,
+    );
+    assert_eq!(all_sources.len(), 2);
+    assert_eq!(all_sources[0].display_name, "payments-api");
+    assert!(!all_sources[0].is_fast);
+    assert_eq!(all_sources[1].display_name, "checkout-service");
+    assert!(all_sources[1].is_fast);
+
+    // Excluding the active Fast Mode mission omits its own inline repo
+    let filtered = collect_duplicable_repo_sources(
+        std::slice::from_ref(&original),
+        &[fast_with_repo, fast_empty, normal_mission],
+        Some(all_sources[1].id),
+    );
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].display_name, "payments-api");
+}
+
 
 
 
