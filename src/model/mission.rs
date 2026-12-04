@@ -606,86 +606,12 @@ impl Mission {
 }
 
 fn repo_profile_has_content(repo: &RepoProfile) -> bool {
-    repo.has_content()
-}
-
-/// An existing repo profile that can be duplicated — either a saved repo from `My Repos`
-/// or an inline repo authored on a Fast Mode PR.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DuplicableRepoSource {
-    pub id: Uuid,
-    pub display_name: String,
-    pub is_fast: bool,
-    pub profile: RepoProfile,
-}
-
-/// Collects all already-created repos available to duplicate:
-/// - Saved repos from `My Repos` (`is_fast = false`)
-/// - Fast Mode PR inline repos that have user-authored content (`is_fast = true`),
-///   excluding `exclude_mission_id` when duplicating into an active Fast Mode PR.
-pub fn collect_duplicable_repo_sources(
-    repos: &[RepoProfile],
-    missions: &[Mission],
-    exclude_mission_id: Option<Uuid>,
-) -> Vec<DuplicableRepoSource> {
-    let mut out = Vec::with_capacity(repos.len() + missions.len());
-    for repo in repos {
-        let display_name = if repo.name.trim().is_empty() {
-            "Untitled Repo".to_string()
-        } else {
-            repo.name.trim().to_string()
-        };
-        out.push(DuplicableRepoSource {
-            id: repo.id,
-            display_name,
-            is_fast: false,
-            profile: repo.clone(),
-        });
-    }
-    for m in missions {
-        if !m.is_fast_mode() || Some(m.id) == exclude_mission_id {
-            continue;
-        }
-        let Some(inline) = m.inline_repo.as_ref().filter(|r| r.has_content()) else {
-            continue;
-        };
-        let already_listed = out.iter().any(|existing| {
-            existing.is_fast && repo_profiles_same_content(&existing.profile, inline)
-        });
-        if already_listed {
-            continue;
-        }
-        let display_name = if !inline.name.trim().is_empty() {
-            inline.name.trim().to_string()
-        } else if !m.title.trim().is_empty() {
-            m.title.trim().to_string()
-        } else {
-            "Fast Mode Repo".to_string()
-        };
-        out.push(DuplicableRepoSource {
-            id: m.id,
-            display_name,
-            is_fast: true,
-            profile: inline.clone(),
-        });
-    }
-    out
-}
-
-fn repo_profiles_same_content(a: &RepoProfile, b: &RepoProfile) -> bool {
-    a.name.trim() == b.name.trim()
-        && a.slug.trim() == b.slug.trim()
-        && a.local_path == b.local_path
-        && a.remote_url.trim() == b.remote_url.trim()
-        && a.default_base_branch.trim() == b.default_base_branch.trim()
-        && a.tech_stack == b.tech_stack
-        && a.conventions.trim() == b.conventions.trim()
-        && a.architecture_notes.trim() == b.architecture_notes.trim()
-        && a.sensitive_paths == b.sensitive_paths
-        && a.verification_notes.trim() == b.verification_notes.trim()
-        && a.commands == b.commands
-        && a.custom_vars == b.custom_vars
-        && a.default_template_id == b.default_template_id
+    !repo.name.trim().is_empty()
+        || !repo.verification_notes.trim().is_empty()
+        || !repo.conventions.trim().is_empty()
+        || !repo.architecture_notes.trim().is_empty()
+        || !repo.tech_stack.is_empty()
+        || !repo.sensitive_paths.is_empty()
 }
 
 fn slugify_template_name(input: &str) -> String {

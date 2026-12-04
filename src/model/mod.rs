@@ -7,11 +7,10 @@ pub mod repo;
 pub mod squad;
 
 pub use mission::{
-    AgentReport, AppSettings, DailyStats, DuplicableRepoSource, FindingSeverity, FocusChip,
-    Mission, MissionMode, ReportFinding, ReportVerdict, TemplateCustomization,
-    collect_duplicable_repo_sources,
+    AgentReport, AppSettings, DailyStats, FindingSeverity, FocusChip, Mission, MissionMode,
+    ReportFinding, ReportVerdict, TemplateCustomization,
 };
-pub use repo::{RepoCommands, RepoProfile, RepoVar, slugify_repo_name};
+pub use repo::{RepoCommands, RepoProfile, RepoVar};
 pub use squad::{
     OrchestrationTemplate, ResolvedHarnessModel, SubagentBlueprint, SubagentStep,
     format_model_effort_summary, resolve_model_for_harness,
