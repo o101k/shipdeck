@@ -276,6 +276,103 @@ impl Mission {
         self.local_templates.iter_mut().find(|t| t.id == template_id)
     }
 
+    /// Creates an independent duplicate of this PR review mission (Normal or Fast Mode).
+    ///
+    /// Copies mode, repo link / inline repo context, focus chips, extra checks, notes,
+    /// dispatch style, autonomy, shared template references & customizations, and deep-clones
+    /// any PR-local templates with freshly remapped UUIDs.
+    ///
+    /// Does **not** copy lifecycle status or execution artifacts: resets `status` to
+    /// `MissionStatus::Queued`, clears `dispatched_at`, `completed_at`, `last_mission_file`,
+    /// and `reports`, and assigns a fresh `id` and `created_at`.
+    pub fn duplicated(&self, shared_templates: &[OrchestrationTemplate]) -> Self {
+        let mut tpl_id_map: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+        let mut step_id_map: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+
+        let mut local_templates = Vec::with_capacity(self.local_templates.len());
+        for orig_tpl in &self.local_templates {
+            let new_tpl_id = Uuid::new_v4();
+            tpl_id_map.insert(orig_tpl.id, new_tpl_id);
+            let mut cloned_tpl = orig_tpl.clone();
+            cloned_tpl.id = new_tpl_id;
+            for step in &mut cloned_tpl.steps {
+                let new_step_id = Uuid::new_v4();
+                step_id_map.insert(step.id, new_step_id);
+                step.id = new_step_id;
+            }
+            local_templates.push(cloned_tpl);
+        }
+
+        let template_id = self
+            .template_id
+            .map(|tid| tpl_id_map.get(&tid).copied().unwrap_or(tid));
+
+        let disabled_step_ids = self
+            .disabled_step_ids
+            .iter()
+            .map(|sid| step_id_map.get(sid).copied().unwrap_or(*sid))
+            .collect();
+
+        let mut template_customizations = BTreeMap::new();
+        for (tid, custom) in &self.template_customizations {
+            let new_tid = tpl_id_map.get(tid).copied().unwrap_or(*tid);
+            let new_custom = TemplateCustomization {
+                step_instructions: custom
+                    .step_instructions
+                    .iter()
+                    .map(|(sid, v)| (step_id_map.get(sid).copied().unwrap_or(*sid), v.clone()))
+                    .collect(),
+                step_model_names: custom
+                    .step_model_names
+                    .iter()
+                    .map(|(sid, v)| (step_id_map.get(sid).copied().unwrap_or(*sid), v.clone()))
+                    .collect(),
+                step_efforts: custom
+                    .step_efforts
+                    .iter()
+                    .map(|(sid, v)| (step_id_map.get(sid).copied().unwrap_or(*sid), v.clone()))
+                    .collect(),
+            };
+            template_customizations.insert(new_tid, new_custom);
+        }
+
+        let inline_repo = self.inline_repo.as_ref().map(|r| {
+            let mut copy = r.clone();
+            copy.id = Uuid::new_v4();
+            copy
+        });
+
+        let base_label = self.display_label(shared_templates, "New PR Review");
+        let title = format!("{base_label} (Copy)");
+
+        Self {
+            id: Uuid::new_v4(),
+            title,
+            pr_ref: self.pr_ref.clone(),
+            branch: self.branch.clone(),
+            base_branch: self.base_branch.clone(),
+            worktree_path: self.worktree_path.clone(),
+            repo_id: self.repo_id,
+            template_id,
+            status: MissionStatus::Queued,
+            active_chip_ids: self.active_chip_ids.clone(),
+            disabled_step_ids,
+            extra_checks: self.extra_checks.clone(),
+            dispatch_style: self.dispatch_style,
+            autonomy: self.autonomy,
+            mode: self.mode,
+            notes: self.notes.clone(),
+            last_mission_file: None,
+            created_at: Utc::now(),
+            dispatched_at: None,
+            completed_at: None,
+            reports: Vec::new(),
+            template_customizations,
+            local_templates,
+            inline_repo,
+        }
+    }
+
     /// Creates a brand-new PR-only squad/template directly on this mission,
     /// selects it as the active template, and returns its ID.
     pub fn add_new_local_template(&mut self, name: String, description: String) -> Uuid {

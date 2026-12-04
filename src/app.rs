@@ -298,7 +298,8 @@ impl SquadDeckApp {
             &ctx,
             self.command_palette.is_open
                 || self.confirm_modal.is_open()
-                || self.new_pr_modal.is_open(),
+                || self.new_pr_modal.is_open()
+                || self.left_rail_state.is_menu_open(),
         );
 
         let prev_active_app = self.active_app;
@@ -741,6 +742,7 @@ impl SquadDeckApp {
         tokens: &ThemeTokens,
     ) {
         if actions.new_pr_review {
+            self.left_rail_state.close_menu();
             self.open_new_pr_modal(ctx, Some(FOCUS_SLOT_NEW_PR_BTN));
         }
         if let Some(id) = actions.select_mission {
@@ -771,19 +773,26 @@ impl SquadDeckApp {
             };
             self.feedback.push_toast(msg, tokens.accent_primary);
         }
+        if let Some(id) = actions.duplicate_mission {
+            self.duplicate_pr_review(id, tokens);
+        }
         if let Some(req) = actions.request_delete {
+            self.left_rail_state.close_menu();
             self.confirm_modal.open(req);
         }
         if actions.open_repos {
             self.left_rail_state.cancel_rename();
+            self.left_rail_state.close_menu();
             self.main_view = MainView::Repos;
         }
         if actions.open_templates {
             self.left_rail_state.cancel_rename();
+            self.left_rail_state.close_menu();
             self.main_view = MainView::Templates;
         }
         if actions.open_mcp {
             self.left_rail_state.cancel_rename();
+            self.left_rail_state.close_menu();
             self.main_view = MainView::McpServer;
         }
     }
@@ -793,6 +802,9 @@ impl SquadDeckApp {
             DeleteTarget::Mission { mission_id } => {
                 if self.left_rail_state.renaming_mission_id == Some(mission_id) {
                     self.left_rail_state.cancel_rename();
+                }
+                if self.left_rail_state.open_menu_mission_id == Some(mission_id) {
+                    self.left_rail_state.close_menu();
                 }
                 let prev_len = self.data.missions.len();
                 self.data.missions.retain(|m| m.id != mission_id);
@@ -1053,6 +1065,7 @@ impl SquadDeckApp {
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
+        self.left_rail_state.close_menu();
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
         self.wizard_state.pr_squad_editor_open = false;
@@ -1068,6 +1081,35 @@ impl SquadDeckApp {
             self.feedback
                 .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
         }
+    }
+
+    pub fn duplicate_pr_review(&mut self, mission_id: Uuid, tokens: &ThemeTokens) -> Option<Uuid> {
+        let orig = self
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)?
+            .clone();
+        let dup = orig.duplicated(&self.data.templates);
+        let new_id = dup.id;
+        let dup_title = dup.title.clone();
+        let target_step = default_step_for_mission(&dup);
+        self.data.missions.insert(0, dup);
+        self.set_selected_mission(Some(new_id));
+        self.sidebar_filter = SidebarFilter::Active;
+        self.left_rail_state.cancel_rename();
+        self.left_rail_state.close_menu();
+        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.customize_subagents_open = false;
+        self.wizard_state.pr_squad_editor_open = false;
+        self.wizard_state.reset_step2_editors();
+        self.main_view = MainView::Wizard(target_step);
+        self.dirty = true;
+        self.feedback.push_toast(
+            format!("Duplicated PR \"{dup_title}\""),
+            tokens.accent_sky,
+        );
+        Some(new_id)
     }
 
     fn action_copy_prompt_and_write(
@@ -1230,8 +1272,20 @@ impl SquadDeckApp {
             }
             PaletteAction::NewPrReview => {
                 self.active_app = ActiveApp::SquadDeck;
+                self.left_rail_state.close_menu();
                 self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
+            }
+            PaletteAction::DuplicateCurrentPr => {
+                self.active_app = ActiveApp::SquadDeck;
+                if let Some(m_id) = self.selected_mission_id {
+                    self.duplicate_pr_review(m_id, tokens);
+                    request_form_entry_focus(ctx);
+                    focus_handled = true;
+                } else {
+                    self.feedback
+                        .push_toast("Select a PR first", tokens.accent_amber);
+                }
             }
             PaletteAction::CopyPromptAndWrite => {
                 self.action_copy_prompt_and_write(ctx, tokens, None);
@@ -1409,6 +1463,7 @@ impl SquadDeckApp {
                     restore_focus_id(ctx, prev);
                 }
             } else {
+                self.left_rail_state.close_menu();
                 let prev_focus = ctx.memory(|m| m.focused());
                 self.command_palette.open_with_restore(prev_focus);
             }
@@ -1443,6 +1498,7 @@ impl SquadDeckApp {
         } else if cmd_d {
             self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
+            self.left_rail_state.close_menu();
             self.open_new_pr_modal(ctx, None);
         } else if self.selected_mission_id.is_some() {
             if cmd_1 {

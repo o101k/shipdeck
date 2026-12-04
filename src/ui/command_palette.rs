@@ -23,6 +23,7 @@ pub enum PaletteAction {
     GoToSquadDeck,
     GoToPortsConfig,
     NewPrReview,
+    DuplicateCurrentPr,
     CopyPromptAndWrite,
     CopyFullPrompt,
     MarkMissionDone,
@@ -523,6 +524,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             title: "New PR Review (Step 1)".to_string(),
             subtitle: shortcut_label("N"),
             action: PaletteAction::NewPrReview,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Duplicate Current PR".to_string(),
+            subtitle: "Fresh To Do copy".to_string(),
+            action: PaletteAction::DuplicateCurrentPr,
         },
         PaletteEntry {
             category: "ACTION",

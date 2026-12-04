@@ -2165,6 +2165,193 @@ autonomy = "Guided"
     assert!(parsed.inline_repo.is_none());
 }
 
+#[test]
+fn mission_duplication_copies_config_for_normal_and_fast_without_copying_status() {
+    use squaddeck::storage::DirtyStores;
+
+    let tmp = TempDir::new("mission_duplication");
+    let manager = StorageManager::with_root(&tmp.path);
+    let (mut data, warnings) = manager.load_or_seed().expect("seed");
+    assert!(warnings.is_empty());
+    let baseline = data.clone();
+
+    let shared_tpl = data.templates[0].clone();
+    let shared_step_0 = shared_tpl.steps[0].id;
+    let shared_step_1 = shared_tpl.steps[1].id;
+
+    // 1. Normal Mode PR in Done status with reports, timestamps, shared customizations, AND a PR-local squad
+    let now = Utc.with_ymd_and_hms(2026, 12, 3, 12, 0, 0).unwrap();
+    let mut normal_pr = Mission {
+        id: Uuid::new_v4(),
+        title: "Stripe Webhook Idempotency".to_string(),
+        pr_ref: "#412".to_string(),
+        branch: "fix/stripe-idempotency".to_string(),
+        base_branch: "main".to_string(),
+        repo_id: Some(data.repos[0].id),
+        template_id: Some(shared_tpl.id),
+        status: MissionStatus::Done,
+        active_chip_ids: vec!["security".to_string(), "edge_cases".to_string()],
+        disabled_step_ids: vec![shared_step_0],
+        extra_checks: vec![
+            "Verify duplicate event_id returns 200".to_string(),
+            "Check rollback behavior".to_string(),
+        ],
+        dispatch_style: DispatchStyle::StrictVerifier,
+        autonomy: AutonomyLevel::Strict,
+        mode: MissionMode::Normal,
+        notes: "Focus on ledger double-credit safety.".to_string(),
+        last_mission_file: Some(PathBuf::from("/tmp/old-mission.md")),
+        created_at: now,
+        dispatched_at: Some(now),
+        completed_at: Some(now),
+        reports: vec![AgentReport {
+            id: Uuid::new_v4(),
+            created_at: now,
+            agent: "Verifier".to_string(),
+            verdict: ReportVerdict::Approve,
+            summary: "Looks good".to_string(),
+            findings: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    normal_pr.set_step_custom_instructions(
+        shared_tpl.id,
+        shared_step_1,
+        "Check webhook signature TTL".to_string(),
+    );
+    normal_pr.set_step_custom_model_name(
+        shared_tpl.id,
+        &shared_tpl.steps[1],
+        "Claude Opus 4.6".to_string(),
+    );
+    normal_pr.set_step_custom_effort(
+        shared_tpl.id,
+        &shared_tpl.steps[1],
+        "high".to_string(),
+    );
+
+    // Also attach a PR-local squad with a muted step and local customization, and select it
+    let local_tpl_id = normal_pr.fork_template_for_pr(&shared_tpl);
+    let local_step_0 = normal_pr.local_templates[0].steps[0].id;
+    let local_step_1 = normal_pr.local_templates[0].steps[1].id;
+    normal_pr.disabled_step_ids.push(local_step_0);
+    normal_pr.set_step_custom_instructions(
+        local_tpl_id,
+        local_step_1,
+        "Audit local retry loop".to_string(),
+    );
+
+    let dup_normal = normal_pr.duplicated(&data.templates);
+
+    // Fresh identity & cleared lifecycle/status/run state
+    assert_ne!(dup_normal.id, normal_pr.id);
+    assert_eq!(dup_normal.title, "Stripe Webhook Idempotency (Copy)");
+    assert_eq!(dup_normal.status, MissionStatus::Queued);
+    assert!(dup_normal.dispatched_at.is_none());
+    assert!(dup_normal.completed_at.is_none());
+    assert!(dup_normal.last_mission_file.is_none());
+    assert!(dup_normal.reports.is_empty());
+
+    // Preserved Normal Mode config
+    assert_eq!(dup_normal.mode, MissionMode::Normal);
+    assert_eq!(dup_normal.repo_id, normal_pr.repo_id);
+    assert_eq!(dup_normal.active_chip_ids, normal_pr.active_chip_ids);
+    assert_eq!(dup_normal.extra_checks, normal_pr.extra_checks);
+    assert_eq!(dup_normal.dispatch_style, DispatchStyle::StrictVerifier);
+    assert_eq!(dup_normal.autonomy, AutonomyLevel::Strict);
+    assert_eq!(dup_normal.notes, normal_pr.notes);
+    assert_eq!(dup_normal.base_branch, "main");
+
+    // Shared template customization and disabled step stay mapped to the shared IDs
+    assert!(dup_normal.disabled_step_ids.contains(&shared_step_0));
+    assert_eq!(
+        dup_normal.step_custom_instructions(shared_tpl.id, shared_step_1),
+        Some("Check webhook signature TTL")
+    );
+    assert_eq!(
+        dup_normal.effective_step_model_name(shared_tpl.id, &shared_tpl.steps[1]),
+        Some("Claude Opus 4.6")
+    );
+
+    // Local template & its step IDs are freshly remapped so they never collide with the original
+    assert_eq!(dup_normal.local_templates.len(), 1);
+    let dup_local_tpl = &dup_normal.local_templates[0];
+    assert_ne!(dup_local_tpl.id, local_tpl_id);
+    assert_eq!(dup_normal.template_id, Some(dup_local_tpl.id));
+    let dup_local_step_0 = dup_local_tpl.steps[0].id;
+    let dup_local_step_1 = dup_local_tpl.steps[1].id;
+    assert_ne!(dup_local_step_0, local_step_0);
+    assert_ne!(dup_local_step_1, local_step_1);
+    assert!(dup_normal.disabled_step_ids.contains(&dup_local_step_0));
+    assert!(!dup_normal.disabled_step_ids.contains(&local_step_0));
+    assert_eq!(
+        dup_normal.step_custom_instructions(dup_local_tpl.id, dup_local_step_1),
+        Some("Audit local retry loop")
+    );
+
+    // 2. Fast Mode PR in Dispatched status with inline repo, checks, and custom agent
+    let mut fast_pr = Mission {
+        id: Uuid::new_v4(),
+        title: String::new(),
+        mode: MissionMode::Fast,
+        status: MissionStatus::Dispatched,
+        dispatched_at: Some(now),
+        last_mission_file: Some(PathBuf::from("/tmp/fast-old.md")),
+        extra_checks: vec!["Check cache invalidation".to_string()],
+        inline_repo: Some(RepoProfile {
+            id: Uuid::new_v4(),
+            name: "checkout-service".to_string(),
+            slug: "checkout-service".to_string(),
+            verification_notes: "Run cargo test".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let fast_idx = fast_pr.ensure_fast_local_template_idx();
+    let orig_fast_step_id = Uuid::new_v4();
+    fast_pr.local_templates[fast_idx].steps.push(SubagentStep {
+        id: orig_fast_step_id,
+        name: "Cache Auditor".to_string(),
+        role: "Concurrency".to_string(),
+        objective: "Audit cache invalidation races.".to_string(),
+        ..Default::default()
+    });
+
+    let dup_fast = fast_pr.duplicated(&data.templates);
+    assert_ne!(dup_fast.id, fast_pr.id);
+    assert_eq!(dup_fast.mode, MissionMode::Fast);
+    assert_eq!(dup_fast.status, MissionStatus::Queued);
+    assert!(dup_fast.dispatched_at.is_none());
+    assert!(dup_fast.completed_at.is_none());
+    assert!(dup_fast.last_mission_file.is_none());
+    assert!(dup_fast.reports.is_empty());
+    assert!(dup_fast.title.ends_with(" (Copy)"));
+    assert_eq!(dup_fast.extra_checks, fast_pr.extra_checks);
+    let dup_inline = dup_fast.inline_repo.as_ref().expect("inline repo copied");
+    assert_ne!(dup_inline.id, fast_pr.inline_repo.as_ref().unwrap().id);
+    assert_eq!(dup_inline.name, "checkout-service");
+    assert_eq!(dup_inline.verification_notes, "Run cargo test");
+    assert_eq!(dup_fast.local_templates.len(), 1);
+    assert_ne!(dup_fast.local_templates[0].id, fast_pr.local_templates[0].id);
+    assert_eq!(dup_fast.template_id, Some(dup_fast.local_templates[0].id));
+    assert_eq!(dup_fast.local_templates[0].steps[0].name, "Cache Auditor");
+    assert_ne!(dup_fast.local_templates[0].steps[0].id, orig_fast_step_id);
+
+    // 3. Persistence touches only missions.toml (repos.toml and templates.toml remain untouched)
+    data.missions.insert(0, dup_normal.clone());
+    data.missions.insert(0, dup_fast.clone());
+    let dirty = DirtyStores::diff(&data, &baseline);
+    assert!(dirty.missions);
+    assert!(!dirty.repos);
+    assert!(!dirty.templates);
+    manager.save_dirty(&data, dirty).expect("save duplicated missions");
+
+    let (reloaded, reload_warnings) = manager.load_or_seed().expect("reload");
+    assert!(reload_warnings.is_empty());
+    assert!(reloaded.missions.iter().any(|m| m == &dup_normal));
+    assert!(reloaded.missions.iter().any(|m| m == &dup_fast));
+}
+
 
 
 
