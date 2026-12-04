@@ -3827,5 +3827,196 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
     reloaded.check_accessibility();
 }
 
+#[test]
+fn sidebar_pr_names_wrap_full_text_across_lines() {
+    let tmp = TempDir::new("sidebar_pr_names_wrap");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let short_title = "Short PR";
+    let long_title =
+        "Refactor payments webhook idempotency verification and dead-letter retry handling";
+    let unbroken_title =
+        "RefactorPaymentsWebhookIdempotencyVerificationAndDeadLetterRetryHandling";
+
+    // Create 3 active PRs: short, long multi-word, and long unbroken
+    start_normal_pr(&mut harness);
+    let short_id = harness.state().selected_mission_id.expect("short pr");
+    start_normal_pr(&mut harness);
+    let long_id = harness.state().selected_mission_id.expect("long pr");
+    start_normal_pr(&mut harness);
+    let unbroken_id = harness.state().selected_mission_id.expect("unbroken pr");
+
+    {
+        let missions = &mut harness.state_mut().data.missions;
+        for m in missions.iter_mut() {
+            if m.id == short_id {
+                m.title = short_title.to_string();
+            } else if m.id == long_id {
+                m.title = long_title.to_string();
+            } else if m.id == unbroken_id {
+                m.title = unbroken_title.to_string();
+            }
+        }
+    }
+    harness.state_mut().selected_mission_id = Some(short_id);
+    harness.run();
+
+    let sidebar_right = 250.0;
+    let sidebar_label_rect = |h: &Harness<SquadDeckApp>, text: &str| -> egui::Rect {
+        h.get_all_by_label(text)
+            .map(|n| n.rect())
+            .find(|r| r.right() <= sidebar_right + 1.0)
+            .unwrap_or_else(|| panic!("expected sidebar label for '{text}' within left rail"))
+    };
+
+    // Baseline: short 1-line PR card
+    let short_label_rect = sidebar_label_rect(&harness, short_title);
+    let short_card_rect = harness
+        .get_by_label("PR Review: Short PR (Pick repo, To Do)")
+        .rect();
+
+    // Unselected long multi-word PR wraps into multiple lines within the sidebar
+    let long_unselected_label_rect = sidebar_label_rect(&harness, long_title);
+    let long_unselected_card_rect = harness
+        .get_by_label(&format!("PR Review: {long_title} (Pick repo, To Do)"))
+        .rect();
+    assert!(
+        long_unselected_label_rect.height() > short_label_rect.height() * 1.8,
+        "Expected unselected long PR name to wrap across multiple lines: long_h={}, short_h={}",
+        long_unselected_label_rect.height(),
+        short_label_rect.height(),
+    );
+    assert!(
+        long_unselected_card_rect.height() > short_card_rect.height() + 12.0,
+        "Expected card to expand vertically for wrapped PR name: long_card_h={}, short_card_h={}",
+        long_unselected_card_rect.height(),
+        short_card_rect.height(),
+    );
+    assert!(
+        long_unselected_card_rect.right() <= sidebar_right,
+        "Wrapped PR card must stay within sidebar width: right={}",
+        long_unselected_card_rect.right(),
+    );
+
+    // Unselected long unbroken PR name (no spaces/dashes) also wraps within sidebar bounds
+    let unbroken_label_rect = sidebar_label_rect(&harness, unbroken_title);
+    let unbroken_card_rect = harness
+        .get_by_label(&format!("PR Review: {unbroken_title} (Pick repo, To Do)"))
+        .rect();
+    assert!(
+        unbroken_label_rect.height() > short_label_rect.height() * 1.8,
+        "Expected unbroken long PR name to wrap across multiple lines: unbroken_h={}, short_h={}",
+        unbroken_label_rect.height(),
+        short_label_rect.height(),
+    );
+    assert!(
+        unbroken_card_rect.right() <= sidebar_right,
+        "Unbroken PR card must stay within sidebar width: right={}",
+        unbroken_card_rect.right(),
+    );
+
+    // Select the long multi-word PR: wrapped title must stay left-aligned and clear of top-right action buttons
+    harness
+        .get_by_label(&format!("PR Review: {long_title} (Pick repo, To Do)"))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(long_id));
+
+    let long_selected_label_rect = sidebar_label_rect(&harness, long_title);
+    let long_selected_card_rect = harness
+        .get_by_label(&format!("PR Review: {long_title} (Pick repo, To Do)"))
+        .rect();
+    let menu_btn_rect = harness
+        .get_by_label(&format!("PR actions: {long_title}"))
+        .rect();
+    let del_btn_rect = harness
+        .get_by_label(&format!("Delete PR review: {long_title}"))
+        .rect();
+
+    assert!(
+        (long_selected_label_rect.left() - long_unselected_label_rect.left()).abs() < 1.0,
+        "Selected and unselected wrapped PR titles should share the same left edge: sel={}, unsel={}",
+        long_selected_label_rect.left(),
+        long_unselected_label_rect.left(),
+    );
+    assert!(
+        long_selected_label_rect.height() > short_label_rect.height() * 2.0,
+        "Expected selected long PR name to wrap across multiple lines: selected_h={}, short_h={}",
+        long_selected_label_rect.height(),
+        short_label_rect.height(),
+    );
+    assert!(
+        long_selected_label_rect.right() <= menu_btn_rect.left() + 0.5,
+        "Wrapped PR title must not overlap PR actions button: title_right={}, menu_left={}",
+        long_selected_label_rect.right(),
+        menu_btn_rect.left(),
+    );
+    assert!(
+        long_selected_card_rect.contains_rect(menu_btn_rect)
+            && long_selected_card_rect.contains_rect(del_btn_rect),
+        "Action buttons must stay inside the expanded card bounds",
+    );
+    assert!(
+        long_selected_card_rect.top() <= long_selected_label_rect.top()
+            && long_selected_card_rect.bottom() >= long_selected_label_rect.bottom(),
+        "Wrapped PR title must stay vertically inside the card bounds: card={:?}, label={:?}",
+        long_selected_card_rect,
+        long_selected_label_rect,
+    );
+    assert!(
+        long_selected_card_rect.right() <= sidebar_right,
+        "Selected wrapped PR card must stay within sidebar width: right={}",
+        long_selected_card_rect.right(),
+    );
+
+    // Clicking the PR actions button on the wrapped selected card still opens the actions menu
+    harness
+        .get_by_label(&format!("PR actions: {long_title}"))
+        .click();
+    harness.run();
+    assert!(harness.state().left_rail_state.is_menu_open());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().left_rail_state.is_menu_open());
+
+    // Switch sidebar filter to Done so the selected Active PR renders in the pinned hidden-selected card
+    harness.state_mut().sidebar_filter = SidebarFilter::Done;
+    harness.run();
+
+    let pinned_card_rect = harness
+        .get_by_label(&format!("Current PR (hidden by filter): {long_title}"))
+        .rect();
+    let pinned_label_rect = sidebar_label_rect(&harness, long_title);
+    let show_rect = sidebar_label_rect(&harness, "Show");
+
+    assert!(
+        pinned_label_rect.height() > short_label_rect.height() * 1.8,
+        "Expected hidden-selected pinned PR name to wrap across multiple lines: pinned_h={}, short_h={}",
+        pinned_label_rect.height(),
+        short_label_rect.height(),
+    );
+    assert!(
+        pinned_label_rect.right() <= show_rect.left() + 0.5,
+        "Wrapped pinned PR title must not overlap 'Show' label: title_right={}, show_left={}",
+        pinned_label_rect.right(),
+        show_rect.left(),
+    );
+    assert!(
+        pinned_card_rect.right() <= sidebar_right,
+        "Pinned hidden-selected card must stay within sidebar width: right={}",
+        pinned_card_rect.right(),
+    );
+    assert!(
+        pinned_card_rect.top() <= pinned_label_rect.top()
+            && pinned_card_rect.bottom() >= pinned_label_rect.bottom(),
+        "Wrapped pinned PR title must stay vertically inside pinned card: card={:?}, label={:?}",
+        pinned_card_rect,
+        pinned_label_rect,
+    );
+
+    harness.check_accessibility();
+}
+
 
 
