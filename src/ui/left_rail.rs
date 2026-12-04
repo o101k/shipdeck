@@ -325,9 +325,9 @@ pub fn render_left_rail(
                                 prepared
                                     .content_ui
                                     .set_min_width(prepared.content_ui.available_width());
-                                prepared.content_ui.horizontal(|ui| {
+                                prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(8.0, 14.0),
+                                        egui::vec2(8.0, 15.0),
                                         Sense::hover(),
                                     );
                                     paint_pulsing_status_dot(
@@ -338,7 +338,7 @@ pub fn render_left_rail(
                                         is_live,
                                     );
                                     ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        egui::Layout::right_to_left(egui::Align::TOP),
                                         |ui| {
                                             ui.add(
                                                 egui::Label::new(
@@ -350,7 +350,7 @@ pub fn render_left_rail(
                                                 .selectable(false),
                                             );
                                             ui.with_layout(
-                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                egui::Layout::top_down(egui::Align::LEFT),
                                                 |ui| {
                                                     ui.add(
                                                         egui::Label::new(
@@ -359,7 +359,7 @@ pub fn render_left_rail(
                                                                 .strong()
                                                                 .color(tokens.text_primary),
                                                         )
-                                                        .truncate()
+                                                        .wrap()
                                                         .selectable(false),
                                                     );
                                                 },
@@ -677,10 +677,10 @@ pub fn render_left_rail(
                                 let mut menu_slot_rect = None;
                                 let mut delete_slot_rect = None;
 
-                                // Line 1: colored status dot + 1-line title (+ reserved slots for actions menu & delete when selected)
-                                prepared.content_ui.horizontal(|ui| {
+                                // Line 1: colored status dot + wrapped full title (+ reserved slots for actions menu & delete when selected)
+                                prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(8.0, 14.0),
+                                        egui::vec2(8.0, 16.0),
                                         Sense::hover(),
                                     );
                                     paint_pulsing_status_dot(
@@ -693,7 +693,7 @@ pub fn render_left_rail(
 
                                     if is_selected {
                                         ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            egui::Layout::right_to_left(egui::Align::TOP),
                                             |ui| {
                                                 ui.spacing_mut().item_spacing.x = 3.0;
                                                 let (del_slot, _) = ui.allocate_exact_size(
@@ -708,10 +708,10 @@ pub fn render_left_rail(
                                                 );
                                                 menu_slot_rect = Some(menu_slot);
 
+                                                ui.add_space(3.0);
+
                                                 ui.with_layout(
-                                                    egui::Layout::left_to_right(
-                                                        egui::Align::Center,
-                                                    ),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
                                                     |ui| {
                                                         ui.add(
                                                             egui::Label::new(
@@ -720,7 +720,7 @@ pub fn render_left_rail(
                                                                     .strong()
                                                                     .color(title_color),
                                                             )
-                                                            .truncate()
+                                                            .wrap()
                                                             .selectable(false),
                                                         );
                                                     },
@@ -728,15 +728,20 @@ pub fn render_left_rail(
                                             },
                                         );
                                     } else {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&title_text)
-                                                    .size(12.5)
-                                                    .strong()
-                                                    .color(title_color),
-                                            )
-                                            .truncate()
-                                            .selectable(false),
+                                        ui.with_layout(
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&title_text)
+                                                            .size(12.5)
+                                                            .strong()
+                                                            .color(title_color),
+                                                    )
+                                                    .wrap()
+                                                    .selectable(false),
+                                                );
+                                            },
                                         );
                                     }
                                 });
