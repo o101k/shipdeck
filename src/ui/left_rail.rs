@@ -703,7 +703,7 @@ pub fn render_left_rail(
                                                 delete_slot_rect = Some(del_slot);
 
                                                 let (menu_slot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(24.0, 20.0),
+                                                    egui::vec2(20.0, 20.0),
                                                     Sense::hover(),
                                                 );
                                                 menu_slot_rect = Some(menu_slot);
@@ -1164,7 +1164,7 @@ fn pr_actions_menu_trigger(
     title_text: &str,
     is_open: bool,
 ) -> egui::Response {
-    let desired = egui::vec2(24.0, 20.0);
+    let desired = egui::vec2(20.0, 20.0);
     let (_, rect) = ui.allocate_space(desired);
     let resp = ui.interact(rect, id, Sense::click());
     let enabled = ui.is_enabled();
@@ -1216,9 +1216,9 @@ fn pr_actions_menu_trigger(
             open_t.max(hover_t).max(press_t),
         );
         let c = rect.center() + egui::vec2(0.0, press_t * 0.8);
-        for dx in [-4.4_f32, 0.0, 4.4] {
+        for dy in [-4.0_f32, 0.0, 4.0] {
             ui.painter()
-                .circle_filled(egui::Pos2::new(c.x + dx, c.y), 1.35, dot_color);
+                .circle_filled(egui::Pos2::new(c.x, c.y + dy), 1.35, dot_color);
         }
     }
 
@@ -1257,7 +1257,7 @@ fn render_pr_actions_menu_popup(
         return;
     }
 
-    let menu_w = 152.0;
+    let menu_w = 114.0;
     let estimated_menu_h = 74.0;
     let content_rect = ctx.content_rect();
     let x = (trigger_rect.right() - menu_w)
