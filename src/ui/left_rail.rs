@@ -1,6 +1,6 @@
 use egui::{
-    Color32, CornerRadius, Frame, Margin, Panel, RichText, ScrollArea, Sense, Shadow, Shape,
-    Stroke, StrokeKind, Ui,
+    Color32, CornerRadius, Frame, Margin, Modifiers, Order, Panel, RichText, ScrollArea, Sense,
+    Shadow, Shape, Stroke, StrokeKind, Ui,
 };
 use uuid::Uuid;
 
@@ -10,14 +10,15 @@ use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_rect, click_pulse,
-    paint_click_ring, paint_left_accent_bar, paint_pulsing_status_dot, transition_progress,
-    with_slide_fade,
+    entrance_progress, paint_click_ring, paint_left_accent_bar, paint_pulsing_status_dot,
+    transition_progress, with_slide_fade,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, StyledButton, calm_status_label, claim_focus_slot, consume_escape_in_workspace,
     enhance_standard_focus, finalize_interactive_response, handle_horizontal_group_arrows,
-    right_aligned_horizontal, set_focus_region_bounds, shortcut_label, status_color,
+    restore_focus_id, right_aligned_horizontal, set_focus_region_bounds,
+    set_keyboard_focus_visible, shortcut_label, status_color,
 };
 
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
@@ -36,10 +37,16 @@ pub struct LeftRailState {
     pub renaming_mission_id: Option<Uuid>,
     pub rename_buf: String,
     rename_just_started: bool,
+    pub open_menu_mission_id: Option<Uuid>,
+    menu_open_generation: u64,
+    menu_focus_index: Option<usize>,
+    menu_opened_this_frame: bool,
+    menu_trigger_id: Option<egui::Id>,
 }
 
 impl LeftRailState {
     pub fn start_rename(&mut self, mission: &Mission) {
+        self.close_menu();
         self.renaming_mission_id = Some(mission.id);
         self.rename_buf = mission.title.clone();
         self.rename_just_started = true;
@@ -50,12 +57,37 @@ impl LeftRailState {
         self.rename_buf.clear();
         self.rename_just_started = false;
     }
+
+    pub fn is_menu_open(&self) -> bool {
+        self.open_menu_mission_id.is_some()
+    }
+
+    pub fn open_menu(
+        &mut self,
+        mission_id: Uuid,
+        trigger_id: egui::Id,
+        initial_focus_index: Option<usize>,
+    ) {
+        self.open_menu_mission_id = Some(mission_id);
+        self.menu_open_generation = self.menu_open_generation.wrapping_add(1);
+        self.menu_focus_index = initial_focus_index;
+        self.menu_opened_this_frame = true;
+        self.menu_trigger_id = Some(trigger_id);
+    }
+
+    pub fn close_menu(&mut self) -> Option<egui::Id> {
+        self.open_menu_mission_id = None;
+        self.menu_focus_index = None;
+        self.menu_opened_this_frame = false;
+        self.menu_trigger_id.take()
+    }
 }
 
 pub struct LeftRailActions {
     pub new_pr_review: bool,
     pub select_mission: Option<Uuid>,
     pub rename_mission: Option<(Uuid, String)>,
+    pub duplicate_mission: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
     pub open_repos: bool,
     pub open_templates: bool,
@@ -81,6 +113,7 @@ pub fn render_left_rail(
         new_pr_review: false,
         select_mission: None,
         rename_mission: None,
+        duplicate_mission: None,
         request_delete: None,
         open_repos: false,
         open_templates: false,
@@ -92,6 +125,17 @@ pub fn render_left_rail(
     {
         state.cancel_rename();
     }
+    let showing_pr_view_top = !in_repos_view && !in_templates_view && !in_mcp_view;
+    if let Some(menu_id) = state.open_menu_mission_id
+        && (!showing_pr_view_top
+            || selected_mission_id != Some(menu_id)
+            || state.renaming_mission_id.is_some()
+            || !missions.iter().any(|m| m.id == menu_id))
+    {
+        state.close_menu();
+    }
+
+    let mut active_menu_anchor: Option<(Uuid, String, egui::Rect, egui::Id)> = None;
 
     let panel_resp = Panel::left("squaddeck_left_rail")
         .exact_size(250.0)
@@ -630,10 +674,10 @@ pub fn render_left_rail(
                                     continue;
                                 }
 
-                                let mut rename_slot_rect = None;
+                                let mut menu_slot_rect = None;
                                 let mut delete_slot_rect = None;
 
-                                // Line 1: colored status dot + 1-line title (+ reserved slots for rename & delete when selected)
+                                // Line 1: colored status dot + 1-line title (+ reserved slots for actions menu & delete when selected)
                                 prepared.content_ui.horizontal(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 14.0),
@@ -658,11 +702,11 @@ pub fn render_left_rail(
                                                 );
                                                 delete_slot_rect = Some(del_slot);
 
-                                                let (ren_slot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(32.0, 20.0),
+                                                let (menu_slot, _) = ui.allocate_exact_size(
+                                                    egui::vec2(20.0, 20.0),
                                                     Sense::hover(),
                                                 );
-                                                rename_slot_rect = Some(ren_slot);
+                                                menu_slot_rect = Some(menu_slot);
 
                                                 ui.with_layout(
                                                     egui::Layout::left_to_right(
@@ -900,35 +944,91 @@ pub fn render_left_rail(
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render inline Rename and Delete buttons AFTER the card interaction
+                                // Render inline PR Actions Menu and Delete buttons AFTER the card interaction
                                 // via `new_child` so they sit on top in hit-testing, follow the card
                                 // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
-                                let mut rename_clicked = false;
-                                if let Some(slot) = rename_slot_rect {
-                                    let mut ren_ui = ui.new_child(
+                                let mut menu_interacted = false;
+                                if let Some(slot) = menu_slot_rect {
+                                    let mut menu_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
                                             egui::Layout::centered_and_justified(
                                                 egui::Direction::TopDown,
                                             ),
                                         ),
                                     );
-                                    ren_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
-                                    let ren_resp = ren_ui
-                                        .add(
-                                            StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
-                                                .font_size(10.5)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_primary)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(32.0, 20.0))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Rename PR review: {title_text}"
-                                                )),
-                                        )
-                                        .on_hover_text("Rename PR (or double-click)");
-                                    if ren_resp.clicked() {
-                                        rename_clicked = true;
+                                    menu_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                                    let menu_btn_id =
+                                        egui::Id::unique(("pr_actions_menu_btn", mission.id));
+                                    let is_menu_open =
+                                        state.open_menu_mission_id == Some(mission.id);
+                                    let menu_resp = pr_actions_menu_trigger(
+                                        &mut menu_ui,
+                                        tokens,
+                                        menu_btn_id,
+                                        &title_text,
+                                        is_menu_open,
+                                    );
+
+                                    if menu_resp.clicked() {
+                                        menu_interacted = true;
+                                        let pointer_clicked = menu_resp
+                                            .clicked_by(egui::PointerButton::Primary)
+                                            && menu_ui.input(|i| {
+                                                i.pointer.primary_clicked()
+                                                    || i.pointer.any_released()
+                                                    || i.events.iter().any(|e| {
+                                                        matches!(
+                                                            e,
+                                                            egui::Event::PointerButton { .. }
+                                                        )
+                                                    })
+                                            });
+                                        if is_menu_open {
+                                            state.close_menu();
+                                            if !pointer_clicked {
+                                                set_keyboard_focus_visible(menu_ui.ctx(), true);
+                                                restore_focus_id(menu_ui.ctx(), menu_btn_id);
+                                            }
+                                        } else {
+                                            let initial_focus =
+                                                if pointer_clicked { None } else { Some(0) };
+                                            state.open_menu(
+                                                mission.id,
+                                                menu_btn_id,
+                                                initial_focus,
+                                            );
+                                            if !pointer_clicked {
+                                                set_keyboard_focus_visible(menu_ui.ctx(), true);
+                                            }
+                                        }
+                                    } else if !is_menu_open && menu_resp.has_focus() {
+                                        let (arrow_down, arrow_up) = menu_ui.input_mut(|i| {
+                                            (
+                                                i.consume_key(
+                                                    Modifiers::NONE,
+                                                    egui::Key::ArrowDown,
+                                                ),
+                                                i.consume_key(Modifiers::NONE, egui::Key::ArrowUp),
+                                            )
+                                        });
+                                        if arrow_down {
+                                            menu_interacted = true;
+                                            state.open_menu(mission.id, menu_btn_id, Some(0));
+                                            set_keyboard_focus_visible(menu_ui.ctx(), true);
+                                        } else if arrow_up {
+                                            menu_interacted = true;
+                                            state.open_menu(mission.id, menu_btn_id, Some(1));
+                                            set_keyboard_focus_visible(menu_ui.ctx(), true);
+                                        }
+                                    }
+
+                                    if state.open_menu_mission_id == Some(mission.id) {
+                                        active_menu_anchor = Some((
+                                            mission.id,
+                                            title_text.clone(),
+                                            menu_resp.rect,
+                                            menu_btn_id,
+                                        ));
                                     }
                                 }
 
@@ -962,6 +1062,7 @@ pub fn render_left_rail(
                                 }
 
                                 if let Some(del_id) = delete_clicked_id {
+                                    state.close_menu();
                                     actions.request_delete = Some(
                                         DeleteRequest::new(
                                             DeleteTarget::Mission {
@@ -973,12 +1074,15 @@ pub fn render_left_rail(
                                         )
                                         .with_restore_focus(del_id),
                                     );
-                                } else if rename_clicked || card_resp.double_clicked() {
+                                } else if !menu_interacted && card_resp.double_clicked() {
                                     actions.select_mission = Some(mission.id);
                                     state.start_rename(mission);
-                                } else if card_resp.clicked() {
+                                } else if !menu_interacted && card_resp.clicked() {
                                     if state.renaming_mission_id.is_some() {
                                         state.cancel_rename();
+                                    }
+                                    if state.open_menu_mission_id != Some(mission.id) {
+                                        state.close_menu();
                                     }
                                     actions.select_mission = Some(mission.id);
                                 }
@@ -1004,6 +1108,7 @@ pub fn render_left_rail(
                 )
                 .clicked()
                 {
+                    state.close_menu();
                     actions.open_repos = true;
                 }
 
@@ -1015,6 +1120,7 @@ pub fn render_left_rail(
                 )
                 .clicked()
                 {
+                    state.close_menu();
                     actions.open_templates = true;
                 }
 
@@ -1026,14 +1132,381 @@ pub fn render_left_rail(
                 if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color, dot_pulse)
                     .clicked()
                 {
+                    state.close_menu();
                     actions.open_mcp = true;
                 }
             });
         });
 
+    if let Some((menu_mission_id, menu_title, trigger_rect, trigger_id)) = active_menu_anchor {
+        render_pr_actions_menu_popup(
+            ui.ctx(),
+            tokens,
+            missions,
+            state,
+            &mut actions,
+            menu_mission_id,
+            &menu_title,
+            trigger_rect,
+            trigger_id,
+        );
+    }
+
     set_focus_region_bounds(ui.ctx(), None, Some(panel_resp.response.rect.right()));
 
     actions
+}
+
+fn pr_actions_menu_trigger(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id: egui::Id,
+    title_text: &str,
+    is_open: bool,
+) -> egui::Response {
+    let desired = egui::vec2(20.0, 20.0);
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    let acc_label = format!("PR actions: {title_text}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &acc_label));
+    ui.ctx().accesskit_node_builder(resp.id, |builder| {
+        builder.set_expanded(is_open);
+        builder.set_has_popup(egui::accesskit::HasPopup::Menu);
+    });
+
+    let radius = CornerRadius::same(6);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), id.with("hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), id.with("press"), pressed, 0.075);
+    let open_t = anim_bool(ui.ctx(), id.with("open"), is_open, DURATION_FAST);
+
+    let bg_alpha = ((if tokens.is_dark { 38.0 } else { 24.0 })
+        * open_t.max(hover_t * 0.7).max(press_t))
+    .round() as u8;
+    let fill = if bg_alpha > 0 {
+        color_with_alpha(tokens.accent_primary, bg_alpha)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke_t = open_t.max(press_t).max(hover_t * 0.65);
+    let stroke = if stroke_t > 0.02 {
+        Stroke::new(
+            1.0,
+            color_with_alpha(
+                tokens.accent_primary,
+                ((if tokens.is_dark { 170.0 } else { 135.0 }) * stroke_t).round() as u8,
+            ),
+        )
+    } else {
+        Stroke::NONE
+    };
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let dot_color = blend_color(
+            tokens.text_muted,
+            if is_open || pressed {
+                tokens.accent_primary
+            } else {
+                tokens.text_primary
+            },
+            open_t.max(hover_t).max(press_t),
+        );
+        let c = rect.center() + egui::vec2(0.0, press_t * 0.8);
+        for dy in [-4.0_f32, 0.0, 4.0] {
+            ui.painter()
+                .circle_filled(egui::Pos2::new(c.x, c.y + dy), 1.35, dot_color);
+        }
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, false);
+    if resp.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    resp.on_hover_text("PR actions (Edit name, Duplicate)")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pr_actions_menu_popup(
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+    missions: &[Mission],
+    state: &mut LeftRailState,
+    actions: &mut LeftRailActions,
+    mission_id: Uuid,
+    menu_title: &str,
+    trigger_rect: egui::Rect,
+    trigger_id: egui::Id,
+) {
+    let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape));
+    if esc_pressed {
+        state.close_menu();
+        set_keyboard_focus_visible(ctx, true);
+        restore_focus_id(ctx, trigger_id);
+        return;
+    }
+
+    let menu_w = 114.0;
+    let estimated_menu_h = 74.0;
+    let content_rect = ctx.content_rect();
+    let x = (trigger_rect.right() - menu_w)
+        .clamp(8.0, (content_rect.right() - menu_w - 8.0).max(8.0));
+    let y = if trigger_rect.bottom() + 4.0 + estimated_menu_h <= content_rect.bottom() - 8.0 {
+        trigger_rect.bottom() + 4.0
+    } else {
+        (trigger_rect.top() - estimated_menu_h - 4.0).max(8.0)
+    };
+
+    let open_t = entrance_progress(
+        ctx,
+        egui::Id::unique(("pr_actions_menu_enter", state.menu_open_generation)),
+        DURATION_FAST,
+    );
+    let y_slide = (1.0 - open_t) * 5.0;
+    let shadow_alpha = ((if tokens.is_dark { 130.0 } else { 45.0 }) * open_t).round() as u8;
+
+    let menu_area_id = egui::Id::unique(("pr_actions_menu_popup", mission_id));
+    let edit_item_id = egui::Id::unique(("pr_actions_menu_edit_name", mission_id));
+    let dup_item_id = egui::Id::unique(("pr_actions_menu_duplicate", mission_id));
+    let item_ids = [edit_item_id, dup_item_id];
+
+    let mut edit_clicked = false;
+    let mut dup_clicked = false;
+
+    let area_resp = egui::Area::new(menu_area_id)
+        .kind(egui::UiKind::Menu)
+        .order(Order::Foreground)
+        .fixed_pos(egui::Pos2::new(x, y + y_slide))
+        .show(ctx, |ui| {
+            if open_t < 0.999 {
+                ui.multiply_opacity(open_t.clamp(0.05, 1.0));
+            }
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(
+                    1.0,
+                    blend_color(
+                        tokens.border_subtle,
+                        tokens.accent_primary,
+                        if tokens.is_dark { 0.45 } else { 0.35 },
+                    ),
+                ))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(5))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: color_with_alpha(Color32::BLACK, shadow_alpha),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(menu_w - 10.0);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+
+                    if pr_actions_menu_item(
+                        ui,
+                        tokens,
+                        edit_item_id,
+                        "Edit name",
+                        tokens.accent_primary,
+                    )
+                    .clicked()
+                    {
+                        edit_clicked = true;
+                    }
+                    if pr_actions_menu_item(
+                        ui,
+                        tokens,
+                        dup_item_id,
+                        "Duplicate",
+                        tokens.accent_sky,
+                    )
+                    .clicked()
+                    {
+                        dup_clicked = true;
+                    }
+                });
+        });
+
+    ctx.accesskit_node_builder(menu_area_id, |builder| {
+        builder.set_role(egui::accesskit::Role::Menu);
+        builder.set_label(format!("PR actions menu: {menu_title}"));
+    });
+
+    if edit_clicked {
+        state.close_menu();
+        if let Some(m) = missions.iter().find(|m| m.id == mission_id) {
+            actions.select_mission = Some(m.id);
+            state.start_rename(m);
+        }
+        return;
+    }
+
+    if dup_clicked {
+        state.close_menu();
+        actions.duplicate_mission = Some(mission_id);
+        return;
+    }
+
+    if let Some(focus_idx) = state.menu_focus_index.take() {
+        let target = item_ids[focus_idx.min(item_ids.len() - 1)];
+        ctx.memory_mut(|m| {
+            m.request_focus(target);
+            m.move_focus(egui::FocusDirection::None);
+        });
+    } else if !state.menu_opened_this_frame {
+        let focused = ctx.memory(|m| m.focused());
+        let cur_idx = item_ids.iter().position(|id| Some(*id) == focused);
+
+        let (arrow_down, arrow_up, home, end, tab) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, egui::Key::Home),
+                i.consume_key(Modifiers::NONE, egui::Key::End),
+                i.consume_key(Modifiers::NONE, egui::Key::Tab)
+                    || i.consume_key(Modifiers::SHIFT, egui::Key::Tab),
+            )
+        });
+
+        if tab {
+            state.close_menu();
+            return;
+        } else if arrow_down {
+            let next = cur_idx.map_or(0, |idx| (idx + 1) % item_ids.len());
+            set_keyboard_focus_visible(ctx, true);
+            ctx.memory_mut(|m| {
+                m.request_focus(item_ids[next]);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        } else if arrow_up {
+            let prev = cur_idx.map_or(item_ids.len() - 1, |idx| {
+                (idx + item_ids.len() - 1) % item_ids.len()
+            });
+            set_keyboard_focus_visible(ctx, true);
+            ctx.memory_mut(|m| {
+                m.request_focus(item_ids[prev]);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        } else if home {
+            set_keyboard_focus_visible(ctx, true);
+            ctx.memory_mut(|m| {
+                m.request_focus(item_ids[0]);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        } else if end {
+            set_keyboard_focus_visible(ctx, true);
+            ctx.memory_mut(|m| {
+                m.request_focus(item_ids[item_ids.len() - 1]);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        }
+
+        let clicked_outside = ctx.input(|i| {
+            if !i.pointer.any_pressed() {
+                return false;
+            }
+            let Some(pos) = i.pointer.interact_pos() else {
+                return true;
+            };
+            !area_resp.response.rect.contains(pos) && !trigger_rect.contains(pos)
+        });
+        if clicked_outside {
+            state.close_menu();
+            return;
+        }
+    }
+
+    state.menu_opened_this_frame = false;
+}
+
+fn pr_actions_menu_item(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id: egui::Id,
+    label: &str,
+    accent: Color32,
+) -> egui::Response {
+    let desired = egui::vec2(ui.available_width(), 28.0);
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    ui.ctx().accesskit_node_builder(resp.id, |builder| {
+        builder.set_role(egui::accesskit::Role::MenuItem);
+        builder.set_label(label);
+    });
+
+    let radius = CornerRadius::same(6);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let focused = resp.has_focus();
+    let active = hovered || focused || pressed;
+    let active_t = anim_bool(ui.ctx(), id.with("active"), active, DURATION_MICRO);
+
+    let fill = if active_t > 0.01 {
+        color_with_alpha(
+            accent,
+            ((if tokens.is_dark { 46.0 } else { 28.0 }) * active_t).round() as u8,
+        )
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if active_t > 0.05 {
+        Stroke::new(
+            1.0,
+            color_with_alpha(
+                accent,
+                ((if tokens.is_dark { 130.0 } else { 100.0 }) * active_t).round() as u8,
+            ),
+        )
+    } else {
+        Stroke::NONE
+    };
+
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let dot_pos = egui::Pos2::new(rect.left() + 11.0, rect.center().y);
+        let dot_col = blend_color(tokens.text_muted, accent, active_t.max(0.35));
+        ui.painter().circle_filled(dot_pos, 2.4, dot_col);
+
+        let text_col = blend_color(tokens.text_secondary, tokens.text_primary, active_t.max(0.45));
+        let font_id = egui::FontId::new(12.0, super::theme::semibold_family());
+        let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, text_col);
+        let text_pos = egui::Pos2::new(
+            rect.left() + 21.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, text_col);
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, false);
+    if resp.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    tab: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    resp
 }
 
 fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> egui::Response {

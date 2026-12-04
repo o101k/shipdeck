@@ -2818,10 +2818,12 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         start_normal_pr(&mut harness);
         let new_id = harness.state().selected_mission_id.expect("new mission");
 
-        // Open inline PR rename from the sidebar card
+        // Open inline PR rename from the sidebar PR actions menu
         harness
-            .get_by_label("Rename PR review: New PR Review")
+            .get_by_label("PR actions: New PR Review")
             .click();
+        harness.run();
+        harness.get_by_label("Edit name").click();
         harness.run();
         assert_eq!(harness.state().left_rail_state.renaming_mission_id, Some(new_id));
         assert!(
@@ -2846,10 +2848,12 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
             ""
         );
 
-        // Re-open, enter a real name, and save
+        // Re-open via menu, enter a real name, and save
         harness
-            .get_by_label("Rename PR review: New PR Review")
+            .get_by_label("PR actions: New PR Review")
             .click();
+        harness.run();
+        harness.get_by_label("Edit name").click();
         harness.run();
         harness.state_mut().left_rail_state.rename_buf =
             "Payments Webhook Idempotency".to_string();
@@ -3579,6 +3583,247 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
     assert_eq!(persisted.extra_checks.len(), 2);
     assert_eq!(persisted.local_templates.len(), 1);
     assert_eq!(persisted.local_templates[0].steps[0].name, "Payment Guard");
+    reloaded.check_accessibility();
+}
+
+#[test]
+fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs() {
+    let tmp = TempDir::new("pr_actions_menu_duplicate_ui");
+    let (dup_normal_id, dup_fast_id) = {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+
+        let baseline_repos = harness.state().data.repos.clone();
+        let baseline_templates = harness.state().data.templates.clone();
+
+        // 1. Create a Normal Mode PR, customize it, and mark it Done (with a report)
+        start_normal_pr(&mut harness);
+        let normal_orig_id = harness.state().selected_mission_id.expect("normal pr");
+        harness.get_by_label("Select Repo: acme-api-rust").click();
+        harness.run();
+        harness.get_by_label("+ Security Scan").click();
+        harness.run();
+        {
+            let m = harness
+                .state_mut()
+                .data
+                .missions
+                .iter_mut()
+                .find(|m| m.id == normal_orig_id)
+                .unwrap();
+            m.title = "Billing Retry Lock".to_string();
+            m.extra_checks
+                .push("Verify single-flight lock on retry".to_string());
+            m.status = MissionStatus::Done;
+            m.dispatched_at = Some(chrono::Utc::now());
+            m.completed_at = Some(chrono::Utc::now());
+            m.reports.push(squaddeck::model::AgentReport {
+                id: uuid::Uuid::new_v4(),
+                created_at: chrono::Utc::now(),
+                agent: "Verifier".to_string(),
+                verdict: squaddeck::model::ReportVerdict::Approve,
+                summary: "Verified".to_string(),
+                findings: Vec::new(),
+            });
+        }
+        harness.state_mut().sidebar_filter = SidebarFilter::Done;
+        harness.run();
+
+        // 2. Verify accessible PR actions menu button & WAI-ARIA keyboard navigation
+        // Focus the trigger button via Tab after clicking the PR card
+        harness
+            .get_by_label("PR Review: Billing Retry Lock (acme-api-rust, Done)")
+            .click();
+        harness.run();
+        harness.key_press(egui::Key::Tab);
+        harness.run();
+
+        let trigger = harness.get_by_label("PR actions: Billing Retry Lock");
+        assert!(trigger.is_focused(), "Tab from selected PR card should focus PR actions menu trigger");
+        assert_eq!(
+            trigger.accesskit_node().data().is_expanded(),
+            Some(false),
+            "Closed PR actions trigger should expose expanded=false"
+        );
+        assert_eq!(
+            trigger.accesskit_node().has_popup(),
+            Some(egui::accesskit::HasPopup::Menu),
+            "PR actions trigger should expose has_popup=Menu"
+        );
+        harness.check_accessibility();
+
+        // ArrowDown opens the menu and focuses first MenuItem ("Edit name")
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert!(harness.state().left_rail_state.is_menu_open());
+        assert_eq!(
+            harness
+                .get_by_label("PR actions: Billing Retry Lock")
+                .accesskit_node()
+                .data()
+                .is_expanded(),
+            Some(true),
+            "Open PR actions trigger should expose expanded=true"
+        );
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Edit name")
+                .is_focused(),
+            "ArrowDown on PR actions trigger should focus Edit name"
+        );
+        harness.check_accessibility();
+
+        // ArrowDown moves to "Duplicate", ArrowUp moves back to "Edit name"
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Duplicate")
+                .is_focused(),
+            "ArrowDown inside menu should focus Duplicate"
+        );
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Edit name")
+                .is_focused(),
+            "ArrowUp inside menu should wrap/return to Edit name"
+        );
+
+        // Escape closes menu and restores focus to the trigger button
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(!harness.state().left_rail_state.is_menu_open());
+        assert!(
+            harness
+                .get_by_label("PR actions: Billing Retry Lock")
+                .is_focused(),
+            "Escape from PR actions menu should restore focus to the menu trigger"
+        );
+
+        // 3. Open menu with ArrowUp (focuses last item: Duplicate) and activate via Enter
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Duplicate")
+                .is_focused(),
+            "ArrowUp on PR actions trigger should open menu with focus on Duplicate"
+        );
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+
+        assert!(!harness.state().left_rail_state.is_menu_open());
+        let dup_n_id = harness.state().selected_mission_id.expect("duplicated normal pr");
+        assert_ne!(dup_n_id, normal_orig_id);
+        assert_eq!(
+            harness.state().sidebar_filter,
+            SidebarFilter::Active,
+            "Duplicating a Done PR should switch sidebar filter to Active so the new To Do PR is visible"
+        );
+        {
+            let dup = harness
+                .state()
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == dup_n_id)
+                .unwrap();
+            assert_eq!(dup.title, "Billing Retry Lock (Copy)");
+            assert_eq!(dup.mode, MissionMode::Normal);
+            assert_eq!(dup.status, MissionStatus::Queued);
+            assert!(dup.dispatched_at.is_none());
+            assert!(dup.completed_at.is_none());
+            assert!(dup.reports.is_empty());
+            assert_eq!(dup.extra_checks, vec!["Verify single-flight lock on retry"]);
+            assert!(dup.active_chip_ids.contains(&"security-scan".to_string()));
+        }
+        harness.check_accessibility();
+
+        // 4. Create a Dispatched Fast Mode PR and duplicate it via the menu
+        start_fast_pr(&mut harness);
+        let fast_orig_id = harness.state().selected_mission_id.expect("fast pr");
+        {
+            let m = harness
+                .state_mut()
+                .data
+                .missions
+                .iter_mut()
+                .find(|m| m.id == fast_orig_id)
+                .unwrap();
+            m.title = "Fast Auth Hotfix".to_string();
+            m.status = MissionStatus::Dispatched;
+            m.dispatched_at = Some(chrono::Utc::now());
+            let r = m.ensure_inline_repo_mut();
+            r.name = "auth-edge".to_string();
+            r.verification_notes = "Run cargo test -p auth-edge".to_string();
+            m.extra_checks.push("Check JWT expiry skew".to_string());
+        }
+        harness.run();
+
+        harness
+            .get_by_label("PR actions: Fast Auth Hotfix")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Duplicate")
+            .click();
+        harness.run();
+
+        let dup_f_id = harness.state().selected_mission_id.expect("duplicated fast pr");
+        assert_ne!(dup_f_id, fast_orig_id);
+        {
+            let dup = harness
+                .state()
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == dup_f_id)
+                .unwrap();
+            assert_eq!(dup.title, "Fast Auth Hotfix (Copy)");
+            assert_eq!(dup.mode, MissionMode::Fast);
+            assert_eq!(dup.status, MissionStatus::Queued);
+            assert!(dup.dispatched_at.is_none());
+            assert!(dup.reports.is_empty());
+            assert_eq!(
+                dup.inline_repo.as_ref().map(|r| r.name.as_str()),
+                Some("auth-edge")
+            );
+            assert_eq!(dup.extra_checks, vec!["Check JWT expiry skew"]);
+        }
+
+        // Neither My Repos nor My Templates were mutated
+        assert_eq!(harness.state().data.repos, baseline_repos);
+        assert_eq!(harness.state().data.templates, baseline_templates);
+        harness.check_accessibility();
+
+        (dup_n_id, dup_f_id)
+    };
+
+    // 5. Reload from disk and verify both duplicated PRs persisted cleanly
+    let mut reloaded = new_test_harness(&tmp);
+    reloaded.run();
+    let p_norm = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == dup_normal_id)
+        .expect("persisted normal duplicate");
+    assert_eq!(p_norm.title, "Billing Retry Lock (Copy)");
+    assert_eq!(p_norm.status, MissionStatus::Queued);
+
+    let p_fast = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == dup_fast_id)
+        .expect("persisted fast duplicate");
+    assert_eq!(p_fast.title, "Fast Auth Hotfix (Copy)");
+    assert_eq!(p_fast.mode, MissionMode::Fast);
+    assert_eq!(p_fast.status, MissionStatus::Queued);
     reloaded.check_accessibility();
 }
 
