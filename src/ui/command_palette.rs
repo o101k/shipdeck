@@ -35,8 +35,6 @@ pub enum PaletteAction {
     RestoreSamplePresets,
     GoToRepos,
     GoToTemplates,
-    GoToMcpServer,
-    RestartMcpServer,
     SelectMission(Uuid),
     SwitchRepo(Uuid),
     SwitchTemplate(Uuid),
@@ -596,18 +594,6 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             title: "Open My Templates".to_string(),
             subtitle: format!("{} templates", data.templates.len()),
             action: PaletteAction::GoToTemplates,
-        },
-        PaletteEntry {
-            category: "VIEW",
-            title: "Open MCP Server & Logs".to_string(),
-            subtitle: format!("Port {}", data.settings.mcp_port),
-            action: PaletteAction::GoToMcpServer,
-        },
-        PaletteEntry {
-            category: "ACTION",
-            title: "Restart MCP Server".to_string(),
-            subtitle: "Background daemon".to_string(),
-            action: PaletteAction::RestartMcpServer,
         },
     ];
 

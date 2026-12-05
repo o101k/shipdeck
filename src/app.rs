@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Local, Utc};
@@ -7,8 +7,6 @@ use uuid::Uuid;
 
 use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
-use crate::mcp::daemon::ServerStatus;
-use crate::mcp::monitor::{McpCommand, McpMonitor, McpSnapshot};
 use crate::model::{
     AutonomyLevel, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile,
     ThemeMode,
@@ -24,7 +22,6 @@ use crate::ui::home::{HomeSummary, render_home};
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
 };
-use crate::ui::mcp_server::{McpServerViewState, render_mcp_server};
 use crate::ui::motion::{
     DURATION_MEDIUM, DURATION_SLOW, ease_out_cubic, motion_enabled, transition_progress,
     with_slide_fade,
@@ -55,7 +52,6 @@ pub enum MainView {
     Wizard(WizardStep),
     Repos,
     Templates,
-    McpServer,
 }
 
 impl Default for MainView {
@@ -77,15 +73,11 @@ pub struct SquadDeckApp {
     pub wizard_state: WizardState,
     pub repos_state: SimpleReposState,
     pub templates_state: SimpleTemplatesState,
-    pub mcp_view_state: McpServerViewState,
     pub ports_state: PortsConfigState,
     pub command_palette: CommandPaletteState,
     pub confirm_modal: ConfirmDeleteState,
     pub new_pr_modal: NewPrModalState,
     pub feedback: FeedbackEngine,
-    mcp_monitor: Option<McpMonitor>,
-    last_mcp_message: Option<String>,
-    last_mcp_error: Option<String>,
     last_disk_sync: Instant,
     known_missions_mtime: Option<SystemTime>,
     known_stats_mtime: Option<SystemTime>,
@@ -169,15 +161,11 @@ impl SquadDeckApp {
             wizard_state: WizardState::default(),
             repos_state,
             templates_state,
-            mcp_view_state: McpServerViewState::default(),
             ports_state: PortsConfigState::default(),
             command_palette: CommandPaletteState::default(),
             confirm_modal: ConfirmDeleteState::default(),
             new_pr_modal: NewPrModalState::default(),
             feedback,
-            mcp_monitor: None,
-            last_mcp_message: None,
-            last_mcp_error: None,
             last_disk_sync: Instant::now(),
             known_missions_mtime,
             known_stats_mtime,
@@ -192,22 +180,6 @@ impl SquadDeckApp {
             sprint_remaining: Duration::from_secs(u64::from(sprint_mins) * 60),
             sprint_last_tick: Instant::now(),
         }
-    }
-
-    /// Starts the background MCP monitor thread and auto-starts the daemon if enabled in settings.
-    /// Kept separate from `new()` so headless tests remain hermetic and do not spawn daemons.
-    pub fn start_mcp_monitor(&mut self, ctx: egui::Context) {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("squaddeck"));
-        let monitor = McpMonitor::spawn(
-            self.storage.root_dir().to_path_buf(),
-            exe,
-            self.data.settings.mcp_port,
-            move || ctx.request_repaint(),
-        );
-        if self.data.settings.mcp_autostart {
-            monitor.send(McpCommand::EnsureRunning);
-        }
-        self.mcp_monitor = Some(monitor);
     }
 
     pub fn compiled_selected(&self) -> Option<CompiledMission> {
@@ -287,7 +259,6 @@ impl SquadDeckApp {
             target_tokens
         };
 
-        self.poll_mcp_notifications(&tokens);
         self.poll_external_mission_changes(&tokens);
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
             self.feedback.push_toast(msg, col);
@@ -321,7 +292,6 @@ impl SquadDeckApp {
         self.apply_top_bar_actions(top_actions, &tokens);
 
         if self.active_app == ActiveApp::SquadDeck {
-            let mcp_status = self.mcp_monitor.as_ref().and_then(McpMonitor::status);
             let left_actions = render_left_rail(
                 ui,
                 &tokens,
@@ -333,8 +303,6 @@ impl SquadDeckApp {
                 &mut self.left_rail_state,
                 self.main_view == MainView::Repos,
                 self.main_view == MainView::Templates,
-                self.main_view == MainView::McpServer,
-                mcp_status.as_ref(),
             );
             self.apply_left_rail_actions(&ctx, left_actions, &tokens);
         } else {
@@ -348,7 +316,6 @@ impl SquadDeckApp {
                 MainView::Wizard(_) => 0u64,
                 MainView::Repos => 1u64,
                 MainView::Templates => 2u64,
-                MainView::McpServer => 3u64,
             },
         };
         let view_transition_t = transition_progress(
@@ -537,85 +504,6 @@ impl SquadDeckApp {
                                             self.confirm_modal.open(req);
                                         }
                                     }
-                                    MainView::McpServer => {
-                                        let snapshot = self
-                                            .mcp_monitor
-                                            .as_ref()
-                                            .map(McpMonitor::snapshot)
-                                            .unwrap_or_else(|| {
-                                                let log_path =
-                                                    self.storage.mcp_dir().join("server.log");
-                                                let log_lines =
-                                                    crate::mcp::log::tail_lines(&log_path, 500);
-                                                McpSnapshot {
-                                                    status: Some(ServerStatus::Stopped),
-                                                    log_lines,
-                                                    log_path,
-                                                    data_dir: self
-                                                        .storage
-                                                        .root_dir()
-                                                        .to_path_buf(),
-                                                    port: self.data.settings.mcp_port,
-                                                    ..Default::default()
-                                                }
-                                            });
-                                        let m_actions = render_mcp_server(
-                                            ui,
-                                            &tokens,
-                                            &mut self.data,
-                                            &snapshot,
-                                            &mut self.mcp_view_state,
-                                        );
-                                        if m_actions.dirty {
-                                            self.dirty = true;
-                                        }
-                                        if let Some((msg, col)) = m_actions.toast {
-                                            self.feedback.push_toast(msg, col);
-                                        }
-                                        if let Some(txt) = m_actions.copy_text {
-                                            self.copy_text_safe(&ctx, &txt);
-                                        }
-                                        if m_actions.start
-                                            && let Some(mon) = &self.mcp_monitor
-                                        {
-                                            mon.send(McpCommand::Start);
-                                        }
-                                        if m_actions.stop
-                                            && let Some(mon) = &self.mcp_monitor
-                                        {
-                                            mon.send(McpCommand::Stop);
-                                        }
-                                        if m_actions.restart
-                                            && let Some(mon) = &self.mcp_monitor
-                                        {
-                                            mon.send(McpCommand::Restart);
-                                        }
-                                        if m_actions.clear_logs {
-                                            if let Some(mon) = &self.mcp_monitor {
-                                                mon.send(McpCommand::ClearLogs);
-                                            } else {
-                                                let _ = crate::mcp::log::clear(
-                                                    &self.storage.mcp_dir().join("server.log"),
-                                                );
-                                            }
-                                        }
-                                        if let Some(port) = m_actions.apply_port {
-                                            self.data.settings.mcp_port = port;
-                                            self.dirty = true;
-                                            if let Some(mon) = &self.mcp_monitor {
-                                                mon.set_port(port);
-                                                mon.send(McpCommand::Restart);
-                                            }
-                                            self.feedback.push_toast(
-                                                format!("Saved MCP port {port} — restarting server"),
-                                                tokens.accent_sky,
-                                            );
-                                        }
-                                        if m_actions.back_to_pr {
-                                            self.return_to_active_pr_wizard();
-                                            request_form_entry_focus(&ctx);
-                                        }
-                                    }
                                 },
                             }
                         });
@@ -789,11 +677,6 @@ impl SquadDeckApp {
             self.left_rail_state.cancel_rename();
             self.left_rail_state.close_menu();
             self.main_view = MainView::Templates;
-        }
-        if actions.open_mcp {
-            self.left_rail_state.cancel_rename();
-            self.left_rail_state.close_menu();
-            self.main_view = MainView::McpServer;
         }
     }
 
@@ -1132,7 +1015,6 @@ impl SquadDeckApp {
             Ok(written) => {
                 let text_to_copy = match self.output_tab {
                     OutputTab::OneLiner => &compiled.one_liner,
-                    OutputTab::Mcp => &compiled.mcp_prompt,
                     OutputTab::FullPrompt => &compiled.full_prompt,
                     OutputTab::MissionMarkdown => &compiled.mission_md,
                 };
@@ -1378,22 +1260,6 @@ impl SquadDeckApp {
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
-            PaletteAction::GoToMcpServer => {
-                self.active_app = ActiveApp::SquadDeck;
-                self.main_view = MainView::McpServer;
-                request_form_entry_focus(ctx);
-                focus_handled = true;
-            }
-            PaletteAction::RestartMcpServer => {
-                if let Some(mon) = &self.mcp_monitor {
-                    mon.send(McpCommand::Restart);
-                    self.feedback
-                        .push_toast("Restarting MCP server…", tokens.accent_sky);
-                } else {
-                    self.feedback
-                        .push_toast("MCP monitor is not active", tokens.accent_amber);
-                }
-            }
             PaletteAction::SelectMission(id) => {
                 self.active_app = ActiveApp::SquadDeck;
                 self.set_selected_mission(Some(id));
@@ -1536,25 +1402,6 @@ impl SquadDeckApp {
                 "Focus Sprint complete! Ship or take a breather.",
                 tokens.accent_mint,
             );
-        }
-    }
-
-    fn poll_mcp_notifications(&mut self, tokens: &ThemeTokens) {
-        let Some(mon) = &self.mcp_monitor else {
-            return;
-        };
-        let snap = mon.snapshot();
-        if snap.last_message != self.last_mcp_message {
-            self.last_mcp_message = snap.last_message.clone();
-            if let Some(msg) = snap.last_message {
-                self.feedback.push_toast(msg, tokens.accent_mint);
-            }
-        }
-        if snap.last_error != self.last_mcp_error {
-            self.last_mcp_error = snap.last_error.clone();
-            if let Some(err) = snap.last_error {
-                self.feedback.push_toast(err, tokens.accent_coral);
-            }
         }
     }
 

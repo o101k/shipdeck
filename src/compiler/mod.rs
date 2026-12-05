@@ -17,9 +17,6 @@ pub use agents_md::render_agents_md;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMission {
     pub one_liner: String,
-    /// Short prompt telling the agent to pull the playbook from the SquadDeck MCP server
-    /// and push results back with `submit_report`.
-    pub mcp_prompt: String,
     pub mission_md: String,
     pub full_prompt: String,
     pub mission_file_path: PathBuf,
@@ -57,7 +54,6 @@ pub fn compile_mission(
     let mission_md = mission_md::render_mission_markdown(mission, repo, template, &active_chips);
     let one_liner =
         one_liner::render_one_liner(mission, repo, template, &active_chips, &mission_file_path);
-    let mcp_prompt = one_liner::render_mcp_prompt(mission, repo, template, &active_chips);
     let full_prompt = full_prompt::render_full_prompt(
         mission,
         repo,
@@ -72,7 +68,6 @@ pub fn compile_mission(
 
     CompiledMission {
         one_liner,
-        mcp_prompt,
         mission_md,
         full_prompt,
         mission_file_path,

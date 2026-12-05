@@ -242,11 +242,6 @@ fn zero_metadata_mission_compiles_with_workspace_auto_detection_and_unique_filen
             .one_liner
             .contains("Auto-detect the active branch, diff, and PR from this workspace.")
     );
-    assert!(
-        compiled1
-            .mcp_prompt
-            .contains("Auto-detect the active branch, diff, and PR from this workspace.")
-    );
     assert!(!compiled1.mission_md.contains("<PR>"));
     assert!(!compiled1.mission_md.contains("<branch>"));
     assert!(!compiled1.mission_md.contains("<worktree-path>"));
@@ -739,11 +734,6 @@ fn legacy_worktree_metadata_remains_compatible_in_compiler_and_toml() {
             .one_liner
             .contains("Worktree: /code/acme-api-wt-512")
     );
-    assert!(
-        compiled
-            .mcp_prompt
-            .contains("Worktree: /code/acme-api-wt-512.")
-    );
 
     // TOML roundtrip preserves legacy worktree_path
     let encoded = toml::to_string(&mission).expect("encode mission");
@@ -906,7 +896,6 @@ fn mission_filename_preserves_short_id_for_extra_checks_and_long_chip_lists() {
     assert!(!compiled.mission_md.contains("**PR Reference:**"));
     assert!(!compiled.mission_md.contains("**Branch:**"));
     assert!(compiled.one_liner.contains("Auto-detect the active branch, diff, and PR from this workspace."));
-    assert!(compiled.mcp_prompt.contains("Auto-detect the active branch, diff, and PR from this workspace."));
 }
 
 #[test]
@@ -1502,11 +1491,6 @@ fn per_agent_model_and_effort_compile_pr_overrides_fallback_and_toml_compat() {
         );
         assert!(
             compiled
-                .mcp_prompt
-                .contains("Act as the orchestrator using the model selected in this chat")
-        );
-        assert!(
-            compiled
                 .full_prompt
                 .contains("The model currently selected in this chat is the Lead Orchestrator")
         );
@@ -1920,7 +1904,6 @@ fn pr_local_templates_create_fork_compile_persist_and_legacy_toml_compat() {
         if autonomy != AutonomyLevel::Autonomous {
             assert!(compiled.one_liner.contains("Billing Migration Squad"));
         }
-        assert!(compiled.mcp_prompt.contains("Billing Migration Squad"));
     }
 
     // 2. Fork a shared template after applying per-PR overrides & muting -> carries both over
@@ -2350,6 +2333,48 @@ fn mission_duplication_copies_config_for_normal_and_fast_without_copying_status(
     assert!(reload_warnings.is_empty());
     assert!(reloaded.missions.iter().any(|m| m == &dup_normal));
     assert!(reloaded.missions.iter().any(|m| m == &dup_fast));
+}
+
+#[test]
+fn legacy_settings_toml_with_removed_mcp_fields_loads_cleanly() {
+    let tmp = TempDir::new("legacy_mcp_settings_compat");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let legacy_settings_toml = r#"
+schema_version = 1
+
+[data]
+theme = "Light"
+default_dispatch_style = "StrictVerifier"
+default_autonomy = "Strict"
+auto_copy_on_dispatch = false
+auto_mark_dispatched_on_copy = false
+default_sprint_minutes = 25
+hide_done_in_queue = true
+mcp_autostart = true
+mcp_port = 7457
+"#;
+    fs::write(manager.settings_path(), legacy_settings_toml).expect("write legacy settings.toml");
+
+    let (loaded, warnings) = manager.load_or_seed().expect("load legacy settings");
+    assert!(
+        warnings.is_empty(),
+        "Legacy settings.toml with removed mcp_* keys must load cleanly without warnings, got: {warnings:?}"
+    );
+    assert_eq!(loaded.settings.theme, squaddeck::model::ThemeMode::Light);
+    assert_eq!(loaded.settings.default_dispatch_style, DispatchStyle::StrictVerifier);
+    assert_eq!(loaded.settings.default_autonomy, AutonomyLevel::Strict);
+    assert!(!loaded.settings.auto_copy_on_dispatch);
+    assert!(!loaded.settings.auto_mark_dispatched_on_copy);
+    assert_eq!(loaded.settings.default_sprint_minutes, 25);
+    assert!(loaded.settings.hide_done_in_queue);
+
+    // Confirm no .bak file was created for settings.toml
+    let has_bak = fs::read_dir(&tmp.path)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("settings.toml.bak"));
+    assert!(!has_bak, "Legacy settings.toml should not trigger a backup/reset");
 }
 
 

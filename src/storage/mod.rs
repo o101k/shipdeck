@@ -15,7 +15,7 @@ use crate::presets;
 pub mod mission_writer;
 pub mod toml_store;
 
-/// Environment variable that overrides SquadDeck's storage root directory for both GUI and MCP CLI.
+/// Environment variable that overrides SquadDeck's storage root directory.
 pub const DATA_DIR_ENV_VAR: &str = "SQUADDECK_DATA_DIR";
 
 /// Maximum number of daily TOML snapshot directories retained under `<data_dir>/backups/`.
@@ -355,11 +355,6 @@ impl StorageManager {
         Ok(())
     }
 
-    /// Directory holding the background MCP server's state file and logs.
-    pub fn mcp_dir(&self) -> PathBuf {
-        self.root_dir.join("mcp")
-    }
-
     /// Runs `f` while holding a cross-process advisory lock protecting `missions.toml` and `stats.toml`.
     pub fn with_missions_lock<R>(&self, f: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
         let _guard = toml_store::acquire_file_lock(&self.missions_lock_path(), MISSIONS_LOCK_TIMEOUT)?;
@@ -390,7 +385,7 @@ impl StorageManager {
         merged
     }
 
-    /// Re-reads only `missions.toml` + `stats.toml` (used to pick up changes made by the MCP server).
+    /// Re-reads only `missions.toml` + `stats.toml` to pick up external disk changes.
     pub fn load_missions_and_stats(&self) -> Result<(Vec<Mission>, DailyStats), String> {
         let mut warnings = Vec::new();
         let missions = load_vec_part(&self.missions_index_path(), &mut warnings)?
