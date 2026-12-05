@@ -26,11 +26,11 @@ use super::squad_editor::{
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, calm_status_label,
-    claim_focus_slot, claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
+    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
+    claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
     handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by, pill_chip,
     request_focus_slot, restore_focus_id, right_aligned_horizontal, section_card, shortcut_label,
-    stage_color, status_color,
+    stage_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -297,8 +297,11 @@ fn render_stepper_bar(
 ) {
     let steps = WizardStep::all();
     let current_num = current.number();
-    let s_color = status_color(tokens, status);
-    let is_live = matches!(status, MissionStatus::Dispatched | MissionStatus::Reviewing);
+    let s_color = if status == MissionStatus::Done {
+        tokens.accent_mint
+    } else {
+        tokens.accent_sky
+    };
 
     Frame::new()
         .fill(tokens.bg_surface)
@@ -446,9 +449,8 @@ fn render_stepper_bar(
                     let mode_tag = if is_fast_mode { " (Fast)" } else { "" };
                     let repo_fallback = if is_fast_mode { "Fast" } else { "No repo" };
                     let tooltip = format!(
-                        "{pr_title}{mode_tag} · {} · {}",
-                        repo_name.unwrap_or(repo_fallback),
-                        calm_status_label(status)
+                        "{pr_title}{mode_tag} · {}",
+                        repo_name.unwrap_or(repo_fallback)
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let pill_resp = Frame::new()
@@ -477,13 +479,7 @@ fn render_stepper_bar(
                                             egui::vec2(7.0, 12.0),
                                             Sense::hover(),
                                         );
-                                        paint_pulsing_status_dot(
-                                            ui,
-                                            dot_rect.center(),
-                                            3.2,
-                                            s_color,
-                                            is_live,
-                                        );
+                                        ui.painter().circle_filled(dot_rect.center(), 3.2, s_color);
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(pr_title)

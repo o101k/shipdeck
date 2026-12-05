@@ -5,6 +5,7 @@ use egui::{
 use uuid::Uuid;
 
 use crate::fuzzy::fuzzy_match;
+use crate::model::MissionStatus;
 use crate::storage::AppData;
 
 use super::motion::{
@@ -584,7 +585,11 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         out.push(PaletteEntry {
             category: "PR",
             title,
-            subtitle: m.status.label().to_string(),
+            subtitle: if m.status == MissionStatus::Done {
+                "Done".to_string()
+            } else {
+                "Active".to_string()
+            },
             action: PaletteAction::SelectMission(m.id),
         });
     }

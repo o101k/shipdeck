@@ -9,15 +9,15 @@ use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_rect, click_pulse,
-    entrance_progress, paint_click_ring, paint_left_accent_bar, paint_pulsing_status_dot,
-    transition_progress, with_slide_fade,
+    entrance_progress, paint_click_ring, paint_left_accent_bar, transition_progress,
+    with_slide_fade,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, calm_status_label, claim_focus_slot, consume_escape_in_workspace,
+    ButtonTone, StyledButton, claim_focus_slot, consume_escape_in_workspace,
     enhance_standard_focus, finalize_interactive_response, handle_horizontal_group_arrows,
     restore_focus_id, right_aligned_horizontal, set_focus_region_bounds,
-    set_keyboard_focus_visible, shortcut_label, status_color,
+    set_keyboard_focus_visible, shortcut_label,
 };
 
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
@@ -299,11 +299,11 @@ pub fn render_left_rail(
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
                                     sel_mission.display_label(templates, "New PR");
-                                let s_color = status_color(tokens, sel_mission.status);
-                                let is_live = matches!(
-                                    sel_mission.status,
-                                    MissionStatus::Dispatched | MissionStatus::Reviewing
-                                );
+                                let s_color = if sel_mission.status == MissionStatus::Done {
+                                    tokens.accent_mint
+                                } else {
+                                    tokens.accent_sky
+                                };
                                 let radius = CornerRadius::same(8);
                                 let mut prepared = Frame::new()
                                     .fill(Color32::TRANSPARENT)
@@ -324,13 +324,7 @@ pub fn render_left_rail(
                                         egui::vec2(8.0, 15.0),
                                         Sense::hover(),
                                     );
-                                    paint_pulsing_status_dot(
-                                        ui,
-                                        dot_rect.center(),
-                                        3.4,
-                                        s_color,
-                                        is_live,
-                                    );
+                                    ui.painter().circle_filled(dot_rect.center(), 3.4, s_color);
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::TOP),
                                         |ui| {
@@ -429,11 +423,12 @@ pub fn render_left_rail(
                                 // displayed in the central panel (not when viewing Repos / Templates).
                                 let is_selected = displayed_mission_id == Some(mission.id);
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
-                                let s_color = status_color(tokens, mission.status);
-                                let is_live_status = matches!(
-                                    mission.status,
-                                    MissionStatus::Dispatched | MissionStatus::Reviewing
-                                );
+                                let is_done = mission.status == MissionStatus::Done;
+                                let s_color = if is_done {
+                                    tokens.accent_mint
+                                } else {
+                                    tokens.accent_sky
+                                };
                                 let title_text = mission.display_label(templates, "New PR");
                                 let is_fast = mission.is_fast_mode();
                                 let inline_repo_name = if is_fast {
@@ -454,7 +449,7 @@ pub fn render_left_rail(
                                         .map(|r| r.name.as_str())
                                         .unwrap_or("No repo")
                                 };
-                                let status_text = calm_status_label(mission.status);
+                                let status_text = if is_done { "Done" } else { "Active" };
                                 let title_color = if is_selected || is_renaming {
                                     tokens.text_primary
                                 } else {
@@ -494,13 +489,7 @@ pub fn render_left_rail(
                                             egui::vec2(8.0, 14.0),
                                             Sense::hover(),
                                         );
-                                        paint_pulsing_status_dot(
-                                            ui,
-                                            dot_rect.center(),
-                                            3.6,
-                                            s_color,
-                                            is_live_status,
-                                        );
+                                        ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
                                         let edit_resp = ui.add(
                                             egui::TextEdit::singleline(&mut state.rename_buf)
                                                 .id_salt(("left_rail_pr_rename", mission.id))
@@ -578,7 +567,7 @@ pub fn render_left_rail(
 
                                     prepared.content_ui.add_space(5.0);
 
-                                    // Line 2: repo name pill + calm status label
+                                    // Line 2: repo name pill
                                     prepared.content_ui.horizontal(|ui| {
                                         Frame::new()
                                             .fill(tokens.bg_input)
@@ -601,21 +590,6 @@ pub fn render_left_rail(
                                                     .selectable(false),
                                                 );
                                             });
-
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(status_text)
-                                                            .size(10.5)
-                                                            .strong()
-                                                            .color(s_color),
-                                                    )
-                                                    .selectable(false),
-                                                );
-                                            },
-                                        );
                                     });
 
                                     let outer_rect =
@@ -669,13 +643,7 @@ pub fn render_left_rail(
                                         egui::vec2(8.0, 16.0),
                                         Sense::hover(),
                                     );
-                                    paint_pulsing_status_dot(
-                                        ui,
-                                        dot_rect.center(),
-                                        3.6,
-                                        s_color,
-                                        is_live_status,
-                                    );
+                                    ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
 
                                     if is_selected {
                                         ui.with_layout(
@@ -734,7 +702,7 @@ pub fn render_left_rail(
 
                                 prepared.content_ui.add_space(4.0);
 
-                                // Line 2: repo name pill + calm status label (To Do / Sent / Done)
+                                // Line 2: repo name pill
                                 prepared.content_ui.horizontal(|ui| {
                                     let (pill_fill, pill_stroke, pill_text_col) = if is_fast {
                                         (
@@ -807,21 +775,6 @@ pub fn render_left_rail(
                                                 );
                                             });
                                     }
-
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(status_text)
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .color(s_color),
-                                                )
-                                                .selectable(false),
-                                            );
-                                        },
-                                    );
                                 });
 
                                 let outer_rect =

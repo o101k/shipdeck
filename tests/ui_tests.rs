@@ -1358,8 +1358,8 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
 #[test]
 fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
     let tmp = TempDir::new("persist_sidebar_selection");
-    let pr1_label = "PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Sent)";
-    let pr2_label = "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, To Do)";
+    let pr1_label = "PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Active)";
+    let pr2_label = "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, Active)";
     let pr2_done_label =
         "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, Done)";
 
@@ -1397,6 +1397,9 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             1,
             "Unselected PR title should only appear in the sidebar"
         );
+        assert!(harness.query_by_label("To Do").is_none());
+        assert!(harness.query_by_label("Sent").is_none());
+        assert!(harness.query_by_label("Reviewing").is_none());
 
         // Select PR #2 in the sidebar -> updates state and persists to settings.
         harness.get_by_label(pr2_label).click();
@@ -2818,7 +2821,7 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         assert!(
             harness
                 .query_by_label(
-                    "PR Review: Payments Webhook Idempotency (No repo, To Do)"
+                    "PR Review: Payments Webhook Idempotency (No repo, Active)"
                 )
                 .is_some(),
             "Sidebar card label should reflect the renamed PR"
@@ -3496,7 +3499,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         // Sidebar card shows the Fast Mode PR cleanly
         assert!(
             harness
-                .query_by_label("PR Review: Idempotent Checkout Retry (checkout-service, To Do)")
+                .query_by_label("PR Review: Idempotent Checkout Retry (checkout-service, Active)")
                 .is_some()
         );
         harness.check_accessibility();
@@ -3818,13 +3821,13 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
     // Baseline: short 1-line PR card
     let short_label_rect = sidebar_label_rect(&harness, short_title);
     let short_card_rect = harness
-        .get_by_label("PR Review: Short PR (No repo, To Do)")
+        .get_by_label("PR Review: Short PR (No repo, Active)")
         .rect();
 
     // Unselected long multi-word PR wraps into multiple lines within the sidebar
     let long_unselected_label_rect = sidebar_label_rect(&harness, long_title);
     let long_unselected_card_rect = harness
-        .get_by_label(&format!("PR Review: {long_title} (No repo, To Do)"))
+        .get_by_label(&format!("PR Review: {long_title} (No repo, Active)"))
         .rect();
     assert!(
         long_unselected_label_rect.height() > short_label_rect.height() * 1.8,
@@ -3847,7 +3850,7 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
     // Unselected long unbroken PR name (no spaces/dashes) also wraps within sidebar bounds
     let unbroken_label_rect = sidebar_label_rect(&harness, unbroken_title);
     let unbroken_card_rect = harness
-        .get_by_label(&format!("PR Review: {unbroken_title} (No repo, To Do)"))
+        .get_by_label(&format!("PR Review: {unbroken_title} (No repo, Active)"))
         .rect();
     assert!(
         unbroken_label_rect.height() > short_label_rect.height() * 1.8,
@@ -3863,14 +3866,14 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
 
     // Select the long multi-word PR: wrapped title must stay left-aligned and clear of top-right action buttons
     harness
-        .get_by_label(&format!("PR Review: {long_title} (No repo, To Do)"))
+        .get_by_label(&format!("PR Review: {long_title} (No repo, Active)"))
         .click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(long_id));
 
     let long_selected_label_rect = sidebar_label_rect(&harness, long_title);
     let long_selected_card_rect = harness
-        .get_by_label(&format!("PR Review: {long_title} (No repo, To Do)"))
+        .get_by_label(&format!("PR Review: {long_title} (No repo, Active)"))
         .rect();
     let menu_btn_rect = harness
         .get_by_label(&format!("PR actions: {long_title}"))
