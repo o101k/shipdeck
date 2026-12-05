@@ -41,6 +41,7 @@ pub struct LeftRailState {
     menu_focus_index: Option<usize>,
     menu_opened_this_frame: bool,
     menu_trigger_id: Option<egui::Id>,
+    pub menu_cursor_pos: Option<egui::Pos2>,
 }
 
 impl LeftRailState {
@@ -72,12 +73,28 @@ impl LeftRailState {
         self.menu_focus_index = initial_focus_index;
         self.menu_opened_this_frame = true;
         self.menu_trigger_id = Some(trigger_id);
+        self.menu_cursor_pos = None;
+    }
+
+    pub fn open_menu_at_cursor(
+        &mut self,
+        mission_id: Uuid,
+        restore_id: egui::Id,
+        cursor_pos: egui::Pos2,
+    ) {
+        self.open_menu_mission_id = Some(mission_id);
+        self.menu_open_generation = self.menu_open_generation.wrapping_add(1);
+        self.menu_focus_index = None;
+        self.menu_opened_this_frame = true;
+        self.menu_trigger_id = Some(restore_id);
+        self.menu_cursor_pos = Some(cursor_pos);
     }
 
     pub fn close_menu(&mut self) -> Option<egui::Id> {
         self.open_menu_mission_id = None;
         self.menu_focus_index = None;
         self.menu_opened_this_frame = false;
+        self.menu_cursor_pos = None;
         self.menu_trigger_id.take()
     }
 }
@@ -120,12 +137,8 @@ pub fn render_left_rail(
     {
         state.cancel_rename();
     }
-    let showing_pr_view_top = !in_repos_view && !in_templates_view;
     if let Some(menu_id) = state.open_menu_mission_id
-        && (!showing_pr_view_top
-            || selected_mission_id != Some(menu_id)
-            || state.renaming_mission_id.is_some()
-            || !missions.iter().any(|m| m.id == menu_id))
+        && (state.renaming_mission_id.is_some() || !missions.iter().any(|m| m.id == menu_id))
     {
         state.close_menu();
     }
@@ -417,13 +430,33 @@ pub fn render_left_rail(
                                 let pin_resp = pin_resp.on_hover_text(format!(
                                     "Open from {open_group} — click to switch to {open_group}"
                                 ));
-                                if pin_resp.clicked() {
+                                if pin_resp.secondary_clicked() {
+                                    if state.renaming_mission_id.is_some() {
+                                        state.cancel_rename();
+                                    }
+                                    let cursor_pos =
+                                        pointer_cursor_pos(ui, pin_resp.rect.center());
+                                    state.open_menu_at_cursor(
+                                        sel_mission.id,
+                                        pin_resp.id,
+                                        cursor_pos,
+                                    );
+                                } else if pin_resp.clicked() {
+                                    state.close_menu();
                                     *filter = if is_open_done {
                                         SidebarFilter::Done
                                     } else {
                                         SidebarFilter::Active
                                     };
                                     actions.select_mission = Some(sel_mission.id);
+                                }
+                                if state.open_menu_mission_id == Some(sel_mission.id) {
+                                    active_menu_anchor = Some((
+                                        sel_mission.id,
+                                        title_text.clone(),
+                                        egui::Rect::NOTHING,
+                                        pin_resp.id,
+                                    ));
                                 }
                                 ui.add_space(8.0);
                                 ui.separator();
@@ -664,9 +697,8 @@ pub fn render_left_rail(
                                 }
 
                                 let mut menu_slot_rect = None;
-                                let mut delete_slot_rect = None;
 
-                                // Line 1: colored status dot + wrapped full title (+ reserved slots for actions menu & delete when selected)
+                                // Line 1: colored status dot + wrapped full title (+ reserved slot for actions menu when selected)
                                 prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 16.0),
@@ -678,13 +710,6 @@ pub fn render_left_rail(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::TOP),
                                             |ui| {
-                                                ui.spacing_mut().item_spacing.x = 3.0;
-                                                let (del_slot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(20.0, 20.0),
-                                                    Sense::hover(),
-                                                );
-                                                delete_slot_rect = Some(del_slot);
-
                                                 let (menu_slot, _) = ui.allocate_exact_size(
                                                     egui::vec2(20.0, 20.0),
                                                     Sense::hover(),
@@ -917,10 +942,11 @@ pub fn render_left_rail(
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render inline PR Actions Menu and Delete buttons AFTER the card interaction
-                                // via `new_child` so they sit on top in hit-testing, follow the card
-                                // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
+                                // Render inline PR Actions Menu button AFTER the card interaction
+                                // via `new_child` so it sits on top in hit-testing, follows the card
+                                // cleanly in left-to-right Tab order, and does NOT rewind the cursor.
                                 let mut menu_interacted = false;
+                                let mut trigger_anchor: Option<(egui::Rect, egui::Id)> = None;
                                 if let Some(slot) = menu_slot_rect {
                                     let mut menu_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
@@ -941,8 +967,23 @@ pub fn render_left_rail(
                                         &title_text,
                                         is_menu_open,
                                     );
+                                    trigger_anchor = Some((menu_resp.rect, menu_btn_id));
 
-                                    if menu_resp.clicked() {
+                                    if menu_resp.secondary_clicked() {
+                                        menu_interacted = true;
+                                        if state.renaming_mission_id.is_some() {
+                                            state.cancel_rename();
+                                        }
+                                        let cursor_pos = pointer_cursor_pos(
+                                            &menu_ui,
+                                            menu_resp.rect.left_bottom(),
+                                        );
+                                        state.open_menu_at_cursor(
+                                            mission.id,
+                                            menu_btn_id,
+                                            cursor_pos,
+                                        );
+                                    } else if menu_resp.clicked() {
                                         menu_interacted = true;
                                         let pointer_clicked = menu_resp
                                             .clicked_by(egui::PointerButton::Primary)
@@ -956,7 +997,7 @@ pub fn render_left_rail(
                                                         )
                                                     })
                                             });
-                                        if is_menu_open {
+                                        if is_menu_open && state.menu_cursor_pos.is_none() {
                                             state.close_menu();
                                             if !pointer_clicked {
                                                 set_keyboard_focus_visible(menu_ui.ctx(), true);
@@ -990,63 +1031,22 @@ pub fn render_left_rail(
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         } else if arrow_up {
                                             menu_interacted = true;
-                                            state.open_menu(mission.id, menu_btn_id, Some(1));
+                                            state.open_menu(mission.id, menu_btn_id, Some(2));
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         }
                                     }
-
-                                    if state.open_menu_mission_id == Some(mission.id) {
-                                        active_menu_anchor = Some((
-                                            mission.id,
-                                            title_text.clone(),
-                                            menu_resp.rect,
-                                            menu_btn_id,
-                                        ));
-                                    }
                                 }
 
-                                let mut delete_clicked_id = None;
-                                if let Some(slot) = delete_slot_rect {
-                                    let mut del_ui = ui.new_child(
-                                        egui::UiBuilder::new().max_rect(slot).layout(
-                                            egui::Layout::centered_and_justified(
-                                                egui::Direction::TopDown,
-                                            ),
-                                        ),
-                                    );
-                                    del_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
-                                    let del_resp = del_ui
-                                        .add(
-                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                                .font_size(12.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_coral)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(20.0, 20.0))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Delete PR: {title_text}"
-                                                )),
-                                        )
-                                        .on_hover_text("Delete PR");
-                                    if del_resp.clicked() {
-                                        delete_clicked_id = Some(del_resp.id);
+                                if !menu_interacted && card_resp.secondary_clicked() {
+                                    if state.renaming_mission_id.is_some() {
+                                        state.cancel_rename();
                                     }
-                                }
-
-                                if let Some(del_id) = delete_clicked_id {
-                                    state.close_menu();
-                                    actions.request_delete = Some(
-                                        DeleteRequest::new(
-                                            DeleteTarget::Mission {
-                                                mission_id: mission.id,
-                                            },
-                                            "Delete PR?",
-                                            &title_text,
-                                            "Permanently removes this PR and its checks.",
-                                        )
-                                        .with_restore_focus(del_id),
-                                    );
+                                    let restore_id = trigger_anchor
+                                        .map(|(_, id)| id)
+                                        .unwrap_or(card_resp.id);
+                                    let cursor_pos =
+                                        pointer_cursor_pos(ui, card_resp.rect.center());
+                                    state.open_menu_at_cursor(mission.id, restore_id, cursor_pos);
                                 } else if !menu_interacted && card_resp.double_clicked() {
                                     actions.select_mission = Some(mission.id);
                                     state.start_rename(mission);
@@ -1058,6 +1058,17 @@ pub fn render_left_rail(
                                         state.close_menu();
                                     }
                                     actions.select_mission = Some(mission.id);
+                                }
+
+                                if state.open_menu_mission_id == Some(mission.id) {
+                                    let (anchor_rect, restore_id) =
+                                        trigger_anchor.unwrap_or((egui::Rect::NOTHING, card_resp.id));
+                                    active_menu_anchor = Some((
+                                        mission.id,
+                                        title_text.clone(),
+                                        anchor_rect,
+                                        restore_id,
+                                    ));
                                 }
                                 ui.add_space(6.0);
                             }
@@ -1104,6 +1115,7 @@ pub fn render_left_rail(
             ui.ctx(),
             tokens,
             missions,
+            filter,
             state,
             &mut actions,
             menu_mission_id,
@@ -1111,11 +1123,22 @@ pub fn render_left_rail(
             trigger_rect,
             trigger_id,
         );
+    } else if state.open_menu_mission_id.is_some() {
+        state.close_menu();
     }
 
     set_focus_region_bounds(ui.ctx(), None, Some(panel_resp.response.rect.right()));
 
     actions
+}
+
+fn pointer_cursor_pos(ui: &Ui, fallback: egui::Pos2) -> egui::Pos2 {
+    ui.input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.latest_pos())
+            .unwrap_or(fallback)
+    })
 }
 
 fn pr_actions_menu_trigger(
@@ -1203,6 +1226,7 @@ fn render_pr_actions_menu_popup(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
     missions: &[Mission],
+    filter: &mut SidebarFilter,
     state: &mut LeftRailState,
     actions: &mut LeftRailActions,
     mission_id: Uuid,
@@ -1218,15 +1242,28 @@ fn render_pr_actions_menu_popup(
         return;
     }
 
-    let menu_w = 114.0;
-    let estimated_menu_h = 74.0;
+    let menu_w = 120.0;
+    let estimated_menu_h = 114.0;
     let content_rect = ctx.content_rect();
-    let x = (trigger_rect.right() - menu_w)
-        .clamp(8.0, (content_rect.right() - menu_w - 8.0).max(8.0));
-    let y = if trigger_rect.bottom() + 4.0 + estimated_menu_h <= content_rect.bottom() - 8.0 {
-        trigger_rect.bottom() + 4.0
+    let (x, y) = if let Some(cursor_pos) = state.menu_cursor_pos {
+        let x = cursor_pos
+            .x
+            .clamp(4.0, (content_rect.right() - menu_w - 4.0).max(4.0));
+        let y = if cursor_pos.y + estimated_menu_h <= content_rect.bottom() - 4.0 {
+            cursor_pos.y.max(4.0)
+        } else {
+            (cursor_pos.y - estimated_menu_h).max(4.0)
+        };
+        (x, y)
     } else {
-        (trigger_rect.top() - estimated_menu_h - 4.0).max(8.0)
+        let x = (trigger_rect.right() - menu_w)
+            .clamp(8.0, (content_rect.right() - menu_w - 8.0).max(8.0));
+        let y = if trigger_rect.bottom() + 4.0 + estimated_menu_h <= content_rect.bottom() - 8.0 {
+            trigger_rect.bottom() + 4.0
+        } else {
+            (trigger_rect.top() - estimated_menu_h - 4.0).max(8.0)
+        };
+        (x, y)
     };
 
     let open_t = entrance_progress(
@@ -1234,16 +1271,22 @@ fn render_pr_actions_menu_popup(
         egui::Id::unique(("pr_actions_menu_enter", state.menu_open_generation)),
         DURATION_FAST,
     );
-    let y_slide = (1.0 - open_t) * 5.0;
+    let y_slide = if state.menu_cursor_pos.is_some() {
+        0.0
+    } else {
+        (1.0 - open_t) * 5.0
+    };
     let shadow_alpha = ((if tokens.is_dark { 130.0 } else { 45.0 }) * open_t).round() as u8;
 
     let menu_area_id = egui::Id::unique(("pr_actions_menu_popup", mission_id));
     let edit_item_id = egui::Id::unique(("pr_actions_menu_edit_name", mission_id));
     let dup_item_id = egui::Id::unique(("pr_actions_menu_duplicate", mission_id));
-    let item_ids = [edit_item_id, dup_item_id];
+    let del_item_id = egui::Id::unique(("pr_actions_menu_delete", mission_id));
+    let item_ids = [edit_item_id, dup_item_id, del_item_id];
 
     let mut edit_clicked = false;
     let mut dup_clicked = false;
+    let mut del_clicked = false;
 
     let area_resp = egui::Area::new(menu_area_id)
         .kind(egui::UiKind::Menu)
@@ -1297,6 +1340,22 @@ fn render_pr_actions_menu_popup(
                     {
                         dup_clicked = true;
                     }
+
+                    let (_, sep_rect) = ui.allocate_space(egui::vec2(ui.available_width(), 5.0));
+                    if ui.is_rect_visible(sep_rect) {
+                        let sep_y = sep_rect.center().y;
+                        ui.painter().line_segment(
+                            [
+                                egui::Pos2::new(sep_rect.left() + 4.0, sep_y),
+                                egui::Pos2::new(sep_rect.right() - 4.0, sep_y),
+                            ],
+                            Stroke::new(1.0, tokens.border_subtle),
+                        );
+                    }
+
+                    if pr_actions_menu_danger_item(ui, tokens, del_item_id, "Delete").clicked() {
+                        del_clicked = true;
+                    }
                 });
         });
 
@@ -1308,6 +1367,18 @@ fn render_pr_actions_menu_popup(
     if edit_clicked {
         state.close_menu();
         if let Some(m) = missions.iter().find(|m| m.id == mission_id) {
+            let visible_in_filter = match *filter {
+                SidebarFilter::Active => m.status != MissionStatus::Done,
+                SidebarFilter::Done => m.status == MissionStatus::Done,
+                SidebarFilter::All => true,
+            };
+            if !visible_in_filter {
+                *filter = if m.status == MissionStatus::Done {
+                    SidebarFilter::Done
+                } else {
+                    SidebarFilter::Active
+                };
+            }
             actions.select_mission = Some(m.id);
             state.start_rename(m);
         }
@@ -1317,6 +1388,20 @@ fn render_pr_actions_menu_popup(
     if dup_clicked {
         state.close_menu();
         actions.duplicate_mission = Some(mission_id);
+        return;
+    }
+
+    if del_clicked {
+        state.close_menu();
+        actions.request_delete = Some(
+            DeleteRequest::new(
+                DeleteTarget::Mission { mission_id },
+                "Delete PR?",
+                menu_title,
+                "Permanently removes this PR and its checks.",
+            )
+            .with_restore_focus(trigger_id),
+        );
         return;
     }
 
@@ -1381,7 +1466,8 @@ fn render_pr_actions_menu_popup(
             let Some(pos) = i.pointer.interact_pos() else {
                 return true;
             };
-            !area_resp.response.rect.contains(pos) && !trigger_rect.contains(pos)
+            let on_trigger = state.menu_cursor_pos.is_none() && trigger_rect.contains(pos);
+            !area_resp.response.rect.contains(pos) && !on_trigger
         });
         if clicked_outside {
             state.close_menu();
@@ -1455,6 +1541,105 @@ fn pr_actions_menu_item(
     }
 
     finalize_interactive_response(ui, &resp, radius, tokens, false);
+    if resp.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    tab: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    resp
+}
+
+fn pr_actions_menu_danger_item(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id: egui::Id,
+    label: &str,
+) -> egui::Response {
+    let desired = egui::vec2(ui.available_width(), 28.0);
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    ui.ctx().accesskit_node_builder(resp.id, |builder| {
+        builder.set_role(egui::accesskit::Role::MenuItem);
+        builder.set_label(label);
+    });
+
+    let radius = CornerRadius::same(6);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let focused = resp.has_focus();
+    let active = hovered || focused || pressed;
+    let active_t = anim_bool(ui.ctx(), id.with("active"), active, DURATION_MICRO);
+
+    let vivid_red = if tokens.is_dark {
+        Color32::from_rgb(0xFF, 0x3B, 0x3B)
+    } else {
+        Color32::from_rgb(0xDC, 0x1E, 0x1E)
+    };
+    let solid_red = if tokens.is_dark {
+        Color32::from_rgb(0xDC, 0x26, 0x26)
+    } else {
+        Color32::from_rgb(0xC8, 0x1E, 0x1E)
+    };
+    let rest_fill = color_with_alpha(
+        Color32::from_rgb(0xEF, 0x23, 0x23),
+        if tokens.is_dark { 48 } else { 30 },
+    );
+    let fill = blend_color(rest_fill, solid_red, active_t);
+    let rest_stroke = color_with_alpha(vivid_red, if tokens.is_dark { 115 } else { 90 });
+    let active_stroke = if tokens.is_dark {
+        Color32::from_rgb(0xFF, 0x6B, 0x6B)
+    } else {
+        Color32::from_rgb(0x99, 0x1B, 0x1B)
+    };
+    let stroke = Stroke::new(
+        1.0 + 0.25 * active_t,
+        blend_color(rest_stroke, active_stroke, active_t),
+    );
+
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let fg_col = blend_color(vivid_red, Color32::WHITE, active_t);
+        let icon_c = egui::Pos2::new(rect.left() + 11.0, rect.center().y);
+        let d = 3.2;
+        let cross_stroke = Stroke::new(1.75, fg_col);
+        ui.painter().line_segment(
+            [
+                egui::Pos2::new(icon_c.x - d, icon_c.y - d),
+                egui::Pos2::new(icon_c.x + d, icon_c.y + d),
+            ],
+            cross_stroke,
+        );
+        ui.painter().line_segment(
+            [
+                egui::Pos2::new(icon_c.x + d, icon_c.y - d),
+                egui::Pos2::new(icon_c.x - d, icon_c.y + d),
+            ],
+            cross_stroke,
+        );
+
+        let font_id = egui::FontId::new(12.0, super::theme::semibold_family());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_id, fg_col);
+        let text_pos = egui::Pos2::new(
+            rect.left() + 21.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg_col);
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, active_t > 0.5);
     if resp.has_focus() {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(

@@ -43,6 +43,7 @@ impl WorkspaceRegion {
 enum PendingFocus {
     FormEntry,
     Slot(&'static str),
+    Id(egui::Id),
 }
 
 #[derive(Clone, Default)]
@@ -121,6 +122,8 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
             state.pending_focus_ttl -= 1;
             if state.pending_focus_ttl == 0 {
                 state.pending_focus = None;
+            } else if matches!(state.pending_focus, Some(PendingFocus::Id(_))) {
+                ctx.request_repaint();
             }
         }
     } else {
@@ -370,6 +373,8 @@ pub fn restore_focus_id(ctx: &egui::Context, target_id: egui::Id) {
     let id = focus_anchor_id();
     ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
+        state.pending_focus = Some(PendingFocus::Id(target_id));
+        state.pending_focus_ttl = 4;
         state.last_click_pos = None;
     });
     ctx.memory_mut(|m| {
@@ -541,11 +546,23 @@ pub fn register_focusable(ui: &Ui, resp: &Response) {
     {
         return;
     }
+    let above_modal = ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()));
     let id = focus_anchor_id();
+    let mut claimed = false;
     ui.ctx().data_mut(|d| {
         let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
         state.curr_order.push((resp.id, resp.rect));
+        if above_modal && state.pending_focus == Some(PendingFocus::Id(resp.id)) {
+            state.pending_focus = None;
+            state.pending_focus_ttl = 0;
+            claimed = true;
+        }
     });
+    if claimed && !resp.has_focus() {
+        resp.request_focus();
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        ui.ctx().request_repaint();
+    }
 }
 
 fn focus_region_for_point(
