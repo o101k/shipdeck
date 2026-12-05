@@ -4139,22 +4139,24 @@ fn right_click_on_sidebar_pr_card_opens_actions_menu_at_exact_cursor_position() 
 
     assert!(harness.state().left_rail_state.is_menu_open());
     assert_eq!(harness.state().left_rail_state.menu_cursor_pos, Some(pos1));
-    let menu0_rect = harness
-        .get_by_role_and_label(
-            egui::accesskit::Role::Menu,
-            "PR actions menu: Stripe webhook idempotency & replay guard",
-        )
-        .rect();
-    assert!(
-        (menu0_rect.min - pos1).length() < 1.0,
-        "Expected right-click menu top-left {:?} at exact cursor {:?}",
-        menu0_rect.min,
-        pos1,
-    );
     assert!(
         harness
-            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
+            .query_by_role_and_label(
+                egui::accesskit::Role::Menu,
+                "PR actions menu: Stripe webhook idempotency & replay guard",
+            )
             .is_some()
+    );
+    let rename0_rect = harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
+        .rect();
+    // Menu Frame has 5px inner_margin (+ 1px stroke), so first MenuItem sits ~5-6px inside the Area's top-left at `pos1`.
+    assert!(
+        (rename0_rect.min.x - pos1.x - 5.5).abs() <= 2.0
+            && (rename0_rect.min.y - pos1.y - 5.5).abs() <= 2.0,
+        "Expected right-click menu first item {:?} to sit right inside menu top-left at cursor {:?}",
+        rename0_rect.min,
+        pos1,
     );
     assert!(
         harness
@@ -4199,17 +4201,22 @@ fn right_click_on_sidebar_pr_card_opens_actions_menu_at_exact_cursor_position() 
         Some(id0),
         "Right-clicking an unselected PR card should open its menu without forcibly switching active PR"
     );
-    let menu1_rect = harness
-        .get_by_role_and_label(
-            egui::accesskit::Role::Menu,
-            "PR actions menu: Accessible auth modal & keyboard focus trap",
-        )
+    assert!(
+        harness
+            .query_by_role_and_label(
+                egui::accesskit::Role::Menu,
+                "PR actions menu: Accessible auth modal & keyboard focus trap",
+            )
+            .is_some()
+    );
+    let rename1_rect = harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
         .rect();
     assert!(
-        (menu1_rect.min - pos2).length() < 1.0,
-        "Expected unselected PR right-click menu top-left {:?} at exact cursor {:?}",
-        menu1_rect.min,
-        pos2,
+        ((rename1_rect.min - rename0_rect.min) - (pos2 - pos1)).length() < 0.5,
+        "Expected menu position delta {:?} to match exact cursor delta {:?}",
+        rename1_rect.min - rename0_rect.min,
+        pos2 - pos1,
     );
     harness.check_accessibility();
 
