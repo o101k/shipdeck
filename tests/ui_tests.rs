@@ -4107,5 +4107,124 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     reloaded.check_accessibility();
 }
 
+fn right_click_at(harness: &mut Harness<'_, SquadDeckApp>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+}
+
+#[test]
+fn right_click_on_sidebar_pr_card_opens_actions_menu_at_exact_cursor_position() {
+    let tmp = TempDir::new("right_click_pr_card_menu");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let id0 = harness.state().data.missions[0].id;
+    let id1 = harness.state().data.missions[1].id;
+    assert_eq!(harness.state().selected_mission_id, Some(id0));
+
+    // 1. Right-click on the selected PR card away from the 3-dots button -> opens menu at exact cursor pos
+    let card0_rect = harness
+        .get_by_label("PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Active)")
+        .rect();
+    let pos1 = egui::Pos2::new(card0_rect.left() + 34.0, card0_rect.top() + 18.0);
+    right_click_at(&mut harness, pos1);
+    harness.run();
+
+    assert!(harness.state().left_rail_state.is_menu_open());
+    assert_eq!(harness.state().left_rail_state.menu_cursor_pos, Some(pos1));
+    let menu0_rect = harness
+        .get_by_role_and_label(
+            egui::accesskit::Role::Menu,
+            "PR actions menu: Stripe webhook idempotency & replay guard",
+        )
+        .rect();
+    assert!(
+        (menu0_rect.min - pos1).length() < 1.0,
+        "Expected right-click menu top-left {:?} at exact cursor {:?}",
+        menu0_rect.min,
+        pos1,
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Duplicate")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+            .is_some()
+    );
+    harness.check_accessibility();
+
+    // Dismiss via Escape, then verify clicking the 3-dots trigger clears cursor mode
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().left_rail_state.is_menu_open());
+
+    harness
+        .get_by_label("PR actions: Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    assert!(harness.state().left_rail_state.is_menu_open());
+    assert_eq!(harness.state().left_rail_state.menu_cursor_pos, None);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    // 2. Right-click on an unselected PR card -> opens that PR's actions menu at exact cursor pos
+    let card1_rect = harness
+        .get_by_label(
+            "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, Active)",
+        )
+        .rect();
+    let pos2 = egui::Pos2::new(card1_rect.left() + 52.0, card1_rect.top() + 22.0);
+    right_click_at(&mut harness, pos2);
+    harness.run();
+
+    assert_eq!(harness.state().left_rail_state.open_menu_mission_id, Some(id1));
+    assert_eq!(harness.state().left_rail_state.menu_cursor_pos, Some(pos2));
+    assert_eq!(
+        harness.state().selected_mission_id,
+        Some(id0),
+        "Right-clicking an unselected PR card should open its menu without forcibly switching active PR"
+    );
+    let menu1_rect = harness
+        .get_by_role_and_label(
+            egui::accesskit::Role::Menu,
+            "PR actions menu: Accessible auth modal & keyboard focus trap",
+        )
+        .rect();
+    assert!(
+        (menu1_rect.min - pos2).length() < 1.0,
+        "Expected unselected PR right-click menu top-left {:?} at exact cursor {:?}",
+        menu1_rect.min,
+        pos2,
+    );
+    harness.check_accessibility();
+
+    // Delete unselected PR #1 from its right-click menu -> PR #0 remains selected
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+        .click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(!harness.state().data.missions.iter().any(|m| m.id == id1));
+    assert_eq!(harness.state().selected_mission_id, Some(id0));
+    harness.check_accessibility();
+}
+
 
 
