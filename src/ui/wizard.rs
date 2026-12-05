@@ -164,16 +164,35 @@ pub fn render_wizard(
     let mut actions = WizardActions::empty();
 
     let Some(mission_id) = selected_mission_id else {
+        let has_active_prs = data
+            .missions
+            .iter()
+            .any(|m| m.status != MissionStatus::Done);
+        let (heading, message) = if has_active_prs {
+            (
+                "No PR selected",
+                "Select a PR from the sidebar or start a new one.",
+            )
+        } else if data.missions.is_empty() {
+            ("No active PRs", "Start a new PR to get going.")
+        } else {
+            (
+                "No active PRs",
+                "All PRs are done. Start a new one or view Done in the sidebar.",
+            )
+        };
         ui.add_space(48.0);
         section_card(ui, tokens, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("No PR selected")
+                    RichText::new(heading)
                         .size(17.0)
                         .family(super::theme::semibold_family())
                         .color(tokens.text_primary),
                 );
+                ui.add_space(6.0);
+                ui.label(RichText::new(message).size(12.5).color(tokens.text_muted));
                 ui.add_space(14.0);
                 let start_resp = ui.add(
                     StyledButton::new(tokens, "+ New PR", ButtonTone::Primary)

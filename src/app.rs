@@ -115,7 +115,6 @@ impl SquadDeckApp {
                 data.missions
                     .iter()
                     .find(|m| m.status != MissionStatus::Done)
-                    .or_else(|| data.missions.first())
                     .map(|m| m.id)
             });
         data.settings.selected_mission_id = selected_mission_id;
@@ -433,7 +432,7 @@ impl SquadDeckApp {
                                             );
                                         }
                                         if let Some(origin) = w_actions.toggle_done {
-                                            self.action_toggle_done(&tokens, Some(origin));
+                                            self.action_toggle_done(&ctx, &tokens, Some(origin));
                                         }
                                         if w_actions.start_next_pr {
                                             self.open_new_pr_modal(&ctx, None);
@@ -1045,7 +1044,12 @@ impl SquadDeckApp {
             .push_toast("Full prompt copied", tokens.accent_sky);
     }
 
-    fn action_toggle_done(&mut self, tokens: &ThemeTokens, burst_origin: Option<Pos2>) {
+    fn action_toggle_done(
+        &mut self,
+        ctx: &egui::Context,
+        tokens: &ThemeTokens,
+        burst_origin: Option<Pos2>,
+    ) {
         let Some(m_id) = self.selected_mission_id else {
             return;
         };
@@ -1057,11 +1061,12 @@ impl SquadDeckApp {
         } else {
             MissionStatus::Done
         };
-        self.set_mission_status(pos, target, tokens, burst_origin);
+        self.set_mission_status(ctx, pos, target, tokens, burst_origin);
     }
 
     fn set_mission_status(
         &mut self,
+        ctx: &egui::Context,
         idx: usize,
         new_status: MissionStatus,
         tokens: &ThemeTokens,
@@ -1095,6 +1100,31 @@ impl SquadDeckApp {
                         tokens.accent_mint,
                     );
                 }
+
+                let next_active = self.data.missions[idx + 1..]
+                    .iter()
+                    .chain(self.data.missions[..idx].iter())
+                    .find(|m| m.status != MissionStatus::Done)
+                    .map(|m| (m.id, default_step_for_mission(m)));
+
+                self.left_rail_state.cancel_rename();
+                self.left_rail_state.close_menu();
+                self.wizard_state.new_extra_check.clear();
+                self.wizard_state.customize_subagents_open = false;
+                self.wizard_state.pr_squad_editor_open = false;
+                self.wizard_state.reset_step2_editors();
+
+                if let Some((next_id, next_step)) = next_active {
+                    self.set_selected_mission(Some(next_id));
+                    if self.sidebar_filter == SidebarFilter::Done {
+                        self.sidebar_filter = SidebarFilter::Active;
+                    }
+                    self.main_view = MainView::Wizard(next_step);
+                } else {
+                    self.set_selected_mission(None);
+                    self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                }
+                request_form_entry_focus(ctx);
             }
             MissionStatus::Queued | MissionStatus::Reviewing => {}
         }
@@ -1150,7 +1180,8 @@ impl SquadDeckApp {
                 self.action_copy_full_prompt(ctx, tokens, None);
             }
             PaletteAction::MarkMissionDone => {
-                self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
+                self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
+                focus_handled = true;
             }
             PaletteAction::ToggleTheme => {
                 self.data.settings.theme = self.data.settings.theme.toggle();
@@ -1332,7 +1363,7 @@ impl SquadDeckApp {
         } else if cmd_enter {
             self.action_copy_prompt_and_write(ctx, tokens, None);
         } else if cmd_d {
-            self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
+            self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
             self.left_rail_state.close_menu();
             self.open_new_pr_modal(ctx, None);

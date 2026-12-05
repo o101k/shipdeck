@@ -1594,7 +1594,8 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             "Persisted PR selection must be restored and shown selected after restart"
         );
 
-        // Navigate to Step 3 and mark PR #2 Done, then persist.
+        // Navigate to Step 3 and mark PR #2 Done -> advances directly to the next active PR (#3).
+        let third_id = harness.state().data.missions[2].id;
         harness.get_by_label("3. Prompt").click();
         harness.run();
         let done_label = format!(
@@ -1614,6 +1615,18 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
                 .status,
             MissionStatus::Done
         );
+        assert_eq!(
+            harness.state().selected_mission_id,
+            Some(third_id),
+            "Marking a PR Done should jump directly to the next active PR"
+        );
+
+        // Explicitly select the Done PR from the Done filter so Restart #2 verifies restoring it.
+        harness.get_by_label("Done 1").click();
+        harness.run();
+        harness.get_by_label(pr2_done_label).click();
+        harness.run();
+        assert_eq!(harness.state().selected_mission_id, Some(second_id));
     }
 
     // Restart #2: restoring a persisted Done PR automatically selects the Done sidebar filter
@@ -3964,6 +3977,61 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
     );
 
     harness.check_accessibility();
+}
+
+#[test]
+fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_done() {
+    let tmp = TempDir::new("mark_done_advance_and_empty");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let id0 = harness.state().data.missions[0].id;
+    let id1 = harness.state().data.missions[1].id;
+    let id2 = harness.state().data.missions[2].id;
+    assert_eq!(harness.state().selected_mission_id, Some(id0));
+
+    let done_label = format!(
+        "Mark Done  ({})",
+        squaddeck::ui::widgets::shortcut_label("D")
+    );
+
+    // 1. Mark PR #1 Done -> jumps directly to PR #2
+    harness.get_by_label(done_label.as_str()).scroll_to_me();
+    harness.run();
+    harness.get_by_label(done_label.as_str()).click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().selected_mission_id, Some(id1));
+
+    // 2. Navigate to Step 3 on PR #2 and mark Done -> jumps directly to PR #3
+    harness.get_by_label("3. Prompt").click();
+    harness.run();
+    harness.get_by_label(done_label.as_str()).scroll_to_me();
+    harness.run();
+    harness.get_by_label(done_label.as_str()).click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().selected_mission_id, Some(id2));
+
+    // 3. Navigate to Step 3 on the last active PR (#3) and mark Done -> shows empty page
+    harness.get_by_label("3. Prompt").click();
+    harness.run();
+    harness.get_by_label(done_label.as_str()).scroll_to_me();
+    harness.run();
+    harness.get_by_label(done_label.as_str()).click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().selected_mission_id, None);
+    assert!(harness.query_by_label("No active PRs").is_some());
+    assert!(
+        harness
+            .query_by_label("All PRs are done. Start a new one or view Done in the sidebar.")
+            .is_some()
+    );
+    harness.check_accessibility();
+
+    // 4. Restarting with zero active PRs stays on the empty page instead of reopening a Done PR
+    let mut reloaded = new_test_harness(&tmp);
+    reloaded.run();
+    assert_eq!(reloaded.state().selected_mission_id, None);
+    assert!(reloaded.query_by_label("No active PRs").is_some());
 }
 
 
