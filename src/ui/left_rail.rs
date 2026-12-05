@@ -4,7 +4,6 @@ use egui::{
 };
 use uuid::Uuid;
 
-use crate::mcp::daemon::ServerStatus;
 use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -91,7 +90,6 @@ pub struct LeftRailActions {
     pub request_delete: Option<DeleteRequest>,
     pub open_repos: bool,
     pub open_templates: bool,
-    pub open_mcp: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -106,8 +104,6 @@ pub fn render_left_rail(
     state: &mut LeftRailState,
     in_repos_view: bool,
     in_templates_view: bool,
-    in_mcp_view: bool,
-    mcp_status: Option<&ServerStatus>,
 ) -> LeftRailActions {
     let mut actions = LeftRailActions {
         new_pr_review: false,
@@ -117,7 +113,6 @@ pub fn render_left_rail(
         request_delete: None,
         open_repos: false,
         open_templates: false,
-        open_mcp: false,
     };
 
     if let Some(renaming_id) = state.renaming_mission_id
@@ -125,7 +120,7 @@ pub fn render_left_rail(
     {
         state.cancel_rename();
     }
-    let showing_pr_view_top = !in_repos_view && !in_templates_view && !in_mcp_view;
+    let showing_pr_view_top = !in_repos_view && !in_templates_view;
     if let Some(menu_id) = state.open_menu_mission_id
         && (!showing_pr_view_top
             || selected_mission_id != Some(menu_id)
@@ -252,8 +247,8 @@ pub fn render_left_rail(
             ui.separator();
             ui.add_space(6.0);
 
-            // Reserve space at bottom for the 3 pinned navigation buttons
-            let footer_reserve = 132.0;
+            // Reserve space at bottom for the 2 pinned navigation buttons
+            let footer_reserve = 94.0;
             let list_height = (ui.available_height() - footer_reserve).max(120.0);
 
             let filter_key = match *filter {
@@ -290,8 +285,7 @@ pub fn render_left_rail(
                                 })
                                 .collect();
 
-                            let showing_pr_view =
-                                !in_repos_view && !in_templates_view && !in_mcp_view;
+                            let showing_pr_view = !in_repos_view && !in_templates_view;
                             let displayed_mission_id =
                                 showing_pr_view.then_some(selected_mission_id).flatten();
 
@@ -439,7 +433,7 @@ pub fn render_left_rail(
 
                             for (card_idx, mission) in filtered.into_iter().enumerate() {
                                 // Show the PR as selected in the sidebar only when it is actively
-                                // displayed in the central panel (not when viewing Repos / Templates / MCP Server).
+                                // displayed in the central panel (not when viewing Repos / Templates).
                                 let is_selected = displayed_mission_id == Some(mission.id);
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
                                 let s_color = status_color(tokens, mission.status);
@@ -1100,7 +1094,7 @@ pub fn render_left_rail(
             );
 
             // 3. Pinned bottom navigation buttons in natural top-to-bottom visual & Tab order:
-            // My Repos -> My Templates -> MCP Server
+            // My Repos -> My Templates
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.separator();
@@ -1127,18 +1121,6 @@ pub fn render_left_rail(
                 {
                     state.close_menu();
                     actions.open_templates = true;
-                }
-
-                let (dot_color, dot_pulse) = match mcp_status {
-                    Some(ServerStatus::Running(_)) => (tokens.accent_mint, true),
-                    Some(ServerStatus::PortBusy(_)) => (tokens.accent_coral, true),
-                    Some(ServerStatus::Stopped) | None => (tokens.text_muted, false),
-                };
-                if nav_button_with_dot(ui, tokens, "MCP Server", in_mcp_view, dot_color, dot_pulse)
-                    .clicked()
-                {
-                    state.close_menu();
-                    actions.open_mcp = true;
                 }
             });
         });
@@ -1526,29 +1508,6 @@ fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> e
     let active_t = anim_bool(ui.ctx(), resp.id.with("nav_bar"), active, DURATION_FAST);
     if ui.is_rect_visible(resp.rect) {
         paint_left_accent_bar(ui.painter(), resp.rect, tokens.accent_primary, active_t);
-    }
-    resp
-}
-
-fn nav_button_with_dot(
-    ui: &mut Ui,
-    tokens: &ThemeTokens,
-    label: &str,
-    active: bool,
-    dot_color: Color32,
-    pulse_active: bool,
-) -> egui::Response {
-    let resp = nav_button(ui, tokens, label, active);
-    if ui.is_rect_visible(resp.rect) {
-        let press_t = anim_bool(
-            ui.ctx(),
-            resp.id.with("nav_dot_press"),
-            resp.is_pointer_button_down_on(),
-            0.075,
-        );
-        let dot_center =
-            egui::Pos2::new(resp.rect.left() + 16.0, resp.rect.center().y + press_t * 1.1);
-        paint_pulsing_status_dot(ui, dot_center, 3.8, dot_color, pulse_active);
     }
     resp
 }

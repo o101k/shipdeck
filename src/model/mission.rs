@@ -122,7 +122,7 @@ pub struct Mission {
     pub created_at: DateTime<Utc>,
     pub dispatched_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
-    /// Review reports pushed back by agents through the MCP server (oldest first).
+    /// Review reports attached to this mission (oldest first).
     #[serde(default)]
     pub reports: Vec<AgentReport>,
     /// Per-PR customizations for individual templates (keyed by `OrchestrationTemplate.id`).
@@ -673,7 +673,7 @@ impl Mission {
         }
     }
 
-    /// Human-readable label for sidebars, command palette, toasts, and MCP responses.
+    /// Human-readable label for sidebars, command palette, and toasts.
     pub fn display_label(&self, templates: &[OrchestrationTemplate], fallback: &str) -> String {
         if !self.title.trim().is_empty() {
             return self.title.trim().to_string();
@@ -752,7 +752,7 @@ impl ReportVerdict {
         }
     }
 
-    /// Parses the snake_case wire value used by the MCP tools.
+    /// Parses a snake_case verdict string.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
             "approve" | "approved" | "lgtm" => Some(Self::Approve),
@@ -899,23 +899,9 @@ pub struct AppSettings {
     pub default_sprint_minutes: u16,
     pub hide_done_in_queue: bool,
     pub missions_dir_override: Option<PathBuf>,
-    /// Launch the background MCP server (if not already running) whenever SquadDeck opens.
-    #[serde(default = "default_true")]
-    pub mcp_autostart: bool,
-    /// Localhost port for the background MCP server's Streamable HTTP endpoint.
-    #[serde(default = "default_mcp_port")]
-    pub mcp_port: u16,
     /// Persisted ID of the currently selected PR review (mission) in the sidebar.
     #[serde(default)]
     pub selected_mission_id: Option<Uuid>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_mcp_port() -> u16 {
-    crate::mcp::DEFAULT_PORT
 }
 
 impl Default for AppSettings {
@@ -929,8 +915,6 @@ impl Default for AppSettings {
             default_sprint_minutes: 15,
             hide_done_in_queue: false,
             missions_dir_override: None,
-            mcp_autostart: true,
-            mcp_port: crate::mcp::DEFAULT_PORT,
             selected_mission_id: None,
         }
     }

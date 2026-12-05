@@ -3175,7 +3175,6 @@ fn render_step3_copy(
                         let mut active_tab_rect = None;
                         let modes = [
                             (OutputTab::OneLiner, "Short Copy-Paste (Recommended)"),
-                            (OutputTab::Mcp, "Via MCP"),
                             (OutputTab::FullPrompt, "Full Prompt"),
                             (OutputTab::MissionMarkdown, "Full .md File"),
                         ];
@@ -3243,9 +3242,8 @@ fn render_step3_copy(
         // Clean Read-Only Monospace Preview Box (~210px tall) with subtle tab switch crossfade
         let tab_key = match output_tab {
             OutputTab::OneLiner => 0u64,
-            OutputTab::Mcp => 1u64,
-            OutputTab::FullPrompt => 2u64,
-            OutputTab::MissionMarkdown => 3u64,
+            OutputTab::FullPrompt => 1u64,
+            OutputTab::MissionMarkdown => 2u64,
         };
         let preview_t = transition_progress(
             ui.ctx(),
@@ -3270,7 +3268,6 @@ fn render_step3_copy(
                             .show(ui, |ui| {
                                 let mut preview_str: &str = match output_tab {
                                     OutputTab::OneLiner => &c.one_liner,
-                                    OutputTab::Mcp => &c.mcp_prompt,
                                     OutputTab::FullPrompt => &c.full_prompt,
                                     OutputTab::MissionMarkdown => &c.mission_md,
                                 };
@@ -3359,7 +3356,7 @@ fn render_step3_copy(
         }
     });
 
-    // Agent Reports card (shown when an agent has submitted reports via MCP)
+    // Agent Reports card (shown when a mission has attached reports)
     if !data.missions[m_idx].reports.is_empty() {
         ui.add_space(12.0);
         let reports_t = transition_progress(

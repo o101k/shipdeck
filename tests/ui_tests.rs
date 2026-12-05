@@ -338,32 +338,11 @@ fn command_palette_opens_filters_and_navigates() {
 }
 
 #[test]
-fn mcp_server_view_via_mcp_tab_and_agent_reports() {
-    let tmp = TempDir::new("mcp_ui");
+fn step3_agent_reports_card_renders_findings() {
+    let tmp = TempDir::new("agent_reports_ui");
     let mut harness = new_test_harness(&tmp);
 
-    // 1. Navigate to MCP Server view from left rail
-    harness.get_by_label("MCP Server").click();
-    harness.run();
-    assert_eq!(harness.state().main_view, MainView::McpServer);
-    assert!(harness.query_by_label("Background Server Status").is_some());
-    assert!(harness.query_by_label("Connect Your Agent").is_some());
-    assert!(harness.query_by_label("Live Server Logs").is_some());
-
-    // Return to active PR wizard (Step 3)
-    harness.get_by_label("<- Back to PR").click();
-    harness.run();
-    assert_eq!(
-        harness.state().main_view,
-        MainView::Wizard(WizardStep::Step3Copy)
-    );
-
-    // 2. Switch to "Via MCP" output tab
-    harness.get_by_label("Via MCP").click();
-    harness.run();
-    assert_eq!(harness.state().output_tab, OutputTab::Mcp);
-
-    // 3. Attach an AgentReport to the selected mission and verify it renders on Step 3
+    // Attach an AgentReport to the selected mission and verify it renders on Step 3
     let sel_id = harness.state().selected_mission_id.expect("selected mission");
     {
         let app = harness.state_mut();
@@ -789,11 +768,6 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
     assert!(harness.query_by_label("Color: Violet").is_some());
     harness.check_accessibility();
 
-    // MCP Server view
-    harness.get_by_label("MCP Server").click();
-    harness.run();
-    harness.check_accessibility();
-
     // Command Palette open
     harness
         .ctx
@@ -835,11 +809,11 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
         pr_cards[0],
         pr_cards[1]
     );
-    let mcp_btn_rect = harness.get_by_label("MCP Server").rect();
+    let templates_btn_rect = harness.get_by_label("My Templates (5)").rect();
     assert!(
-        mcp_btn_rect.bottom() <= harness.ctx.content_rect().bottom(),
-        "MCP Server nav button ({:?}) must stay within viewport bottom ({})",
-        mcp_btn_rect,
+        templates_btn_rect.bottom() <= harness.ctx.content_rect().bottom(),
+        "My Templates nav button ({:?}) must stay within viewport bottom ({})",
+        templates_btn_rect,
         harness.ctx.content_rect().bottom()
     );
     harness.key_press(egui::Key::Tab);
@@ -940,7 +914,7 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
         "Tab after clicking the autonomy heading should start at Autonomous, not the top bar"
     );
 
-    // 4. Left rail bottom navigation tabs strictly top-to-bottom: My Repos -> My Templates -> MCP Server.
+    // 4. Left rail bottom navigation tabs strictly top-to-bottom: My Repos -> My Templates.
     harness.get_by_label("My Repos (3)").click();
     harness.run();
     assert!(harness.get_by_label("My Repos (3)").is_focused());
@@ -950,13 +924,6 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
     assert!(
         harness.get_by_label("My Templates (5)").is_focused(),
         "Tab after My Repos should move down to My Templates"
-    );
-
-    harness.key_press(egui::Key::Tab);
-    harness.run();
-    assert!(
-        harness.get_by_label("MCP Server").is_focused(),
-        "Tab after My Templates should move down to MCP Server"
     );
 
     // 5. Right-aligned page header actions tab left-to-right: + New Template -> Duplicate -> <- Back to PR.
@@ -1225,24 +1192,6 @@ fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
         "Pressing Escape to cancel Delete Repo should restore focus to Delete Repo"
     );
 
-    // 4. Invalid MCP port validation shows inline error and returns focus to Localhost Port
-    harness.get_by_label("MCP Server").click();
-    harness.run();
-    harness.state_mut().mcp_view_state.port_input = "80".to_string();
-    harness.run();
-    harness.get_by_label("Save & Restart").click();
-    harness.run();
-    assert!(
-        harness
-            .query_by_label("Enter a valid port between 1024 and 65535.")
-            .is_some(),
-        "Invalid port should render an inline validation error"
-    );
-    assert!(
-        harness.get_by_label("Localhost Port").is_focused(),
-        "Invalid port submission should return keyboard focus to Localhost Port"
-    );
-
     harness.check_accessibility();
 }
 
@@ -1347,7 +1296,7 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
         tab_steps >= 3,
         "Segmented tab glide should animate across frames, got {tab_steps}"
     );
-    harness.get_by_label("Via MCP").click();
+    harness.get_by_label("Full .md File").click();
     harness.run();
 
     let done_label = format!(
@@ -1380,7 +1329,7 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     harness.run();
     assert!(!harness.state().command_palette.is_open);
 
-    // 5. My Repos, My Templates (agent drawer + color swatch), and MCP Server (validation shake).
+    // 5. My Repos and My Templates (agent drawer + color swatch).
     harness.get_by_label("My Repos (3)").click();
     harness.run();
     harness
@@ -1402,17 +1351,6 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     harness.run();
     harness.get_by_label("Color: Mint").click();
     harness.run();
-
-    harness.get_by_label("MCP Server").click();
-    harness.run();
-    harness.state_mut().mcp_view_state.port_input = "80".to_string();
-    harness.run();
-    harness.get_by_label("Save & Restart").click();
-    let shake_steps = harness.run();
-    assert!(
-        shake_steps >= 4,
-        "Validation error entrance + shake should animate and settle, got {shake_steps}"
-    );
 
     harness.check_accessibility();
 }
@@ -1516,13 +1454,12 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             "PR #2 must stay selected in the sidebar when focus moves into the wizard form"
         );
 
-        // Switch to My Repos, My Templates, and MCP Server:
+        // Switch to My Repos and My Templates:
         // Only the active sidebar nav button should show as selected (matching the panel),
         // while the remembered PR card is NOT shown as selected until we return to its panel.
         for (nav_label, expected_view) in [
             ("My Repos (3)", MainView::Repos),
             ("My Templates (5)", MainView::Templates),
-            ("MCP Server", MainView::McpServer),
         ] {
             harness
                 .get_by_role_and_label(egui::accesskit::Role::Button, nav_label)
@@ -1560,7 +1497,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             );
         }
 
-        // Switching sidebar filter to Done while viewing MCP Server does NOT pin a
+        // Switching sidebar filter to Done while viewing My Templates does NOT pin a
         // hidden-selected PR banner because the PR is not currently displayed in the panel.
         let pinned_label =
             "Current PR (hidden by filter): Accessible auth modal & keyboard focus trap";
@@ -1571,7 +1508,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             "Hidden-PR banner must not appear when a non-PR view is shown in the panel"
         );
 
-        // Returning via "<- Back to PR" shows PR #2 in the panel again, deselects MCP Server,
+        // Returning via "<- Back to PR" shows PR #2 in the panel again, deselects My Templates,
         // and now pins the hidden-selected PR indicator since filter is Done.
         harness.get_by_label("<- Back to PR").click();
         harness.run();
@@ -1581,11 +1518,11 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
         assert_eq!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::Button, "MCP Server")
+                .get_by_role_and_label(egui::accesskit::Role::Button, "My Templates (5)")
                 .accesskit_node()
                 .toggled(),
             Some(egui::accesskit::Toggled::False),
-            "MCP Server nav button should deselect when returning to the PR wizard"
+            "My Templates nav button should deselect when returning to the PR wizard"
         );
         let pinned = harness.get_by_label(pinned_label);
         assert_eq!(
@@ -2530,17 +2467,25 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
     );
 
     // 6. Clicking a built-in checkbox with the mouse toggles it without leaving it active-focused.
-    harness.get_by_label("MCP Server").click();
+    harness.get_by_label("My Templates (5)").click();
     harness.run();
     assert!(!is_keyboard_focus_visible(&harness.ctx));
+    harness
+        .get_all_by_label("Edit")
+        .next()
+        .expect("Edit button")
+        .click();
+    harness.run();
+    harness.get_by_label("Advanced step settings v").click();
+    harness.run();
 
-    let cb_label = "Auto-start background server when SquadDeck opens";
-    let before = harness.state().data.settings.mcp_autostart;
+    let cb_label = "Can edit files";
+    let before = harness.state().data.templates[0].steps[0].can_edit_files;
     harness.get_by_label(cb_label).scroll_to_me();
     harness.run();
     harness.get_by_label(cb_label).click();
     harness.run();
-    assert_eq!(harness.state().data.settings.mcp_autostart, !before);
+    assert_eq!(harness.state().data.templates[0].steps[0].can_edit_files, !before);
     assert!(
         !harness.get_by_label(cb_label).is_focused(),
         "Mouse-clicking a checkbox must not leave it stuck in egui's active-focus style"

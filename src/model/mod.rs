@@ -302,20 +302,18 @@ impl fmt::Display for ActiveTab {
 pub enum OutputTab {
     #[default]
     OneLiner,
-    Mcp,
     FullPrompt,
     MissionMarkdown,
 }
 
 impl OutputTab {
     pub fn all() -> &'static [Self] {
-        &[Self::OneLiner, Self::Mcp, Self::FullPrompt, Self::MissionMarkdown]
+        &[Self::OneLiner, Self::FullPrompt, Self::MissionMarkdown]
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::OneLiner => "One-Liner",
-            Self::Mcp => "Via MCP",
             Self::FullPrompt => "Full Prompt",
             Self::MissionMarkdown => "Mission .md",
         }

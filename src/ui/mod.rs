@@ -3,7 +3,6 @@ pub mod confirm_modal;
 pub mod home;
 pub mod icon;
 pub mod left_rail;
-pub mod mcp_server;
 pub mod motion;
 pub mod new_pr_modal;
 pub mod particles;
