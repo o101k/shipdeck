@@ -15,7 +15,7 @@ Any change to serialized structs or enums (`AppSettings`, `DailyStats`, `RepoPro
 - **Removing fields or enum variants / changing field types:** Treat this as a **breaking change**:
   1. Call it out explicitly to the user before making the change.
   2. Provide a backwards-compatible migration path (custom deserializer, legacy fallback, or bumping `CURRENT_SCHEMA_VERSION` with an explicit migration in `src/storage/toml_store.rs`).
-  3. Add a backwards-compatibility deserialization test in `tests/core_tests.rs` using a raw legacy TOML fixture (matching existing tests like `autonomy_levels_compile_modes_and_toml_backwards_compat` and `verification_guidance_auto_detect_and_legacy_commands_compat`).
+  3. Add a backwards-compatibility deserialization test in `tests/core_tests.rs` using a raw legacy TOML fixture (matching existing test `legacy_settings_toml_with_removed_mcp_fields_loads_cleanly`).
 - **Template variables:** Keep legacy `{{...}}` placeholders (e.g. `{{TEST_CMD}}`, `{{PR_REF}}`, `{{WORKTREE_PATH}}`) working cleanly in `src/compiler/` so older user templates do not emit raw placeholders.
 
 ### 2. Storage Safety Invariants (`src/storage/`, `src/app.rs`)
