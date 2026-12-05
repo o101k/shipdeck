@@ -5,7 +5,7 @@ use crate::model::MissionMode;
 use super::motion::{DURATION_MEDIUM, entrance_progress};
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, interactive_card_labelled_by,
+    ButtonTone, InteractiveCardStyle, StyledButton, interactive_card_labelled_by,
     request_focus_slot, restore_focus_id, right_aligned_horizontal, set_keyboard_focus_visible,
 };
 
@@ -186,27 +186,16 @@ pub fn render_new_pr_modal(
                             .idle_fill(tokens.bg_surface_elevated),
                         |ui| {
                             let title_id = ui
-                                .horizontal(|ui| {
-                                    let id = ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new("Fast Mode")
-                                                    .size(14.0)
-                                                    .family(semibold_family())
-                                                    .color(tokens.text_primary),
-                                            )
-                                            .selectable(false),
-                                        )
-                                        .id;
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            badge_pill(ui, "FAST", tokens.accent_mint);
-                                        },
-                                    );
-                                    id
-                                })
-                                .inner;
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new("Fast Mode")
+                                            .size(14.0)
+                                            .family(semibold_family())
+                                            .color(tokens.text_primary),
+                                    )
+                                    .selectable(false),
+                                )
+                                .id;
                             ui.add_space(5.0);
                             ui.add(
                                 egui::Label::new(
@@ -232,11 +221,6 @@ pub fn render_new_pr_modal(
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("←/→  Enter  Esc")
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                );
                 right_aligned_horizontal(ui, "new_pr_mode_modal_actions", |ui| {
                     if ui
                         .add(

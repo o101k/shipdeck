@@ -18,7 +18,7 @@ use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_comm
 use crate::ui::confirm_modal::{
     ConfirmDeleteOutcome, ConfirmDeleteState, DeleteTarget, render_confirm_delete_modal,
 };
-use crate::ui::home::{HomeSummary, render_home};
+use crate::ui::home::render_home;
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
 };
@@ -356,21 +356,7 @@ impl SquadDeckApp {
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                             match self.active_app {
                                 ActiveApp::Home => {
-                                    let active_prs = self
-                                        .data
-                                        .missions
-                                        .iter()
-                                        .filter(|m| m.status != MissionStatus::Done)
-                                        .count();
-                                    let summary = HomeSummary {
-                                        active_prs,
-                                        repo_count: self.data.repos.len(),
-                                        template_count: self.data.templates.len(),
-                                        cleared_today: self.data.stats.cleared_today,
-                                        daily_goal: self.data.stats.daily_goal,
-                                        last_killed_port: self.ports_state.last_killed_port,
-                                    };
-                                    let h_actions = render_home(ui, &tokens, &summary);
+                                    let h_actions = render_home(ui, &tokens);
                                     if h_actions.open_squaddeck {
                                         self.active_app = ActiveApp::SquadDeck;
                                         request_form_entry_focus(&ctx);
@@ -1055,10 +1041,8 @@ impl SquadDeckApp {
             &[tokens.accent_sky, tokens.accent_primary, tokens.accent_mint],
             22,
         );
-        self.feedback.push_toast(
-            format!("Full prompt copied (~{} tok)", compiled.approx_tokens_full),
-            tokens.accent_sky,
-        );
+        self.feedback
+            .push_toast("Full prompt copied", tokens.accent_sky);
     }
 
     fn action_toggle_done(&mut self, tokens: &ThemeTokens, burst_origin: Option<Pos2>) {

@@ -545,27 +545,17 @@ fn render_step1_repo(
                             .selected_stroke_width(1.6),
                         &format!("Select Repo: {}", repo.name),
                         |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&repo.name)
-                                            .size(14.0)
-                                            .strong()
-                                            .color(tokens.text_primary),
-                                    )
-                                    .selectable(false),
-                                );
-                                if is_selected {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            badge_pill(ui, "ACTIVE", tokens.accent_primary);
-                                        },
-                                    );
-                                }
-                            });
-                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&repo.name)
+                                        .size(14.0)
+                                        .strong()
+                                        .color(tokens.text_primary),
+                                )
+                                .selectable(false),
+                            );
                             if !repo.tech_stack.is_empty() {
+                                ui.add_space(6.0);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
                                     for tag in repo.tech_stack.iter().take(4) {
@@ -585,18 +575,19 @@ fn render_step1_repo(
                                             });
                                     }
                                 });
-                                ui.add_space(5.0);
                             }
-                            let summary = repo_verification_summary(repo);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(summary)
-                                        .size(11.5)
-                                        .color(tokens.text_muted),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
+                            if let Some(summary) = repo_verification_summary(repo) {
+                                ui.add_space(5.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(summary)
+                                            .size(11.5)
+                                            .color(tokens.text_muted),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            }
                         },
                     );
                     if pair_idx == 0 && col_idx == 0 {
@@ -1173,25 +1164,21 @@ fn render_step2_checks(
                                                     tokens.accent_sky
                                                 },
                                             );
-                                            badge_pill(ui, "PR Only", tokens.accent_mint);
                                         },
                                     );
                                 });
-                                ui.add_space(2.0);
-                                let display_desc = if desc.trim().is_empty() {
-                                    "PR-only squad"
-                                } else {
-                                    desc.as_str()
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(display_desc)
-                                            .size(11.0)
-                                            .color(tokens.text_muted),
-                                    )
-                                    .truncate()
-                                    .selectable(false),
-                                );
+                                if !desc.trim().is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(desc.as_str())
+                                                .size(11.0)
+                                                .color(tokens.text_muted),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
                             },
                         );
                         if card_resp.clicked() && mission.template_id != Some(*id) {
@@ -1297,11 +1284,6 @@ fn render_step2_checks(
                             ui.set_min_width(ui.available_width());
 
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("PR-only")
-                                        .size(11.0)
-                                        .color(tokens.text_muted),
-                                );
                                 right_aligned_horizontal(
                                     ui,
                                     ("wizard_pr_squad_delete_actions", local_id),
@@ -1989,11 +1971,6 @@ fn render_step2_checks(
                                 tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                                ui.label(
-                                    RichText::new("Add:")
-                                        .size(11.0)
-                                        .color(tokens.text_muted),
-                                );
                                 if let Some(added) = render_add_agent_buttons(
                                     ui,
                                     tokens,
@@ -2573,18 +2550,6 @@ fn render_extra_checks_section(
                         ui.add_space(6.0);
                         let mut clicked_save = false;
                         ui.horizontal(|ui| {
-                            let hint_msg = if is_multiline_or_block_markdown(
-                                &state.editing_extra_check_buf,
-                            ) {
-                                "Esc cancel"
-                            } else {
-                                "Enter save · Shift+Enter newline · Esc cancel"
-                            };
-                            ui.label(
-                                RichText::new(hint_msg)
-                                    .size(10.5)
-                                    .color(tokens.text_muted),
-                            );
                             right_aligned_horizontal(
                                 ui,
                                 ("wizard_edit_extra_check_footer", mission.id),
@@ -2809,12 +2774,6 @@ fn render_extra_checks_section(
     ui.add_space(5.0);
     let mut clicked_add = false;
     ui.horizontal(|ui| {
-        let hint_msg = if is_multiline_or_block_markdown(&state.new_extra_check) {
-            "Click Add"
-        } else {
-            "Enter add · Shift+Enter newline"
-        };
-        ui.label(RichText::new(hint_msg).size(11.0).color(tokens.text_muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let can_add = !state.new_extra_check.trim().is_empty();
             clicked_add = ui
@@ -3092,19 +3051,6 @@ fn render_step3_copy(
                         handle_horizontal_group_arrows(ui, &mode_items);
                     });
                 });
-
-            if let Some(c) = compiled {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}w · ~{} tok",
-                            c.approx_words_one_liner, c.approx_tokens_full
-                        ))
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                    );
-                });
-            }
         });
 
         ui.add_space(10.0);
@@ -3174,10 +3120,6 @@ fn render_step3_copy(
                 .last_mission_file
                 .as_deref()
                 .unwrap_or(&c.mission_file_path);
-            let file_name = displayed_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("mission.md");
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
@@ -3198,23 +3140,11 @@ fn render_step3_copy(
                             .font_size(11.5)
                             .corner_radius(7),
                     )
+                    .on_hover_text(displayed_path.display().to_string())
                     .clicked()
                 {
                     actions.copy_file_path = true;
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(file_name)
-                                .size(11.0)
-                                .monospace()
-                                .color(tokens.text_muted),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(displayed_path.display().to_string());
-                });
             });
         }
     });
@@ -3435,10 +3365,10 @@ fn render_agent_reports_card(
     });
 }
 
-fn repo_verification_summary(repo: &RepoProfile) -> String {
+fn repo_verification_summary(repo: &RepoProfile) -> Option<String> {
     let notes = repo.verification_notes.trim();
     if !notes.is_empty() {
-        return notes.to_string();
+        return Some(notes.to_string());
     }
     let mut legacy = Vec::new();
     if !repo.commands.test.trim().is_empty() {
@@ -3448,9 +3378,9 @@ fn repo_verification_summary(repo: &RepoProfile) -> String {
         legacy.push(repo.commands.lint.trim());
     }
     if !legacy.is_empty() {
-        return legacy.join(" · ");
+        return Some(legacy.join(" · "));
     }
-    "Auto-detect checks".to_string()
+    None
 }
 
 fn slugify_simple(input: &str) -> String {

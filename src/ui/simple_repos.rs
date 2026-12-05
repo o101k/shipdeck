@@ -15,7 +15,7 @@ use super::motion::{
 use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
 use super::theme::ThemeTokens;
 use super::widgets::{
-    ButtonTone, StyledButton, badge_pill, claim_focus_slot, claim_form_entry_focus,
+    ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
     consume_escape_in_workspace, enhance_standard_focus, pill_chip, request_focus_slot,
     right_aligned_horizontal, section_card,
 };
@@ -209,17 +209,12 @@ pub fn render_simple_repos(
             with_slide_fade(ui, repo_switch_t, egui::vec2(0.0, 8.0), |ui| {
             // ONE simple form for the selected repo
             section_card(ui, tokens, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Settings")
-                            .size(15.0)
-                            .strong()
-                            .color(tokens.text_primary),
-                    );
-                    if repo.is_sample {
-                        badge_pill(ui, "SAMPLE", tokens.accent_amber);
-                    }
-                });
+                ui.label(
+                    RichText::new("Settings")
+                        .size(15.0)
+                        .strong()
+                        .color(tokens.text_primary),
+                );
 
                 ui.add_space(10.0);
 
@@ -726,7 +721,7 @@ pub fn render_simple_repos(
                         let tag_resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut state.new_stack_tag)
-                                    .hint_text("+ Add tag [Enter]")
+                                    .hint_text("+ Add tag")
                                     .desired_width(130.0),
                             )
                             .labelled_by(tags_lbl.id);
@@ -982,7 +977,7 @@ pub fn render_simple_repos(
                         let path_resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut state.new_sensitive_path)
-                                    .hint_text("e.g. crates/api/src/auth/ [Enter]")
+                                    .hint_text("e.g. crates/api/src/auth/")
                                     .desired_width(240.0),
                             )
                             .labelled_by(paths_lbl.id);
@@ -1255,7 +1250,7 @@ pub fn render_simple_repos(
                         ui.label("=");
                         let val_resp = ui.add(
                             egui::TextEdit::singleline(&mut state.new_var_value)
-                                .hint_text("VALUE [Enter]")
+                                .hint_text("VALUE")
                                 .desired_width(180.0),
                         );
                         enhance_standard_focus(ui, &val_resp, 6, tokens);

@@ -431,24 +431,6 @@ pub fn render_command_palette(
                         paint_left_accent_bar(ui.painter(), gliding, tokens.accent_primary, 1.0);
                     }
                 });
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("↑↓ navigate · Enter run · Esc close")
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{}", matched.len()))
-                            .size(11.0)
-                            .color(tokens.text_muted),
-                    );
-                });
-            });
         });
 
     if modal_resp.should_close() || close_requested {

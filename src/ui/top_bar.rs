@@ -116,43 +116,33 @@ pub fn render_top_bar(
                             let mut active_accent = tokens.accent_primary;
                             let mut nav_items = Vec::with_capacity(3);
 
-                            for (label, acc_label, target_app, accent, tip) in [
-                                (
-                                    "Apps",
-                                    "Apps",
-                                    ActiveApp::Home,
-                                    tokens.accent_primary,
-                                    "Apps",
-                                ),
+                            for (label, acc_label, target_app, accent) in [
+                                ("Apps", "Apps", ActiveApp::Home, tokens.accent_primary),
                                 (
                                     "SquadDeck",
                                     "Switch to SquadDeck",
                                     ActiveApp::SquadDeck,
                                     tokens.accent_primary,
-                                    "SquadDeck",
                                 ),
                                 (
                                     "PortsConfig",
                                     "Switch to PortsConfig",
                                     ActiveApp::PortsConfig,
                                     tokens.accent_sky,
-                                    "PortsConfig",
                                 ),
                             ] {
                                 let is_active = active_app == target_app;
-                                let resp = ui
-                                    .add(
-                                        StyledButton::new(tokens, label, ButtonTone::Ghost)
-                                            .font_size(11.5)
-                                            .strong()
-                                            .selected(is_active)
-                                            .selected_accent(accent)
-                                            .managed_selected_bg(true)
-                                            .corner_radius(11)
-                                            .padding(egui::vec2(10.0, 4.0))
-                                            .accessible_label(acc_label),
-                                    )
-                                    .on_hover_text(tip);
+                                let resp = ui.add(
+                                    StyledButton::new(tokens, label, ButtonTone::Ghost)
+                                        .font_size(11.5)
+                                        .strong()
+                                        .selected(is_active)
+                                        .selected_accent(accent)
+                                        .managed_selected_bg(true)
+                                        .corner_radius(11)
+                                        .padding(egui::vec2(10.0, 4.0))
+                                        .accessible_label(acc_label),
+                                );
                                 if is_active {
                                     active_rect = Some(resp.rect);
                                     active_accent = accent;

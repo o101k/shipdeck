@@ -2,18 +2,8 @@ use egui::{CornerRadius, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke
 
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
-    InteractiveCardStyle, badge_pill, claim_form_entry_focus, handle_horizontal_group_arrows,
-    interactive_card,
+    InteractiveCardStyle, claim_form_entry_focus, handle_horizontal_group_arrows, interactive_card,
 };
-
-pub struct HomeSummary {
-    pub active_prs: usize,
-    pub repo_count: usize,
-    pub template_count: usize,
-    pub cleared_today: u32,
-    pub daily_goal: u32,
-    pub last_killed_port: Option<u16>,
-}
 
 pub struct HomeActions {
     pub open_squaddeck: bool,
@@ -29,7 +19,7 @@ impl HomeActions {
     }
 }
 
-pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> HomeActions {
+pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
     let mut actions = HomeActions::empty();
 
     ScrollArea::vertical()
@@ -54,22 +44,6 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> 
                 // Tile 1: SquadDeck
                 {
                     let ui = &mut cols[0];
-                    let pr_word = if summary.active_prs == 1 { "PR" } else { "PRs" };
-                    let footer_meta = if summary.cleared_today > 0 {
-                        format!(
-                            "{} {pr_word}  ·  {} repos  ·  {}/{}",
-                            summary.active_prs,
-                            summary.repo_count,
-                            summary.cleared_today,
-                            summary.daily_goal.max(1)
-                        )
-                    } else {
-                        format!(
-                            "{} {pr_word}  ·  {} repos  ·  {} squads",
-                            summary.active_prs, summary.repo_count, summary.template_count
-                        )
-                    };
-
                     let resp = interactive_card(
                         ui,
                         tokens,
@@ -79,19 +53,9 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> 
                             .idle_fill(tokens.bg_surface),
                         "Open SquadDeck",
                         |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(38.0, 38.0),
-                                    Sense::hover(),
-                                );
-                                paint_squaddeck_tile_icon(ui, icon_rect, tokens);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        badge_pill(ui, "PRs", tokens.accent_primary);
-                                    },
-                                );
-                            });
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                            paint_squaddeck_tile_icon(ui, icon_rect, tokens);
 
                             ui.add_space(12.0);
                             ui.add(
@@ -114,41 +78,6 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> 
                                 .truncate()
                                 .selectable(false),
                             );
-
-                            ui.add_space(10.0);
-                            ui.separator();
-                            ui.add_space(6.0);
-
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new("Open ->")
-                                                    .size(12.0)
-                                                    .family(semibold_family())
-                                                    .color(tokens.accent_primary),
-                                            )
-                                            .selectable(false),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&footer_meta)
-                                                            .size(11.5)
-                                                            .color(tokens.text_muted),
-                                                    )
-                                                    .truncate()
-                                                    .selectable(false),
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                            });
                         },
                     );
                     claim_form_entry_focus(ui, &resp);
@@ -161,11 +90,6 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> 
                 // Tile 2: PortsConfig
                 {
                     let ui = &mut cols[1];
-                    let footer_meta = match summary.last_killed_port {
-                        Some(port) => format!("Last :{port}"),
-                        None => "Local TCP".to_string(),
-                    };
-
                     let resp = interactive_card(
                         ui,
                         tokens,
@@ -175,19 +99,9 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> 
                             .idle_fill(tokens.bg_surface),
                         "Open PortsConfig",
                         |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(38.0, 38.0),
-                                    Sense::hover(),
-                                );
-                                paint_ports_tile_icon(ui, icon_rect, tokens);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        badge_pill(ui, "PORTS", tokens.accent_sky);
-                                    },
-                                );
-                            });
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                            paint_ports_tile_icon(ui, icon_rect, tokens);
 
                             ui.add_space(12.0);
                             ui.add(
@@ -210,41 +124,6 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, summary: &HomeSummary) -> 
                                 .truncate()
                                 .selectable(false),
                             );
-
-                            ui.add_space(10.0);
-                            ui.separator();
-                            ui.add_space(6.0);
-
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new("Open ->")
-                                                    .size(12.0)
-                                                    .family(semibold_family())
-                                                    .color(tokens.accent_sky),
-                                            )
-                                            .selectable(false),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&footer_meta)
-                                                            .size(11.5)
-                                                            .color(tokens.text_muted),
-                                                    )
-                                                    .truncate()
-                                                    .selectable(false),
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                            });
                         },
                     );
                     tile_items.push((resp.id, resp.enabled()));

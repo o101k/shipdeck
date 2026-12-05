@@ -235,11 +235,6 @@ pub fn render_confirm_delete_modal(
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Esc")
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                );
                 right_aligned_horizontal(ui, "confirm_delete_modal_actions", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
