@@ -122,6 +122,8 @@ pub fn begin_focus_frame(ctx: &egui::Context, command_palette_open: bool) {
             state.pending_focus_ttl -= 1;
             if state.pending_focus_ttl == 0 {
                 state.pending_focus = None;
+            } else if matches!(state.pending_focus, Some(PendingFocus::Id(_))) {
+                ctx.request_repaint();
             }
         }
     } else {
@@ -372,7 +374,7 @@ pub fn restore_focus_id(ctx: &egui::Context, target_id: egui::Id) {
     ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<FocusAnchorState>(id);
         state.pending_focus = Some(PendingFocus::Id(target_id));
-        state.pending_focus_ttl = 2;
+        state.pending_focus_ttl = 4;
         state.last_click_pos = None;
     });
     ctx.memory_mut(|m| {
