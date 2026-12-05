@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -119,9 +119,9 @@ pub struct Mission {
     pub mode: MissionMode,
     pub notes: String,
     pub last_mission_file: Option<PathBuf>,
-    pub created_at: DateTime<Utc>,
-    pub dispatched_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub dispatched_at: Option<Timestamp>,
+    pub completed_at: Option<Timestamp>,
     /// Review reports attached to this mission (oldest first).
     #[serde(default)]
     pub reports: Vec<AgentReport>,
@@ -158,7 +158,7 @@ impl Default for Mission {
             mode: MissionMode::Normal,
             notes: String::new(),
             last_mission_file: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             dispatched_at: None,
             completed_at: None,
             reports: Vec::new(),
@@ -363,7 +363,7 @@ impl Mission {
             mode: self.mode,
             notes: self.notes.clone(),
             last_mission_file: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             dispatched_at: None,
             completed_at: None,
             reports: Vec::new(),
@@ -811,7 +811,7 @@ pub struct ReportFinding {
 #[serde(default)]
 pub struct AgentReport {
     pub id: Uuid,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub agent: String,
     pub verdict: ReportVerdict,
     pub summary: String,
@@ -822,7 +822,7 @@ impl Default for AgentReport {
     fn default() -> Self {
         Self {
             id: Uuid::new_v4(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             agent: String::new(),
             verdict: ReportVerdict::Comment,
             summary: String::new(),
@@ -838,7 +838,7 @@ pub struct DailyStats {
     pub daily_goal: u32,
     pub streak_days: u32,
     pub total_cleared_all_time: u64,
-    pub last_active_date: Option<NaiveDate>,
+    pub last_active_date: Option<Date>,
 }
 
 impl Default for DailyStats {
@@ -855,12 +855,12 @@ impl Default for DailyStats {
 
 impl DailyStats {
     /// Records a completed mission on `today`, updating daily counters and streak.
-    pub fn record_completion(&mut self, today: NaiveDate) {
+    pub fn record_completion(&mut self, today: Date) {
         match self.last_active_date {
             Some(prev) if prev == today => {
                 self.cleared_today = self.cleared_today.saturating_add(1);
             }
-            Some(prev) if prev.succ_opt() == Some(today) => {
+            Some(prev) if prev.tomorrow().ok() == Some(today) => {
                 self.cleared_today = 1;
                 self.streak_days = self.streak_days.saturating_add(1);
                 self.last_active_date = Some(today);
@@ -875,12 +875,12 @@ impl DailyStats {
     }
 
     /// Resets `cleared_today` when viewing on a newer calendar day without losing streak if still unbroken.
-    pub fn refresh_for_date(&mut self, today: NaiveDate) {
+    pub fn refresh_for_date(&mut self, today: Date) {
         if let Some(prev) = self.last_active_date
             && prev != today
         {
             self.cleared_today = 0;
-            if prev.succ_opt() != Some(today) && prev < today {
+            if prev.tomorrow().ok() != Some(today) && prev < today {
                 self.streak_days = 0;
             }
         }

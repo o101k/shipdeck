@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::model::{Mission, RepoProfile};
 
@@ -35,9 +35,9 @@ pub fn sanitize_slug_segment(input: &str) -> String {
 pub fn mission_filename(
     mission: &Mission,
     repo: Option<&RepoProfile>,
-    date: DateTime<Utc>,
+    date: Timestamp,
 ) -> String {
-    let date_part = date.format("%Y-%m-%d").to_string();
+    let date_part = date.strftime("%Y-%m-%d").to_string();
 
     let repo_raw = repo
         .map(|r| {

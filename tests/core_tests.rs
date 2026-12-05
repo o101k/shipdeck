@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use chrono::{NaiveDate, TimeZone, Utc};
+use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use uuid::Uuid;
 
 use squaddeck::compiler::{compile_mission, render_agents_md};
@@ -125,7 +125,7 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
         ..Default::default()
     };
 
-    let now = Utc.with_ymd_and_hms(2026, 11, 25, 18, 0, 0).unwrap();
+    let now: Timestamp = "2026-11-25T18:00:00Z".parse().unwrap();
     let catalog = focus_chips_catalog();
     let compiled = compile_mission(
         &mission,
@@ -235,7 +235,7 @@ fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
     let tmp = TempDir::new("daily_backups");
     let manager = StorageManager::with_root(&tmp.path);
 
-    let day1 = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+    let day1 = Date::new(2026, 11, 20).unwrap();
     // Empty root has nothing to back up yet.
     assert_eq!(
         manager
@@ -272,8 +272,8 @@ fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
     );
 
     // Create 4 more daily backups with retention limit 3 -> keeps newest 3 dated snapshots.
-    for offset in 1..=4 {
-        let day = NaiveDate::from_ymd_opt(2026, 11, 20 + offset).unwrap();
+    for offset in 1_i8..=4 {
+        let day = Date::new(2026, 11, 20 + offset).unwrap();
         let created = manager
             .create_daily_backup_with_limit(day, 3)
             .expect("subsequent backup");
@@ -293,7 +293,7 @@ fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
     // Reloading an existing store automatically creates today's backup without warnings.
     let (_reloaded, reload_warnings) = manager.load_or_seed().expect("reload existing");
     assert!(reload_warnings.is_empty());
-    let today_label = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let today_label = ZonedDateTime::now().date().strftime("%Y-%m-%d").to_string();
     assert!(manager.backups_dir().join(today_label).exists());
 }
 #[test]
@@ -336,4 +336,91 @@ mcp_port = 7457
         .filter_map(Result::ok)
         .any(|e| e.file_name().to_string_lossy().contains("settings.toml.bak"));
     assert!(!has_bak, "Legacy settings.toml should not trigger a backup/reset");
+}
+
+#[test]
+fn legacy_chrono_timestamps_and_dates_in_toml_load_cleanly() {
+    let tmp = TempDir::new("legacy_chrono_compat");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let legacy_stats_toml = r#"
+schema_version = 1
+
+[data]
+cleared_today = 2
+daily_goal = 5
+streak_days = 3
+total_cleared_all_time = 10
+last_active_date = "2026-11-24"
+"#;
+    fs::write(manager.stats_path(), legacy_stats_toml).expect("write legacy stats.toml");
+
+    let legacy_missions_toml = r#"
+schema_version = 1
+
+[[data.items]]
+id = "00000005-0000-4000-8000-000000000099"
+title = "Legacy chrono mission"
+status = "Done"
+created_at = "2026-11-24T10:15:30.123456789Z"
+dispatched_at = "2026-11-24T10:20:00+00:00"
+completed_at = "2026-11-24T11:00:00Z"
+
+[[data.items.reports]]
+id = "00000006-0000-4000-8000-000000000099"
+created_at = "2026-11-24T10:45:12.5Z"
+agent = "Verifier"
+verdict = "Approve"
+summary = "Looks good"
+"#;
+    fs::write(manager.missions_index_path(), legacy_missions_toml)
+        .expect("write legacy missions.toml");
+
+    let (mut loaded, warnings) = manager
+        .load_or_seed()
+        .expect("load legacy chrono stores");
+    assert!(
+        warnings.is_empty(),
+        "Legacy chrono timestamps/dates must load cleanly without warnings, got: {warnings:?}"
+    );
+
+    assert_eq!(
+        loaded.stats.last_active_date,
+        Some(Date::new(2026, 11, 24).unwrap())
+    );
+    loaded
+        .stats
+        .record_completion(Date::new(2026, 11, 25).unwrap());
+    assert_eq!(loaded.stats.streak_days, 4);
+    assert_eq!(loaded.stats.cleared_today, 1);
+
+    assert_eq!(loaded.missions.len(), 1);
+    let m = &loaded.missions[0];
+    assert_eq!(m.title, "Legacy chrono mission");
+    assert_eq!(
+        m.created_at,
+        "2026-11-24T10:15:30.123456789Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(
+        m.dispatched_at,
+        Some("2026-11-24T10:20:00Z".parse::<Timestamp>().unwrap())
+    );
+    assert_eq!(
+        m.completed_at,
+        Some("2026-11-24T11:00:00Z".parse::<Timestamp>().unwrap())
+    );
+    assert_eq!(m.reports.len(), 1);
+    assert_eq!(
+        m.reports[0].created_at,
+        "2026-11-24T10:45:12.5Z".parse::<Timestamp>().unwrap()
+    );
+
+    let has_bak = fs::read_dir(&tmp.path)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".bak."));
+    assert!(
+        !has_bak,
+        "Legacy chrono TOML stores should not trigger a backup/reset"
+    );
 }

@@ -1,6 +1,6 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
 
@@ -71,7 +71,7 @@ impl PortsConfigState {
             Ok((port, outcome)) => {
                 self.pending_rx = None;
                 self.busy_port = None;
-                let ts = Local::now().format("%H:%M:%S").to_string();
+                let ts = ZonedDateTime::now().strftime("%H:%M:%S").to_string();
                 let (kind, message, color) = match outcome {
                     Ok(ok) => {
                         self.last_killed_port = Some(port);

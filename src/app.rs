@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use egui::{CentralPanel, Color32, Frame, Margin, Pos2};
 use uuid::Uuid;
 
@@ -104,7 +104,7 @@ impl SquadDeckApp {
         };
         let last_persisted = data.clone();
 
-        let today = Local::now().date_naive();
+        let today = ZonedDateTime::now().date();
         data.stats.refresh_for_date(today);
 
         let selected_mission_id = data
@@ -193,7 +193,7 @@ impl SquadDeckApp {
             template,
             &self.chips_catalog,
             &missions_dir,
-            Utc::now(),
+            Timestamp::now(),
         ))
     }
 
@@ -938,7 +938,7 @@ impl SquadDeckApp {
             dispatch_style: self.data.settings.default_dispatch_style,
             autonomy: self.data.settings.default_autonomy,
             mode,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             inline_repo: if mode.is_fast() {
                 Some(RepoProfile::default())
             } else {
@@ -1027,7 +1027,7 @@ impl SquadDeckApp {
                         && m.status == MissionStatus::Queued
                     {
                         m.status = MissionStatus::Dispatched;
-                        m.dispatched_at = Some(Utc::now());
+                        m.dispatched_at = Some(Timestamp::now());
                     }
                     self.dirty = true;
                 }
@@ -1100,13 +1100,13 @@ impl SquadDeckApp {
         match new_status {
             MissionStatus::Dispatched => {
                 if self.data.missions[idx].dispatched_at.is_none() {
-                    self.data.missions[idx].dispatched_at = Some(Utc::now());
+                    self.data.missions[idx].dispatched_at = Some(Timestamp::now());
                 }
             }
             MissionStatus::Done => {
-                self.data.missions[idx].completed_at = Some(Utc::now());
+                self.data.missions[idx].completed_at = Some(Timestamp::now());
                 if !was_done {
-                    self.data.stats.record_completion(Local::now().date_naive());
+                    self.data.stats.record_completion(ZonedDateTime::now().date());
                     if let Some(origin) = burst_origin {
                         self.feedback.spawn_burst(
                             origin,

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -48,7 +48,7 @@ pub fn acquire_file_lock(lock_path: &Path, timeout: Duration) -> Result<FileLock
                     file,
                     "pid={}\ncreated_at={}",
                     std::process::id(),
-                    Utc::now().to_rfc3339()
+                    Timestamp::now()
                 );
                 return Ok(FileLockGuard {
                     path: lock_path.to_path_buf(),
@@ -213,7 +213,7 @@ pub fn load_toml_safe<T: DeserializeOwned>(
 }
 
 fn backup_corrupt_file(path: &Path) -> String {
-    let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let timestamp = Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let backup_path = build_backup_path(path, &timestamp.to_string());
     match fs::rename(path, &backup_path) {
         Ok(()) => format!("Backed up corrupt file to {}", backup_path.display()),

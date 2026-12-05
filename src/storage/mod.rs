@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{Local, NaiveDate};
+use jiff::{ZonedDateTime, civil::Date};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -205,7 +205,7 @@ impl StorageManager {
     /// pruning older dated snapshots beyond `MAX_DAILY_BACKUPS`.
     pub fn create_daily_backup_if_needed(
         &self,
-        today: NaiveDate,
+        today: Date,
     ) -> Result<Option<PathBuf>, String> {
         self.create_daily_backup_with_limit(today, MAX_DAILY_BACKUPS)
     }
@@ -213,7 +213,7 @@ impl StorageManager {
     /// Like `create_daily_backup_if_needed`, with a configurable retention count.
     pub fn create_daily_backup_with_limit(
         &self,
-        today: NaiveDate,
+        today: Date,
         max_backups: usize,
     ) -> Result<Option<PathBuf>, String> {
         let existing_files: Vec<PathBuf> = self
@@ -226,7 +226,7 @@ impl StorageManager {
         }
 
         let backups_root = self.backups_dir();
-        let date_label = today.format("%Y-%m-%d").to_string();
+        let date_label = today.strftime("%Y-%m-%d").to_string();
         let target_dir = backups_root.join(&date_label);
         if target_dir.exists() {
             return Ok(None);
@@ -295,7 +295,7 @@ impl StorageManager {
         }
 
         let mut warnings = Vec::new();
-        if let Err(err) = self.create_daily_backup_if_needed(Local::now().date_naive()) {
+        if let Err(err) = self.create_daily_backup_if_needed(ZonedDateTime::now().date()) {
             warnings.push(format!("Daily backup skipped: {err}"));
         }
 
@@ -432,12 +432,12 @@ fn prune_old_daily_backups(backups_root: &Path, max_backups: usize) {
     let Ok(entries) = fs::read_dir(backups_root) else {
         return;
     };
-    let mut dated: Vec<(NaiveDate, PathBuf)> = entries
+    let mut dated: Vec<(Date, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|entry| {
             let name = entry.file_name();
-            let date = NaiveDate::parse_from_str(name.to_str()?, "%Y-%m-%d").ok()?;
+            let date = Date::strptime("%Y-%m-%d", name.to_str()?).ok()?;
             Some((date, entry.path()))
         })
         .collect();
