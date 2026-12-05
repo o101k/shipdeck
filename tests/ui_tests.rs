@@ -4032,6 +4032,25 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, None);
     assert!(reloaded.query_by_label("No active PRs").is_some());
+
+    // 5. Creating a PR while Done PRs exist and deleting that last Active PR also shows the
+    //    empty page instead of falling back to a Done PR inside the Active filter.
+    reloaded.get_all_by_label("+ New PR").next().unwrap().click();
+    reloaded.run();
+    reloaded.get_by_label("Normal Mode").click();
+    reloaded.run();
+    assert!(reloaded.state().selected_mission_id.is_some());
+    assert_eq!(reloaded.state().sidebar_filter, SidebarFilter::Active);
+
+    reloaded.get_by_label("Delete PR: New PR").click();
+    reloaded.run();
+    reloaded.get_by_label("Delete").click();
+    reloaded.run();
+    assert_eq!(reloaded.state().selected_mission_id, None);
+    assert_eq!(reloaded.state().sidebar_filter, SidebarFilter::Active);
+    assert!(reloaded.query_by_label("No active PRs").is_some());
+    assert!(reloaded.query_by_label("Show").is_none());
+    reloaded.check_accessibility();
 }
 
 

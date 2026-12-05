@@ -674,22 +674,45 @@ impl SquadDeckApp {
                 if self.left_rail_state.open_menu_mission_id == Some(mission_id) {
                     self.left_rail_state.close_menu();
                 }
-                let prev_len = self.data.missions.len();
-                self.data.missions.retain(|m| m.id != mission_id);
-                if self.data.missions.len() == prev_len {
+                let Some(removed_pos) = self.data.missions.iter().position(|m| m.id == mission_id)
+                else {
                     return;
-                }
+                };
+                self.data.missions.remove(removed_pos);
+
+                let filter = self.sidebar_filter;
+                let matches_filter = |m: &Mission| match filter {
+                    SidebarFilter::Active => m.status != MissionStatus::Done,
+                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                    SidebarFilter::All => true,
+                };
+
                 if self.selected_mission_id == Some(mission_id) {
-                    let fallback = self
-                        .data
-                        .missions
+                    let next_visible = self.data.missions[removed_pos..]
                         .iter()
-                        .find(|m| m.status != MissionStatus::Done)
-                        .or_else(|| self.data.missions.first())
-                        .map(|m| m.id);
-                    self.set_selected_mission(fallback);
+                        .chain(self.data.missions[..removed_pos].iter())
+                        .find(|m| matches_filter(m))
+                        .map(|m| (m.id, default_step_for_mission(m)));
+
+                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.customize_subagents_open = false;
+                    self.wizard_state.pr_squad_editor_open = false;
+                    self.wizard_state.reset_step2_editors();
+
+                    if let Some((next_id, next_step)) = next_visible {
+                        self.set_selected_mission(Some(next_id));
+                        if matches!(self.main_view, MainView::Wizard(_)) {
+                            self.main_view = MainView::Wizard(next_step);
+                        }
+                    } else {
+                        self.set_selected_mission(None);
+                        if matches!(self.main_view, MainView::Wizard(_)) {
+                            self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                        }
+                    }
                 }
-                if self.data.missions.is_empty() {
+                let has_visible_prs = self.data.missions.iter().any(matches_filter);
+                if !has_visible_prs {
                     request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
                 } else {
                     request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
@@ -1442,16 +1465,19 @@ impl SquadDeckApp {
         self.last_persisted.stats = new_stats.clone();
         self.data.missions = new_missions;
         self.data.stats = new_stats;
-        if self
-            .selected_mission_id
-            .is_none_or(|id| !self.data.missions.iter().any(|m| m.id == id))
+        if let Some(sel_id) = self.selected_mission_id
+            && !self.data.missions.iter().any(|m| m.id == sel_id)
         {
+            let filter = self.sidebar_filter;
             let fallback = self
                 .data
                 .missions
                 .iter()
-                .find(|m| m.status != MissionStatus::Done)
-                .or_else(|| self.data.missions.first())
+                .find(|m| match filter {
+                    SidebarFilter::Active => m.status != MissionStatus::Done,
+                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                    SidebarFilter::All => true,
+                })
                 .map(|m| m.id);
             self.set_selected_mission(fallback);
         }
