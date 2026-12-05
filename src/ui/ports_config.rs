@@ -133,7 +133,7 @@ pub fn render_ports_config(
     let mut actions = PortsConfigActions::empty();
     let is_busy = state.busy_port.is_some();
 
-    // Header: PortsConfig + badge + <- All Apps
+    // Header: PortsConfig + <- Apps
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.label(
@@ -142,15 +142,14 @@ pub fn render_ports_config(
                 .family(semibold_family())
                 .color(tokens.text_primary),
         );
-        badge_pill(ui, "DEV TOOLS", tokens.accent_sky);
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- All Apps", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "<- Apps", ButtonTone::Secondary)
                         .font_size(12.0)
                         .corner_radius(8)
-                        .min_size(egui::vec2(106.0, 32.0)),
+                        .min_size(egui::vec2(88.0, 32.0)),
                 )
                 .clicked()
             {
@@ -165,11 +164,11 @@ pub fn render_ports_config(
         .id_salt("ports_config_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // 1. Primary Kill a Port card
+            // 1. Primary Kill Port card
             section_card(ui, tokens, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Kill a Port")
+                        RichText::new("Kill Port")
                             .size(15.0)
                             .strong()
                             .color(tokens.text_primary),
@@ -180,21 +179,13 @@ pub fn render_ports_config(
                         });
                     }
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Enter a local TCP port number to find and terminate the process listening on it.",
-                    )
-                    .size(12.0)
-                    .color(tokens.text_secondary),
-                );
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let port_lbl = ui.label(
-                        RichText::new("Port Number")
+                        RichText::new("Port")
                             .size(12.5)
                             .strong()
                             .color(tokens.text_secondary),
@@ -203,7 +194,7 @@ pub fn render_ports_config(
                         .add_enabled(
                             !is_busy,
                             egui::TextEdit::singleline(&mut state.port_input)
-                                .hint_text("e.g. 3000")
+                                .hint_text("3000")
                                 .desired_width(140.0)
                                 .margin(Margin::symmetric(10, 6)),
                         )
@@ -220,7 +211,7 @@ pub fn render_ports_config(
                         && port_resp.lost_focus()
                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
-                    let btn_label = if is_busy { "Killing…" } else { "Kill Port" };
+                    let btn_label = if is_busy { "Killing…" } else { "Kill" };
                     let kill_clicked = ui
                         .add_enabled(
                             !is_busy,
@@ -232,7 +223,7 @@ pub fn render_ports_config(
                             .font_size(12.5)
                             .strong()
                             .corner_radius(8)
-                            .min_size(egui::vec2(108.0, 32.0)),
+                            .min_size(egui::vec2(86.0, 32.0)),
                         )
                         .clicked();
 
@@ -247,18 +238,12 @@ pub fn render_ports_config(
                                 state.error_trigger = state.error_trigger.wrapping_add(1).max(1);
                                 request_focus_slot(ui.ctx(), FOCUS_SLOT_PORTS_INPUT);
                                 actions.toast = Some((
-                                    "Invalid port — enter a number from 1 to 65535.".to_string(),
+                                    "Invalid port (1–65535)".to_string(),
                                     tokens.accent_coral,
                                 ));
                             }
                         }
                     }
-
-                    ui.label(
-                        RichText::new("(1–65535)")
-                            .size(11.0)
-                            .color(tokens.text_muted),
-                    );
                 });
 
                 // Validation error with smooth entrance & micro-shake
@@ -297,11 +282,6 @@ pub fn render_ports_config(
                 // Quick-fill common port pills
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    ui.label(
-                        RichText::new("Quick fill:")
-                            .size(11.5)
-                            .color(tokens.text_muted),
-                    );
                     let parsed_cur = parse_port(&state.port_input).ok();
                     for &port in COMMON_PORTS {
                         let selected = parsed_cur == Some(port);
@@ -369,13 +349,13 @@ pub fn render_ports_config(
                 }
             });
 
-            // 2. Recent Activity card (shown once there is session history)
+            // 2. History card (shown once there is session history)
             if !state.history.is_empty() {
                 ui.add_space(12.0);
                 section_card(ui, tokens, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Recent Activity")
+                            RichText::new("History")
                                 .size(15.0)
                                 .strong()
                                 .color(tokens.text_primary),

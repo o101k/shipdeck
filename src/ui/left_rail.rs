@@ -9,15 +9,15 @@ use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_rect, click_pulse,
-    entrance_progress, paint_click_ring, paint_left_accent_bar, paint_pulsing_status_dot,
-    transition_progress, with_slide_fade,
+    entrance_progress, paint_click_ring, paint_left_accent_bar, transition_progress,
+    with_slide_fade,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
-    ButtonTone, StyledButton, calm_status_label, claim_focus_slot, consume_escape_in_workspace,
+    ButtonTone, StyledButton, claim_focus_slot, consume_escape_in_workspace,
     enhance_standard_focus, finalize_interactive_response, handle_horizontal_group_arrows,
     restore_focus_id, right_aligned_horizontal, set_focus_region_bounds,
-    set_keyboard_focus_visible, shortcut_label, status_color,
+    set_keyboard_focus_visible, shortcut_label,
 };
 
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
@@ -142,16 +142,16 @@ pub fn render_left_rail(
                 .inner_margin(Margin::same(12)),
         )
         .show(ui, |ui| {
-            // 1. Primary CTA Button: + New PR Review
+            // 1. Primary CTA Button: + New PR
             let new_pr_resp = ui
                 .add(
-                    StyledButton::new(tokens, "+ New PR Review", ButtonTone::Primary)
+                    StyledButton::new(tokens, "+ New PR", ButtonTone::Primary)
                         .font_size(13.0)
                         .strong()
                         .corner_radius(9)
                         .min_size(egui::vec2(ui.available_width(), 36.0)),
                 )
-                .on_hover_text(format!("Start a new PR review ({})", shortcut_label("N")));
+                .on_hover_text(format!("New PR ({})", shortcut_label("N")));
             claim_focus_slot(ui, &new_pr_resp, FOCUS_SLOT_NEW_PR_BTN);
             if new_pr_resp.clicked() {
                 actions.new_pr_review = true;
@@ -159,9 +159,9 @@ pub fn render_left_rail(
 
             ui.add_space(12.0);
 
-            // 2. YOUR PRs header + compact filter chips (Active, Done, All)
+            // 2. PRs header + compact filter chips (Active, Done, All)
             ui.label(
-                RichText::new("YOUR PRs")
+                RichText::new("PRs")
                     .size(11.0)
                     .strong()
                     .color(tokens.text_muted),
@@ -298,39 +298,47 @@ pub fn render_left_rail(
                             });
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
-                                    sel_mission.display_label(templates, "New PR Review");
-                                let s_color = status_color(tokens, sel_mission.status);
-                                let is_live = matches!(
-                                    sel_mission.status,
-                                    MissionStatus::Dispatched | MissionStatus::Reviewing
-                                );
+                                    sel_mission.display_label(templates, "New PR");
+                                let is_open_done = sel_mission.status == MissionStatus::Done;
+                                let open_group = if is_open_done { "Done" } else { "Active" };
+                                let s_color = if is_open_done {
+                                    tokens.accent_mint
+                                } else {
+                                    tokens.accent_sky
+                                };
                                 let radius = CornerRadius::same(8);
                                 let mut prepared = Frame::new()
                                     .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.5, Color32::TRANSPARENT))
+                                    .stroke(Stroke::new(1.0, Color32::TRANSPARENT))
                                     .corner_radius(radius)
                                     .inner_margin(Margin {
-                                        left: 13,
+                                        left: 12,
                                         right: 9,
                                         top: 6,
-                                        bottom: 6,
+                                        bottom: 7,
                                     })
                                     .begin(ui);
                                 prepared
                                     .content_ui
                                     .set_min_width(prepared.content_ui.available_width());
+                                prepared.content_ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("Currently open ({open_group})"))
+                                                .size(10.0)
+                                                .strong()
+                                                .color(tokens.text_muted),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                                prepared.content_ui.add_space(4.0);
                                 prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 15.0),
                                         Sense::hover(),
                                     );
-                                    paint_pulsing_status_dot(
-                                        ui,
-                                        dot_rect.center(),
-                                        3.4,
-                                        s_color,
-                                        is_live,
-                                    );
+                                    ui.painter().circle_filled(dot_rect.center(), 3.4, s_color);
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::TOP),
                                         |ui| {
@@ -339,7 +347,7 @@ pub fn render_left_rail(
                                                     RichText::new("Show")
                                                         .size(10.5)
                                                         .strong()
-                                                        .color(tokens.accent_primary),
+                                                        .color(s_color),
                                                 )
                                                 .selectable(false),
                                             );
@@ -368,25 +376,32 @@ pub fn render_left_rail(
                                 let pressed =
                                     pin_resp.enabled() && pin_resp.is_pointer_button_down_on();
                                 let pin_tint = match (pressed, hovered, tokens.is_dark) {
-                                    (true, _, true) => 0.34,
-                                    (true, _, false) => 0.24,
-                                    (false, true, true) => 0.28,
-                                    (false, true, false) => 0.19,
-                                    (false, false, true) => 0.20,
-                                    (false, false, false) => 0.13,
+                                    (true, _, true) => 0.22,
+                                    (true, _, false) => 0.14,
+                                    (false, true, true) => 0.14,
+                                    (false, true, false) => 0.09,
+                                    (false, false, true) => 0.08,
+                                    (false, false, false) => 0.05,
                                 };
-                                prepared.frame.fill = blend_color(
-                                    tokens.bg_surface_elevated,
-                                    tokens.accent_primary,
-                                    pin_tint,
+                                let base_surface = if hovered || pressed {
+                                    tokens.bg_surface_elevated
+                                } else {
+                                    tokens.bg_surface
+                                };
+                                prepared.frame.fill = blend_color(base_surface, s_color, pin_tint);
+                                prepared.frame.stroke = Stroke::new(
+                                    1.0,
+                                    color_with_alpha(
+                                        s_color,
+                                        if hovered || pressed { 185 } else { 110 },
+                                    ),
                                 );
-                                prepared.frame.stroke = Stroke::new(1.5, tokens.accent_primary);
                                 prepared.paint(ui);
                                 paint_left_accent_bar(
                                     ui.painter(),
                                     pin_resp.rect,
-                                    tokens.accent_primary,
-                                    1.0,
+                                    s_color,
+                                    0.85,
                                 );
                                 let pin_acc_label =
                                     format!("Current PR (hidden by filter): {title_text}");
@@ -399,32 +414,33 @@ pub fn render_left_rail(
                                     )
                                 });
                                 finalize_interactive_response(ui, &pin_resp, radius, tokens, false);
-                                let pin_resp = pin_resp.on_hover_text(
-                                    "Currently selected PR is hidden by this filter — click to show it",
-                                );
+                                let pin_resp = pin_resp.on_hover_text(format!(
+                                    "Open from {open_group} — click to switch to {open_group}"
+                                ));
                                 if pin_resp.clicked() {
-                                    *filter = if sel_mission.status == MissionStatus::Done {
+                                    *filter = if is_open_done {
                                         SidebarFilter::Done
                                     } else {
                                         SidebarFilter::Active
                                     };
                                     actions.select_mission = Some(sel_mission.id);
                                 }
+                                ui.add_space(8.0);
+                                ui.separator();
                                 ui.add_space(6.0);
                             }
 
                             if filtered.is_empty() {
+                                let empty_msg = match filter {
+                                    SidebarFilter::Active => "No active PRs",
+                                    SidebarFilter::Done => "No done PRs",
+                                    SidebarFilter::All => "No PRs",
+                                };
                                 ui.add_space(20.0);
                                 ui.vertical_centered(|ui| {
                                     ui.label(
-                                        RichText::new("No PRs here yet.")
+                                        RichText::new(empty_msg)
                                             .size(12.0)
-                                            .color(tokens.text_muted),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("Click + New PR Review above to start.")
-                                            .size(11.0)
                                             .color(tokens.text_muted),
                                     );
                                 });
@@ -436,13 +452,13 @@ pub fn render_left_rail(
                                 // displayed in the central panel (not when viewing Repos / Templates).
                                 let is_selected = displayed_mission_id == Some(mission.id);
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
-                                let s_color = status_color(tokens, mission.status);
-                                let is_live_status = matches!(
-                                    mission.status,
-                                    MissionStatus::Dispatched | MissionStatus::Reviewing
-                                );
-                                let title_text =
-                                    mission.display_label(templates, "New PR Review");
+                                let is_done = mission.status == MissionStatus::Done;
+                                let s_color = if is_done {
+                                    tokens.accent_mint
+                                } else {
+                                    tokens.accent_sky
+                                };
+                                let title_text = mission.display_label(templates, "New PR");
                                 let is_fast = mission.is_fast_mode();
                                 let inline_repo_name = if is_fast {
                                     mission
@@ -454,15 +470,15 @@ pub fn render_left_rail(
                                     None
                                 };
                                 let repo_name = if is_fast {
-                                    inline_repo_name.unwrap_or("Fast mode")
+                                    inline_repo_name.unwrap_or("Fast")
                                 } else {
                                     mission
                                         .repo_id
                                         .and_then(|id| repos.iter().find(|r| r.id == id))
                                         .map(|r| r.name.as_str())
-                                        .unwrap_or("Pick repo")
+                                        .unwrap_or("No repo")
                                 };
-                                let status_text = calm_status_label(mission.status);
+                                let status_text = if is_done { "Done" } else { "Active" };
                                 let title_color = if is_selected || is_renaming {
                                     tokens.text_primary
                                 } else {
@@ -502,13 +518,7 @@ pub fn render_left_rail(
                                             egui::vec2(8.0, 14.0),
                                             Sense::hover(),
                                         );
-                                        paint_pulsing_status_dot(
-                                            ui,
-                                            dot_rect.center(),
-                                            3.6,
-                                            s_color,
-                                            is_live_status,
-                                        );
+                                        ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
                                         let edit_resp = ui.add(
                                             egui::TextEdit::singleline(&mut state.rename_buf)
                                                 .id_salt(("left_rail_pr_rename", mission.id))
@@ -586,7 +596,7 @@ pub fn render_left_rail(
 
                                     prepared.content_ui.add_space(5.0);
 
-                                    // Line 2: repo name pill + calm status label
+                                    // Line 2: repo name pill
                                     prepared.content_ui.horizontal(|ui| {
                                         Frame::new()
                                             .fill(tokens.bg_input)
@@ -609,21 +619,6 @@ pub fn render_left_rail(
                                                     .selectable(false),
                                                 );
                                             });
-
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(status_text)
-                                                            .size(10.5)
-                                                            .strong()
-                                                            .color(s_color),
-                                                    )
-                                                    .selectable(false),
-                                                );
-                                            },
-                                        );
                                     });
 
                                     let outer_rect =
@@ -677,13 +672,7 @@ pub fn render_left_rail(
                                         egui::vec2(8.0, 16.0),
                                         Sense::hover(),
                                     );
-                                    paint_pulsing_status_dot(
-                                        ui,
-                                        dot_rect.center(),
-                                        3.6,
-                                        s_color,
-                                        is_live_status,
-                                    );
+                                    ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
 
                                     if is_selected {
                                         ui.with_layout(
@@ -742,7 +731,7 @@ pub fn render_left_rail(
 
                                 prepared.content_ui.add_space(4.0);
 
-                                // Line 2: repo name pill + calm status label (To Do / Sent / Done)
+                                // Line 2: repo name pill
                                 prepared.content_ui.horizontal(|ui| {
                                     let (pill_fill, pill_stroke, pill_text_col) = if is_fast {
                                         (
@@ -815,21 +804,6 @@ pub fn render_left_rail(
                                                 );
                                             });
                                     }
-
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(status_text)
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .color(s_color),
-                                                )
-                                                .selectable(false),
-                                            );
-                                        },
-                                    );
                                 });
 
                                 let outer_rect =
@@ -1051,10 +1025,10 @@ pub fn render_left_rail(
                                                 .min_size(egui::vec2(20.0, 20.0))
                                                 .padding(egui::vec2(4.0, 2.0))
                                                 .accessible_label(format!(
-                                                    "Delete PR review: {title_text}"
+                                                    "Delete PR: {title_text}"
                                                 )),
                                         )
-                                        .on_hover_text("Delete PR review");
+                                        .on_hover_text("Delete PR");
                                     if del_resp.clicked() {
                                         delete_clicked_id = Some(del_resp.id);
                                     }
@@ -1067,9 +1041,9 @@ pub fn render_left_rail(
                                             DeleteTarget::Mission {
                                                 mission_id: mission.id,
                                             },
-                                            "Delete PR review?",
+                                            "Delete PR?",
                                             &title_text,
-                                            "This PR review, its checks, and any PR-only squads will be permanently removed.",
+                                            "Permanently removes this PR and its checks.",
                                         )
                                         .with_restore_focus(del_id),
                                     );
@@ -1094,7 +1068,7 @@ pub fn render_left_rail(
             );
 
             // 3. Pinned bottom navigation buttons in natural top-to-bottom visual & Tab order:
-            // My Repos -> My Templates
+            // Repos -> Templates
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.separator();
@@ -1102,7 +1076,7 @@ pub fn render_left_rail(
                 if nav_button(
                     ui,
                     tokens,
-                    &format!("My Repos ({})", repos.len()),
+                    &format!("Repos ({})", repos.len()),
                     in_repos_view,
                 )
                 .clicked()
@@ -1114,7 +1088,7 @@ pub fn render_left_rail(
                 if nav_button(
                     ui,
                     tokens,
-                    &format!("My Templates ({})", templates.len()),
+                    &format!("Templates ({})", templates.len()),
                     in_templates_view,
                 )
                 .clicked()
@@ -1221,7 +1195,7 @@ fn pr_actions_menu_trigger(
             );
         });
     }
-    resp.on_hover_text("PR actions (Edit name, Duplicate)")
+    resp.on_hover_text("PR actions")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1305,7 +1279,7 @@ fn render_pr_actions_menu_popup(
                         ui,
                         tokens,
                         edit_item_id,
-                        "Edit name",
+                        "Rename",
                         tokens.accent_primary,
                     )
                     .clicked()

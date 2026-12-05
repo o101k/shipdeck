@@ -5,7 +5,7 @@ use crate::model::MissionMode;
 use super::motion::{DURATION_MEDIUM, entrance_progress};
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, interactive_card_labelled_by,
+    ButtonTone, InteractiveCardStyle, StyledButton, interactive_card_labelled_by,
     request_focus_slot, restore_focus_id, right_aligned_horizontal, set_keyboard_focus_visible,
 };
 
@@ -117,32 +117,16 @@ pub fn render_new_pr_modal(
             if open_t < 0.999 {
                 ui.multiply_opacity(open_t.clamp(0.05, 1.0));
             }
-            ui.set_width(520.0);
+            ui.set_width(440.0);
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                badge_pill(ui, "NEW PR", tokens.accent_primary);
-                ui.label(
-                    RichText::new("Choose PR Mode")
-                        .size(16.5)
-                        .family(semibold_family())
-                        .color(tokens.text_primary),
-                );
-            });
-
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(
-                        "Use Normal mode for saved repos and reusable templates, or Fast mode to type requirements and agents directly.",
-                    )
-                    .size(12.5)
-                    .color(tokens.text_secondary),
-                )
-                .wrap(),
+            ui.label(
+                RichText::new("New PR")
+                    .size(16.0)
+                    .family(semibold_family())
+                    .color(tokens.text_primary),
             );
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
 
             ui.columns(2, |cols| {
                 // Card 1: Normal Mode
@@ -157,53 +141,24 @@ pub fn render_new_pr_modal(
                             .idle_fill(tokens.bg_surface_elevated),
                         |ui| {
                             let title_id = ui
-                                .horizontal(|ui| {
-                                    let id = ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new("Normal Mode")
-                                                    .size(14.0)
-                                                    .family(semibold_family())
-                                                    .color(tokens.text_primary),
-                                            )
-                                            .selectable(false),
-                                        )
-                                        .id;
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            badge_pill(ui, "STANDARD", tokens.accent_primary);
-                                        },
-                                    );
-                                    id
-                                })
-                                .inner;
-                            ui.add_space(8.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 50.0),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                "Pick a saved repo, choose or customize a squad template, and toggle focus areas.",
-                                            )
-                                            .size(12.0)
-                                            .color(tokens.text_secondary),
-                                        )
-                                        .wrap()
-                                        .selectable(false),
-                                    );
-                                },
-                            );
-                            ui.add_space(6.0);
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new("Normal Mode")
+                                            .size(14.0)
+                                            .family(semibold_family())
+                                            .color(tokens.text_primary),
+                                    )
+                                    .selectable(false),
+                                )
+                                .id;
+                            ui.add_space(5.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Saved repos & templates ->")
-                                        .size(11.5)
-                                        .family(semibold_family())
-                                        .color(tokens.accent_primary),
+                                    RichText::new("Saved repos & templates.")
+                                        .size(12.0)
+                                        .color(tokens.text_secondary),
                                 )
+                                .wrap()
                                 .selectable(false),
                             );
                             title_id
@@ -231,53 +186,24 @@ pub fn render_new_pr_modal(
                             .idle_fill(tokens.bg_surface_elevated),
                         |ui| {
                             let title_id = ui
-                                .horizontal(|ui| {
-                                    let id = ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new("Fast Mode")
-                                                    .size(14.0)
-                                                    .family(semibold_family())
-                                                    .color(tokens.text_primary),
-                                            )
-                                            .selectable(false),
-                                        )
-                                        .id;
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            badge_pill(ui, "FAST", tokens.accent_mint);
-                                        },
-                                    );
-                                    id
-                                })
-                                .inner;
-                            ui.add_space(8.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 50.0),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                "Type repo notes, requirements, and agents directly — no saved repos or templates linked.",
-                                            )
-                                            .size(12.0)
-                                            .color(tokens.text_secondary),
-                                        )
-                                        .wrap()
-                                        .selectable(false),
-                                    );
-                                },
-                            );
-                            ui.add_space(6.0);
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new("Fast Mode")
+                                            .size(14.0)
+                                            .family(semibold_family())
+                                            .color(tokens.text_primary),
+                                    )
+                                    .selectable(false),
+                                )
+                                .id;
+                            ui.add_space(5.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Direct inline forms ->")
-                                        .size(11.5)
-                                        .family(semibold_family())
-                                        .color(tokens.accent_mint),
+                                    RichText::new("Inline context, checks & agents.")
+                                        .size(12.0)
+                                        .color(tokens.text_secondary),
                                 )
+                                .wrap()
                                 .selectable(false),
                             );
                             title_id
@@ -290,23 +216,18 @@ pub fn render_new_pr_modal(
                 }
             });
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             ui.separator();
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Left/Right switch  ·  Enter confirm  ·  Esc cancel")
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                );
                 right_aligned_horizontal(ui, "new_pr_mode_modal_actions", |ui| {
                     if ui
                         .add(
                             StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
                                 .font_size(12.5)
                                 .corner_radius(8)
-                                .min_size(egui::vec2(92.0, 32.0)),
+                                .min_size(egui::vec2(84.0, 30.0)),
                         )
                         .clicked()
                     {

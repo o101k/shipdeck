@@ -79,10 +79,10 @@ pub fn render_simple_templates(
         restore_focus_id(ui.ctx(), step_edit_btn_id(TPL_STEP_ID_PREFIX, exp_id));
     }
 
-    // Header: My Templates + + New Template + Duplicate + <- Back to PR
+    // Header: Templates + + New + Duplicate + <- Back
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("My Templates")
+            RichText::new("Templates")
                 .size(20.0)
                 .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
@@ -92,11 +92,11 @@ pub fn render_simple_templates(
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "+ New Template", ButtonTone::Primary)
+                    StyledButton::new(tokens, "+ New", ButtonTone::Primary)
                         .font_size(12.0)
                         .strong()
                         .corner_radius(8)
-                        .min_size(egui::vec2(124.0, 32.0)),
+                        .min_size(egui::vec2(78.0, 32.0)),
                 )
                 .clicked()
             {
@@ -118,7 +118,7 @@ pub fn render_simple_templates(
                 state.selected_template_id = Some(id);
                 state.expanded_step_id = None;
                 actions.dirty = true;
-                actions.toast = Some(("Created new template".to_string(), tokens.accent_mint));
+                actions.toast = Some(("Template created".to_string(), tokens.accent_mint));
             }
 
             if let Some(sel_id) = state.selected_template_id
@@ -145,15 +145,15 @@ pub fn render_simple_templates(
                 state.selected_template_id = Some(new_id);
                 state.expanded_step_id = None;
                 actions.dirty = true;
-                actions.toast = Some(("Duplicated template".to_string(), tokens.accent_sky));
+                actions.toast = Some(("Template duplicated".to_string(), tokens.accent_sky));
             }
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
                         .font_size(12.0)
                         .corner_radius(8)
-                        .min_size(egui::vec2(110.0, 32.0)),
+                        .min_size(egui::vec2(84.0, 32.0)),
                 )
                 .clicked()
             {
@@ -216,11 +216,11 @@ pub fn render_simple_templates(
             with_slide_fade(ui, tpl_switch_t, egui::vec2(0.0, 8.0), |ui| {
                 let tpl = &mut data.templates[tpl_idx];
 
-                // Template Name & 1-line Description
+                // Template Name & Description
                 section_card(ui, tokens, |ui| {
                     ui.columns(2, |cols| {
                         let name_lbl = cols[0].label(
-                            RichText::new("Template Name")
+                            RichText::new("Name")
                                 .size(12.0)
                                 .strong()
                                 .color(tokens.text_secondary),
@@ -240,7 +240,7 @@ pub fn render_simple_templates(
                         }
 
                         let desc_lbl = cols[1].label(
-                            RichText::new("1-line Description")
+                            RichText::new("Description")
                                 .size(12.0)
                                 .strong()
                                 .color(tokens.text_secondary),
@@ -259,22 +259,14 @@ pub fn render_simple_templates(
                         }
                     });
 
-                    ui.add_space(14.0);
+                    ui.add_space(12.0);
                     ui.label(
-                        RichText::new("Agents in this Template")
+                        RichText::new("Agents")
                             .size(13.5)
                             .strong()
                             .color(tokens.text_primary),
                     );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(
-                            "Click any agent to edit what it checks, or adjust its wave.",
-                        )
-                        .size(11.5)
-                        .color(tokens.text_muted),
-                    );
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
 
                     let step_outcome = render_squad_steps_list(
                         ui,
@@ -288,7 +280,7 @@ pub fn render_simple_templates(
                         &StepListConfig {
                             id_prefix: TPL_STEP_ID_PREFIX,
                             focus_slot_agent_name: FOCUS_SLOT_AGENT_NAME,
-                            empty_message: "No agents in this template yet.",
+                            empty_message: "No agents yet.",
                         },
                     );
                     if step_outcome.dirty {
@@ -303,7 +295,7 @@ pub fn render_simple_templates(
                                 },
                                 "Delete agent?",
                                 del.step_name,
-                                "This agent will be removed from the template and any PR customizations for it will be cleared.",
+                                "Removes this agent from the template.",
                             )
                             .with_restore_focus(del.trigger_id),
                         );
@@ -314,7 +306,7 @@ pub fn render_simple_templates(
 
                     ui.add_space(8.0);
 
-                    // Clean Add Bar: + Add Preset Agent v + + Add Custom Agent
+                    // Clean Add Bar
                     let next_wave = tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
@@ -345,7 +337,7 @@ pub fn render_simple_templates(
                                     .font_size(11.5)
                                     .corner_radius(7),
                                 )
-                                .on_disabled_hover_text("At least one template is required.");
+                                .on_disabled_hover_text("Keep at least one template.");
                             claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_TPL);
                             if del_resp.clicked() {
                                 actions.request_delete = Some(
@@ -355,7 +347,7 @@ pub fn render_simple_templates(
                                         },
                                         "Delete template?",
                                         &tpl.name,
-                                        "Any PRs using this template will switch to another template. This cannot be undone.",
+                                        "PRs using it switch to another template.",
                                     )
                                     .with_restore_focus(del_resp.id)
                                     .with_restore_focus_slot(FOCUS_SLOT_DELETE_TPL),

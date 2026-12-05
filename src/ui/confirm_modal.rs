@@ -4,8 +4,7 @@ use uuid::Uuid;
 use super::motion::{DURATION_MEDIUM, entrance_progress};
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, StyledButton, badge_pill, request_focus_slot, restore_focus_id,
-    right_aligned_horizontal,
+    ButtonTone, StyledButton, request_focus_slot, restore_focus_id, right_aligned_horizontal,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,18 +187,14 @@ pub fn render_confirm_delete_modal(
             if open_t < 0.999 {
                 ui.multiply_opacity(open_t.clamp(0.05, 1.0));
             }
-            ui.set_width(420.0);
+            ui.set_width(390.0);
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                badge_pill(ui, "CONFIRM DELETE", tokens.accent_coral);
-                ui.label(
-                    RichText::new(&req.title)
-                        .size(16.0)
-                        .family(semibold_family())
-                        .color(tokens.text_primary),
-                );
-            });
+            ui.label(
+                RichText::new(&req.title)
+                    .size(16.0)
+                    .family(semibold_family())
+                    .color(tokens.text_primary),
+            );
 
             let preview = summarize_item_preview(&req.item_label, 180);
             if !preview.is_empty() {
@@ -224,27 +219,22 @@ pub fn render_confirm_delete_modal(
             }
 
             if !req.description.trim().is_empty() {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(req.description.trim())
-                            .size(12.5)
+                            .size(12.0)
                             .color(tokens.text_secondary),
                     )
                     .wrap(),
                 );
             }
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             ui.separator();
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Esc to cancel")
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                );
                 right_aligned_horizontal(ui, "confirm_delete_modal_actions", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
@@ -252,7 +242,7 @@ pub fn render_confirm_delete_modal(
                         StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
                             .font_size(12.5)
                             .corner_radius(8)
-                            .min_size(egui::vec2(92.0, 32.0)),
+                            .min_size(egui::vec2(84.0, 30.0)),
                     );
                     cancel_id = Some(cancel_resp.id);
                     if state.just_opened {
@@ -266,13 +256,13 @@ pub fn render_confirm_delete_modal(
                     let confirm_resp = ui.add(
                         StyledButton::new(
                             tokens,
-                            "Confirm Delete",
+                            "Delete",
                             ButtonTone::SolidAccent(tokens.accent_coral),
                         )
                         .font_size(12.5)
                         .strong()
                         .corner_radius(8)
-                        .min_size(egui::vec2(132.0, 32.0)),
+                        .min_size(egui::vec2(96.0, 30.0)),
                     );
                     confirm_id = Some(confirm_resp.id);
                     if confirm_resp.clicked() {

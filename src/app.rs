@@ -18,7 +18,7 @@ use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_comm
 use crate::ui::confirm_modal::{
     ConfirmDeleteOutcome, ConfirmDeleteState, DeleteTarget, render_confirm_delete_modal,
 };
-use crate::ui::home::{HomeSummary, render_home};
+use crate::ui::home::render_home;
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
 };
@@ -115,7 +115,6 @@ impl SquadDeckApp {
                 data.missions
                     .iter()
                     .find(|m| m.status != MissionStatus::Done)
-                    .or_else(|| data.missions.first())
                     .map(|m| m.id)
             });
         data.settings.selected_mission_id = selected_mission_id;
@@ -356,21 +355,7 @@ impl SquadDeckApp {
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                             match self.active_app {
                                 ActiveApp::Home => {
-                                    let active_prs = self
-                                        .data
-                                        .missions
-                                        .iter()
-                                        .filter(|m| m.status != MissionStatus::Done)
-                                        .count();
-                                    let summary = HomeSummary {
-                                        active_prs,
-                                        repo_count: self.data.repos.len(),
-                                        template_count: self.data.templates.len(),
-                                        cleared_today: self.data.stats.cleared_today,
-                                        daily_goal: self.data.stats.daily_goal,
-                                        last_killed_port: self.ports_state.last_killed_port,
-                                    };
-                                    let h_actions = render_home(ui, &tokens, &summary);
+                                    let h_actions = render_home(ui, &tokens);
                                     if h_actions.open_squaddeck {
                                         self.active_app = ActiveApp::SquadDeck;
                                         request_form_entry_focus(&ctx);
@@ -442,12 +427,12 @@ impl SquadDeckApp {
                                             let p = c.mission_file_path.display().to_string();
                                             self.copy_text_safe(&ctx, &p);
                                             self.feedback.push_toast(
-                                                "Copied .md file path",
+                                                "Path copied",
                                                 tokens.accent_sky,
                                             );
                                         }
                                         if let Some(origin) = w_actions.toggle_done {
-                                            self.action_toggle_done(&tokens, Some(origin));
+                                            self.action_toggle_done(&ctx, &tokens, Some(origin));
                                         }
                                         if w_actions.start_next_pr {
                                             self.open_new_pr_modal(&ctx, None);
@@ -596,7 +581,7 @@ impl SquadDeckApp {
             };
             self.dirty = true;
             self.feedback.push_toast(
-                format!("Daily goal set to {} PRs", self.data.stats.daily_goal),
+                format!("Goal: {} PRs", self.data.stats.daily_goal),
                 tokens.accent_mint,
             );
         }
@@ -655,9 +640,9 @@ impl SquadDeckApp {
             m.title = new_title.clone();
             self.dirty = true;
             let msg = if new_title.is_empty() {
-                "Cleared custom PR name".to_string()
+                "PR name cleared".to_string()
             } else {
-                format!("Renamed PR to \"{new_title}\"")
+                format!("Renamed: {new_title}")
             };
             self.feedback.push_toast(msg, tokens.accent_primary);
         }
@@ -689,29 +674,51 @@ impl SquadDeckApp {
                 if self.left_rail_state.open_menu_mission_id == Some(mission_id) {
                     self.left_rail_state.close_menu();
                 }
-                let prev_len = self.data.missions.len();
-                self.data.missions.retain(|m| m.id != mission_id);
-                if self.data.missions.len() == prev_len {
+                let Some(removed_pos) = self.data.missions.iter().position(|m| m.id == mission_id)
+                else {
                     return;
-                }
+                };
+                self.data.missions.remove(removed_pos);
+
+                let filter = self.sidebar_filter;
+                let matches_filter = |m: &Mission| match filter {
+                    SidebarFilter::Active => m.status != MissionStatus::Done,
+                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                    SidebarFilter::All => true,
+                };
+
                 if self.selected_mission_id == Some(mission_id) {
-                    let fallback = self
-                        .data
-                        .missions
+                    let next_visible = self.data.missions[removed_pos..]
                         .iter()
-                        .find(|m| m.status != MissionStatus::Done)
-                        .or_else(|| self.data.missions.first())
-                        .map(|m| m.id);
-                    self.set_selected_mission(fallback);
+                        .chain(self.data.missions[..removed_pos].iter())
+                        .find(|m| matches_filter(m))
+                        .map(|m| (m.id, default_step_for_mission(m)));
+
+                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.customize_subagents_open = false;
+                    self.wizard_state.pr_squad_editor_open = false;
+                    self.wizard_state.reset_step2_editors();
+
+                    if let Some((next_id, next_step)) = next_visible {
+                        self.set_selected_mission(Some(next_id));
+                        if matches!(self.main_view, MainView::Wizard(_)) {
+                            self.main_view = MainView::Wizard(next_step);
+                        }
+                    } else {
+                        self.set_selected_mission(None);
+                        if matches!(self.main_view, MainView::Wizard(_)) {
+                            self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                        }
+                    }
                 }
-                if self.data.missions.is_empty() {
+                let has_visible_prs = self.data.missions.iter().any(matches_filter);
+                if !has_visible_prs {
                     request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
                 } else {
                     request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
                 }
                 self.dirty = true;
-                self.feedback
-                    .push_toast("Removed PR review", tokens.accent_coral);
+                self.feedback.push_toast("PR deleted", tokens.accent_coral);
             }
             DeleteTarget::ExtraCheck { mission_id, index } => {
                 if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
@@ -723,7 +730,7 @@ impl SquadDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Removed PR check", tokens.accent_coral);
+                        .push_toast("Check removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::LocalSquad {
@@ -744,7 +751,7 @@ impl SquadDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Deleted PR-only squad", tokens.accent_coral);
+                        .push_toast("Squad deleted", tokens.accent_coral);
                 }
             }
             DeleteTarget::LocalSquadStep {
@@ -798,7 +805,7 @@ impl SquadDeckApp {
                 request_form_entry_focus(ctx);
                 self.dirty = true;
                 self.feedback
-                    .push_toast("Deleted template", tokens.accent_coral);
+                    .push_toast("Template deleted", tokens.accent_coral);
             }
             DeleteTarget::TemplateStep {
                 template_id,
@@ -845,7 +852,7 @@ impl SquadDeckApp {
                 request_form_entry_focus(ctx);
                 self.dirty = true;
                 self.feedback
-                    .push_toast("Deleted repo", tokens.accent_coral);
+                    .push_toast("Repo deleted", tokens.accent_coral);
             }
             DeleteTarget::RepoTechTag { repo_id, index } => {
                 if let Some(r) = self.data.repos.iter_mut().find(|r| r.id == repo_id)
@@ -863,7 +870,7 @@ impl SquadDeckApp {
                         }
                     }
                     self.dirty = true;
-                    self.feedback.push_toast("Removed tag", tokens.accent_coral);
+                    self.feedback.push_toast("Tag removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::RepoSensitivePath { repo_id, index } => {
@@ -883,7 +890,7 @@ impl SquadDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Removed sensitive path", tokens.accent_coral);
+                        .push_toast("Path removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::RepoCustomVar { repo_id, index } => {
@@ -903,8 +910,7 @@ impl SquadDeckApp {
                         }
                     }
                     self.dirty = true;
-                    self.feedback
-                        .push_toast("Removed custom variable", tokens.accent_coral);
+                    self.feedback.push_toast("Var removed", tokens.accent_coral);
                 }
             }
         }
@@ -956,13 +962,9 @@ impl SquadDeckApp {
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         if mode.is_fast() {
-            self.feedback.push_toast(
-                "Started new Fast Mode PR — fill context, requirements & agents directly",
-                tokens.accent_mint,
-            );
+            self.feedback.push_toast("New Fast PR", tokens.accent_mint);
         } else {
-            self.feedback
-                .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
+            self.feedback.push_toast("New PR", tokens.accent_sky);
         }
     }
 
@@ -988,10 +990,8 @@ impl SquadDeckApp {
         self.wizard_state.reset_step2_editors();
         self.main_view = MainView::Wizard(target_step);
         self.dirty = true;
-        self.feedback.push_toast(
-            format!("Duplicated PR \"{dup_title}\""),
-            tokens.accent_sky,
-        );
+        self.feedback
+            .push_toast(format!("Duplicated: {dup_title}"), tokens.accent_sky);
         Some(new_id)
     }
 
@@ -1037,10 +1037,8 @@ impl SquadDeckApp {
                     &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
                     28,
                 );
-                self.feedback.push_toast(
-                    "Copied! Paste it into your agent now.",
-                    tokens.accent_primary,
-                );
+                self.feedback
+                    .push_toast("Prompt copied", tokens.accent_primary);
             }
             Err(err) => {
                 self.feedback
@@ -1065,13 +1063,16 @@ impl SquadDeckApp {
             &[tokens.accent_sky, tokens.accent_primary, tokens.accent_mint],
             22,
         );
-        self.feedback.push_toast(
-            format!("Copied Full Prompt (~{} tokens)", compiled.approx_tokens_full),
-            tokens.accent_sky,
-        );
+        self.feedback
+            .push_toast("Full prompt copied", tokens.accent_sky);
     }
 
-    fn action_toggle_done(&mut self, tokens: &ThemeTokens, burst_origin: Option<Pos2>) {
+    fn action_toggle_done(
+        &mut self,
+        ctx: &egui::Context,
+        tokens: &ThemeTokens,
+        burst_origin: Option<Pos2>,
+    ) {
         let Some(m_id) = self.selected_mission_id else {
             return;
         };
@@ -1083,11 +1084,12 @@ impl SquadDeckApp {
         } else {
             MissionStatus::Done
         };
-        self.set_mission_status(pos, target, tokens, burst_origin);
+        self.set_mission_status(ctx, pos, target, tokens, burst_origin);
     }
 
     fn set_mission_status(
         &mut self,
+        ctx: &egui::Context,
         idx: usize,
         new_status: MissionStatus,
         tokens: &ThemeTokens,
@@ -1114,13 +1116,38 @@ impl SquadDeckApp {
                     }
                     self.feedback.push_toast(
                         format!(
-                            "PR Done! {}/{} today",
+                            "Done · {}/{} today",
                             self.data.stats.cleared_today,
                             self.data.stats.daily_goal.max(1)
                         ),
                         tokens.accent_mint,
                     );
                 }
+
+                let next_active = self.data.missions[idx + 1..]
+                    .iter()
+                    .chain(self.data.missions[..idx].iter())
+                    .find(|m| m.status != MissionStatus::Done)
+                    .map(|m| (m.id, default_step_for_mission(m)));
+
+                self.left_rail_state.cancel_rename();
+                self.left_rail_state.close_menu();
+                self.wizard_state.new_extra_check.clear();
+                self.wizard_state.customize_subagents_open = false;
+                self.wizard_state.pr_squad_editor_open = false;
+                self.wizard_state.reset_step2_editors();
+
+                if let Some((next_id, next_step)) = next_active {
+                    self.set_selected_mission(Some(next_id));
+                    if self.sidebar_filter == SidebarFilter::Done {
+                        self.sidebar_filter = SidebarFilter::Active;
+                    }
+                    self.main_view = MainView::Wizard(next_step);
+                } else {
+                    self.set_selected_mission(None);
+                    self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                }
+                request_form_entry_focus(ctx);
             }
             MissionStatus::Queued | MissionStatus::Reviewing => {}
         }
@@ -1176,7 +1203,8 @@ impl SquadDeckApp {
                 self.action_copy_full_prompt(ctx, tokens, None);
             }
             PaletteAction::MarkMissionDone => {
-                self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
+                self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
+                focus_handled = true;
             }
             PaletteAction::ToggleTheme => {
                 self.data.settings.theme = self.data.settings.theme.toggle();
@@ -1195,7 +1223,7 @@ impl SquadDeckApp {
                         AutonomyLevel::Strict => tokens.accent_amber,
                     };
                     self.feedback
-                        .push_toast(format!("Agent freedom: {}", next.label()), accent);
+                        .push_toast(format!("Autonomy: {}", next.label()), accent);
                 } else {
                     self.feedback
                         .push_toast("Select a PR first", tokens.accent_amber);
@@ -1205,9 +1233,9 @@ impl SquadDeckApp {
                 self.sprint_running = !self.sprint_running;
                 self.sprint_last_tick = Instant::now();
                 let msg = if self.sprint_running {
-                    "Focus Sprint started"
+                    "Sprint started"
                 } else {
-                    "Focus Sprint paused"
+                    "Sprint paused"
                 };
                 self.feedback.push_toast(msg, tokens.accent_sky);
             }
@@ -1234,19 +1262,19 @@ impl SquadDeckApp {
                         22,
                     );
                     self.feedback.push_toast(
-                        format!("Copied AGENTS.md for {}", repo.name),
+                        format!("Copied AGENTS.md ({})", repo.name),
                         tokens.accent_mint,
                     );
                 } else {
                     self.feedback
-                        .push_toast("No repo selected to export", tokens.accent_amber);
+                        .push_toast("No repo selected", tokens.accent_amber);
                 }
             }
             PaletteAction::RestoreSamplePresets => {
                 crate::presets::merge_sample_presets(&mut self.data);
                 self.dirty = true;
                 self.feedback
-                    .push_toast("Restored sample presets", tokens.accent_sky);
+                    .push_toast("Samples restored", tokens.accent_sky);
             }
             PaletteAction::GoToRepos => {
                 self.active_app = ActiveApp::SquadDeck;
@@ -1280,10 +1308,8 @@ impl SquadDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     if m.is_fast_mode() {
-                        self.feedback.push_toast(
-                            "Fast Mode PRs do not link saved repos",
-                            tokens.accent_amber,
-                        );
+                        self.feedback
+                            .push_toast("Fast PRs use inline repo", tokens.accent_amber);
                     } else {
                         m.repo_id = Some(repo_id);
                         self.dirty = true;
@@ -1296,10 +1322,8 @@ impl SquadDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     if m.is_fast_mode() {
-                        self.feedback.push_toast(
-                            "Fast Mode PRs do not link saved templates",
-                            tokens.accent_amber,
-                        );
+                        self.feedback
+                            .push_toast("Fast PRs use inline squad", tokens.accent_amber);
                     } else {
                         m.template_id = Some(tpl_id);
                         self.wizard_state.pr_squad_editor_open = false;
@@ -1362,7 +1386,7 @@ impl SquadDeckApp {
         } else if cmd_enter {
             self.action_copy_prompt_and_write(ctx, tokens, None);
         } else if cmd_d {
-            self.action_toggle_done(tokens, Some(ctx.content_rect().center()));
+            self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
             self.left_rail_state.close_menu();
             self.open_new_pr_modal(ctx, None);
@@ -1398,10 +1422,7 @@ impl SquadDeckApp {
                 &[tokens.accent_amber, tokens.accent_mint, tokens.accent_primary],
                 36,
             );
-            self.feedback.push_toast(
-                "Focus Sprint complete! Ship or take a breather.",
-                tokens.accent_mint,
-            );
+            self.feedback.push_toast("Sprint done", tokens.accent_mint);
         }
     }
 
@@ -1427,7 +1448,7 @@ impl SquadDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || nm.display_label(&self.data.templates, "PR review");
+                let label = || nm.display_label(&self.data.templates, "PR");
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }
@@ -1444,30 +1465,29 @@ impl SquadDeckApp {
         self.last_persisted.stats = new_stats.clone();
         self.data.missions = new_missions;
         self.data.stats = new_stats;
-        if self
-            .selected_mission_id
-            .is_none_or(|id| !self.data.missions.iter().any(|m| m.id == id))
+        if let Some(sel_id) = self.selected_mission_id
+            && !self.data.missions.iter().any(|m| m.id == sel_id)
         {
+            let filter = self.sidebar_filter;
             let fallback = self
                 .data
                 .missions
                 .iter()
-                .find(|m| m.status != MissionStatus::Done)
-                .or_else(|| self.data.missions.first())
+                .find(|m| match filter {
+                    SidebarFilter::Active => m.status != MissionStatus::Done,
+                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                    SidebarFilter::All => true,
+                })
                 .map(|m| m.id);
             self.set_selected_mission(fallback);
         }
 
         if let Some(title) = new_report_title {
-            self.feedback.push_toast(
-                format!("New agent report received for {title}"),
-                tokens.accent_sky,
-            );
+            self.feedback
+                .push_toast(format!("Report: {title}"), tokens.accent_sky);
         } else if let Some(title) = newly_done_title {
-            self.feedback.push_toast(
-                format!("Agent marked {title} Done"),
-                tokens.accent_mint,
-            );
+            self.feedback
+                .push_toast(format!("Done: {title}"), tokens.accent_mint);
         }
     }
 
@@ -1545,7 +1565,7 @@ impl SquadDeckApp {
                     }
                     if merged_reports > 0 {
                         self.feedback.push_toast(
-                            format!("Merged {merged_reports} new agent report(s) before saving"),
+                            format!("Merged {merged_reports} report(s)"),
                             tokens.accent_sky,
                         );
                     }
