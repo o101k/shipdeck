@@ -63,11 +63,11 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
 }
 
 fn start_normal_pr(harness: &mut Harness<'_, SquadDeckApp>) {
-    harness.get_by_label("+ New PR Review").click();
+    harness.get_by_label("+ New PR").click();
     harness.run();
     assert!(
         harness.state().new_pr_modal.is_open(),
-        "Clicking + New PR Review must open the PR mode confirmation modal"
+        "Clicking + New PR must open the PR mode confirmation modal"
     );
     harness.get_by_label("Normal Mode").click();
     harness.run();
@@ -75,11 +75,11 @@ fn start_normal_pr(harness: &mut Harness<'_, SquadDeckApp>) {
 }
 
 fn start_fast_pr(harness: &mut Harness<'_, SquadDeckApp>) {
-    harness.get_by_label("+ New PR Review").click();
+    harness.get_by_label("+ New PR").click();
     harness.run();
     assert!(
         harness.state().new_pr_modal.is_open(),
-        "Clicking + New PR Review must open the PR mode confirmation modal"
+        "Clicking + New PR must open the PR mode confirmation modal"
     );
     harness.get_by_label("Fast Mode").click();
     harness.run();
@@ -109,7 +109,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     harness.run();
     assert_eq!(harness.state().data.settings.theme, ThemeMode::Dark);
 
-    // 1. Click + New PR Review -> choose Normal Mode -> starts fresh mission on Step 1: Pick Repo
+    // 1. Click + New PR -> choose Normal Mode -> starts fresh mission on Step 1: Pick Repo
     let initial_missions = harness.state().data.missions.len();
     start_normal_pr(&mut harness);
     assert_eq!(harness.state().data.missions.len(), initial_missions + 1);
@@ -117,7 +117,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step1Repo)
     );
-    assert!(harness.query_by_label("Which repo is this PR in?").is_some());
+    assert!(harness.query_by_label("Select Repo").is_some());
 
     let new_mission_id = harness.state().selected_mission_id.expect("new mission");
 
@@ -139,7 +139,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step2Checks)
     );
-    assert!(harness.query_by_label("What should your agent check?").is_some());
+    assert!(harness.query_by_label("Checks & Squad").is_some());
 
     // 2. Step 2: Pick template, toggle Focus Chips, add Extra Check, mute a subagent, advance to Step 3
     harness
@@ -163,11 +163,11 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
 
     // Expand subagent customization and turn one agent Off
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .click();
     harness.run();
     harness
@@ -183,10 +183,10 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         .click();
     harness.run();
 
-    let next_gen = harness.get_by_label("Next: Generate Prompt ->");
+    let next_gen = harness.get_by_label("Next: Prompt ->");
     next_gen.scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.get_by_label("Next: Prompt ->").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -194,7 +194,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     );
     assert!(
         harness
-            .query_by_label("Ready! Copy & Paste to Your Agent")
+            .query_by_label("Prompt")
             .is_some()
     );
 
@@ -230,15 +230,15 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     harness.get_by_label("Guided").click();
     harness.run();
 
-    harness.get_by_label("Full Prompt").click();
+    harness.get_by_label("Full").click();
     harness.run();
     assert_eq!(harness.state().output_tab, OutputTab::FullPrompt);
-    harness.get_by_label("Short Copy-Paste (Recommended)").click();
+    harness.get_by_label("Short").click();
     harness.run();
     assert_eq!(harness.state().output_tab, OutputTab::OneLiner);
 
     let copy_label = format!(
-        "Copy Prompt for My Agent  ({})",
+        "Copy Prompt  ({})",
         squaddeck::ui::widgets::shortcut_label("Enter")
     );
     harness.get_by_label(copy_label.as_str()).click();
@@ -258,7 +258,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     }
 
     let done_label = format!(
-        "Mark PR Done  ({})",
+        "Mark Done  ({})",
         squaddeck::ui::widgets::shortcut_label("D")
     );
     harness.get_by_label(done_label.as_str()).click();
@@ -278,10 +278,10 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     assert_eq!(harness.state().data.stats.streak_days, 1);
 
     // 4. Visit My Repos & verify streamlined form (no Default Base Branch / Local Folder in main form)
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Repos);
-    assert!(harness.query_by_label("Repository Settings").is_some());
+    assert!(harness.query_by_label("Settings").is_some());
     assert!(harness.query_by_label("Default Base Branch").is_none());
 
     harness.get_by_label("+ UI/E2E smoke").click();
@@ -292,7 +292,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
             .contains("UI/E2E smoke")
     );
 
-    harness.get_by_label("<- Back to PR").click();
+    harness.get_by_label("<- Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -300,12 +300,12 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     );
 
     // 5. Visit My Templates & test Back to PR
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
-    assert!(harness.query_by_label("Agents in this Template").is_some());
+    assert!(harness.query_by_label("Agents").is_some());
 
-    harness.get_by_label("<- Back to PR").click();
+    harness.get_by_label("<- Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -330,7 +330,7 @@ fn command_palette_opens_filters_and_navigates() {
 
     harness.state_mut().command_palette.query = "repos".to_string();
     harness.step();
-    assert!(harness.query_by_label("Open My Repos").is_some());
+    assert!(harness.query_by_label("Repos").is_some());
 
     harness.key_press(egui::Key::Escape);
     harness.run();
@@ -363,7 +363,7 @@ fn step3_agent_reports_card_renders_findings() {
     }
     harness.run();
 
-    assert!(harness.query_by_label("Agent Reports").is_some());
+    assert!(harness.query_by_label("Reports").is_some());
     assert!(harness.query_by_label("Claude Code").is_some());
     assert!(
         harness
@@ -388,7 +388,7 @@ fn step1_quick_add_repo_requires_only_name_and_jumps_to_checks() {
         MainView::Wizard(WizardStep::Step1Repo)
     );
 
-    harness.get_by_label("+ Add a New Repo").click();
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
     assert!(harness.query_by_label("2. Local Folder (optional)").is_none());
 
@@ -396,7 +396,7 @@ fn step1_quick_add_repo_requires_only_name_and_jumps_to_checks() {
     harness.run();
     harness.get_by_label("+ Run tests").click();
     harness.run();
-    harness.get_by_label("Save Repo & Continue ->").click();
+    harness.get_by_label("Save & Next ->").click();
     harness.run();
 
     assert_eq!(
@@ -450,10 +450,10 @@ fn step1_selecting_repo_applies_default_template_and_advanced_repos_keeps_slug_a
     assert_eq!(mission.template_id, pulse_repo.default_template_id);
 
     // My Repos -> Advanced Options still exposes Remote URL & Slug alongside Local Folder
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
     assert!(harness.query_by_label("Remote URL").is_some());
@@ -465,9 +465,9 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     let tmp = TempDir::new("rich_editor_ui");
     let mut harness = new_test_harness(&tmp);
 
-    // 1. Wizard Step 1 -> + Add a New Repo has always-WYSIWYG rich editor (no Edit/Preview split!)
+    // 1. Wizard Step 1 -> + Add Repo has always-WYSIWYG rich editor (no Edit/Preview split!)
     start_normal_pr(&mut harness);
-    harness.get_by_label("+ Add a New Repo").click();
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
 
     assert!(
@@ -500,9 +500,9 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     // Save the repo and verify guidance persists
     harness.state_mut().wizard_state.new_repo_name = "rich-notes-api".to_string();
     harness.run();
-    harness.get_by_label("Save Repo & Continue ->").scroll_to_me();
+    harness.get_by_label("Save & Next ->").scroll_to_me();
     harness.run();
-    harness.get_by_label("Save Repo & Continue ->").click();
+    harness.get_by_label("Save & Next ->").click();
     harness.run();
     assert!(
         harness
@@ -514,12 +514,12 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     );
 
     // 2. My Repos exposes rich editors for Verification Guidance, Project Guidelines, and Architecture Notes
-    harness.get_by_label("My Repos (4)").click();
+    harness.get_by_label("Repos (4)").click();
     harness.run();
     assert!(harness.query_by_label("Verification Guidance").is_some());
     assert!(harness.query_by_label("Project Guidelines").is_some());
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
     assert!(
@@ -528,7 +528,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     );
 
     // 3. My Templates exposes rich editors for Agent Objective, Output Contract, and Guardrails
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     harness
         .get_all_by_label("Edit")
@@ -537,7 +537,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
         .click();
     harness.run();
     assert!(harness.query_by_label("Agent Objective").is_some());
-    harness.get_by_label("Advanced step settings v").click();
+    harness.get_by_label("Advanced v").click();
     harness.run();
     assert!(
         harness.query_all_by_label("Output Contract").count() >= 2,
@@ -666,8 +666,8 @@ fn keyboard_navigation_focus_activation_and_step_shortcuts() {
     harness.run();
     assert_eq!(harness.state().command_palette.selected_index, 0);
 
-    // Filter to "Open My Repos" and activate via Enter
-    harness.state_mut().command_palette.query = "Open My Repos".to_string();
+    // Filter to "Repos" and activate via Enter
+    harness.state_mut().command_palette.query = "Repos".to_string();
     harness.step();
     harness.key_press(egui::Key::Enter);
     harness.run();
@@ -676,7 +676,7 @@ fn keyboard_navigation_focus_activation_and_step_shortcuts() {
 
     // 6. Escape cancels guarded Delete Repo confirmation
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
     harness.get_by_label("Delete Repo").scroll_to_me();
@@ -706,7 +706,7 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
     harness.check_accessibility();
     harness.state_mut().ports_state.port_input = "0".to_string();
     harness.run();
-    harness.get_by_label("Kill Port").click();
+    harness.get_by_label("Kill").click();
     harness.run();
     harness.check_accessibility();
 
@@ -721,13 +721,13 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
     harness.check_accessibility();
 
     // Step 1 + New PR Mode modal + Add Repo form with multi-block checklist in rich editor
-    harness.get_by_label("+ New PR Review").click();
+    harness.get_by_label("+ New PR").click();
     harness.run();
     harness.check_accessibility();
     harness.get_by_label("Normal Mode").click();
     harness.run();
     harness.check_accessibility();
-    harness.get_by_label("+ Add a New Repo").click();
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
     harness.state_mut().wizard_state.new_repo_guidance =
         "## Checks\n- [ ] Verify auth\n- [x] Run tests".to_string();
@@ -740,22 +740,22 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
     harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run();
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .click();
     harness.run();
     harness.check_accessibility();
 
     // My Repos + Advanced Options
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
     harness.check_accessibility();
 
     // My Templates + Expanded Agent + Advanced Step Settings (incl. Color swatches)
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     harness
         .get_all_by_label("Edit")
@@ -763,7 +763,7 @@ fn accessibility_audit_passes_across_all_views_and_hover_states() {
         .expect("Edit button")
         .click();
     harness.run();
-    harness.get_by_label("Advanced step settings v").click();
+    harness.get_by_label("Advanced v").click();
     harness.run();
     assert!(harness.query_by_label("Color: Violet").is_some());
     harness.check_accessibility();
@@ -809,7 +809,7 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
         pr_cards[0],
         pr_cards[1]
     );
-    let templates_btn_rect = harness.get_by_label("My Templates (5)").rect();
+    let templates_btn_rect = harness.get_by_label("Templates (5)").rect();
     assert!(
         templates_btn_rect.bottom() <= harness.ctx.content_rect().bottom(),
         "My Templates nav button ({:?}) must stay within viewport bottom ({})",
@@ -870,8 +870,8 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
-        harness.get_by_label("+ New PR Review").is_focused(),
-        "Next Tab stop after top bar should be + New PR Review at top of left rail"
+        harness.get_by_label("+ New PR").is_focused(),
+        "Next Tab stop after top bar should be + New PR at top of left rail"
     );
 
     // 2. Clicking an interactive control focuses it, and Tab continues to the next visual control.
@@ -898,7 +898,7 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
 
     // 3. Clicking non-interactive space anchors Tab to the nearest control after the click.
     let heading_rect = harness
-        .get_by_label("How much freedom should the agent have?")
+        .get_by_label("Autonomy")
         .rect();
     click_at(&mut harness, heading_rect.center());
     harness.run();
@@ -915,36 +915,36 @@ fn tab_order_follows_visual_order_and_continues_from_clicks() {
     );
 
     // 4. Left rail bottom navigation tabs strictly top-to-bottom: My Repos -> My Templates.
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
-    assert!(harness.get_by_label("My Repos (3)").is_focused());
+    assert!(harness.get_by_label("Repos (3)").is_focused());
 
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
-        harness.get_by_label("My Templates (5)").is_focused(),
+        harness.get_by_label("Templates (5)").is_focused(),
         "Tab after My Repos should move down to My Templates"
     );
 
-    // 5. Right-aligned page header actions tab left-to-right: + New Template -> Duplicate -> <- Back to PR.
-    harness.get_by_label("My Templates (5)").click();
+    // 5. Right-aligned page header actions tab left-to-right: + New -> Duplicate -> <- Back.
+    harness.get_by_label("Templates (5)").click();
     harness.run();
-    harness.get_by_label("+ New Template").click();
+    harness.get_by_label("+ New").click();
     harness.run();
-    assert!(harness.get_by_label("+ New Template").is_focused());
+    assert!(harness.get_by_label("+ New").is_focused());
 
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
         harness.get_by_label("Duplicate").is_focused(),
-        "Tab after + New Template should move right to Duplicate"
+        "Tab after + New should move right to Duplicate"
     );
 
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
-        harness.get_by_label("<- Back to PR").is_focused(),
-        "Tab after Duplicate should move right to <- Back to PR"
+        harness.get_by_label("<- Back").is_focused(),
+        "Tab after Duplicate should move right to <- Back"
     );
 }
 
@@ -954,7 +954,7 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     let mut harness = new_test_harness(&tmp);
     harness.run();
 
-    // 1. Clicking + New PR Review -> Normal Mode jumps focus directly to the first item of Step 1's form
+    // 1. Clicking + New PR -> Normal Mode jumps focus directly to the first item of Step 1's form
     start_normal_pr(&mut harness);
     assert_eq!(
         harness.state().main_view,
@@ -967,12 +967,12 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
         "Starting a new PR review should immediately focus the first repo card in Step 1"
     );
 
-    // 2. Clicking "Next: What to Check ->" focuses the first item of Step 2's form (not the top bar!)
+    // 2. Clicking "Next: Checks ->" focuses the first item of Step 2's form (not the top bar!)
     harness
-        .get_by_label("Next: What to Check ->")
+        .get_by_label("Next: Checks ->")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: What to Check ->").click();
+    harness.get_by_label("Next: Checks ->").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -995,12 +995,12 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
         "Tab from first template card should advance to the second template card"
     );
 
-    // 3. Clicking "Next: Generate Prompt ->" focuses the first item of Step 3's form (Autonomous)
+    // 3. Clicking "Next: Prompt ->" focuses the first item of Step 3's form (Autonomous)
     harness
-        .get_by_label("Next: Generate Prompt ->")
+        .get_by_label("Next: Prompt ->")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.get_by_label("Next: Prompt ->").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -1031,10 +1031,10 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
         "Home on Autonomy group should move focus back to Autonomous"
     );
 
-    // 4. Clicking "<- Back to Edit" focuses Step 2's first form item; "<- Back" focuses Step 1's
-    harness.get_by_label("<- Back to Edit").scroll_to_me();
+    // 4. Clicking "<- Back" focuses Step 2's first form item; "<- Back" focuses Step 1's
+    harness.get_by_label("<- Back").scroll_to_me();
     harness.run();
-    harness.get_by_label("<- Back to Edit").click();
+    harness.get_by_label("<- Back").click();
     harness.run();
     assert!(
         harness
@@ -1054,19 +1054,19 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
         "Back from Step 2 should focus Step 1's first repo card"
     );
 
-    // 5. Inline disclosure: + Add a New Repo focuses "1. Repo Name", Escape closes & restores toggle
-    harness.get_by_label("+ Add a New Repo").click();
+    // 5. Inline disclosure: + Add Repo focuses "Name", Escape closes & restores toggle
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
     assert!(
-        harness.get_by_label("1. Repo Name").is_focused(),
-        "Opening + Add a New Repo should immediately focus the Repo Name field"
+        harness.get_by_label("Name").is_focused(),
+        "Opening + Add Repo should immediately focus the Repo Name field"
     );
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert!(!harness.state().wizard_state.add_repo_open);
     assert!(
-        harness.get_by_label("+ Add a New Repo").is_focused(),
-        "Pressing Escape in Add Repo form should close it and restore focus to + Add a New Repo"
+        harness.get_by_label("+ Add Repo").is_focused(),
+        "Pressing Escape in Add Repo form should close it and restore focus to + Add Repo"
     );
 
     // 6. F6 / Shift+F6 cycles between MainForm -> TopBar -> Sidebar -> MainForm (remembering focus)
@@ -1080,21 +1080,21 @@ fn workspace_form_focus_transitions_and_f6_navigation() {
     harness.key_press(egui::Key::F6);
     harness.run();
     assert!(
-        harness.get_by_label("+ New PR Review").is_focused(),
+        harness.get_by_label("+ New PR").is_focused(),
         "F6 from TopBar should jump to Sidebar workspace"
     );
 
     harness.key_press(egui::Key::F6);
     harness.run();
     assert!(
-        harness.get_by_label("+ Add a New Repo").is_focused(),
+        harness.get_by_label("+ Add Repo").is_focused(),
         "F6 from Sidebar should return to remembered control in MainForm workspace"
     );
 
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F6);
     harness.run();
     assert!(
-        harness.get_by_label("+ New PR Review").is_focused(),
+        harness.get_by_label("+ New PR").is_focused(),
         "Shift+F6 from MainForm should move back to Sidebar workspace"
     );
 }
@@ -1107,11 +1107,11 @@ fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
 
     // 1. WYSIWYG toolbar uses roving tabindex (1 single Tab stop + Arrow/Home/End navigation)
     start_normal_pr(&mut harness);
-    harness.get_by_label("+ Add a New Repo").click();
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
-    assert!(harness.get_by_label("1. Repo Name").is_focused());
+    assert!(harness.get_by_label("Name").is_focused());
 
-    // Tab once from "1. Repo Name" lands on the single toolbar Tab stop ("B")
+    // Tab once from "Name" lands on the single toolbar Tab stop ("B")
     harness.key_press(egui::Key::Tab);
     harness.run();
     assert!(
@@ -1169,10 +1169,10 @@ fn wai_aria_toolbar_roving_tabindex_and_focus_restoration() {
     );
 
     // 3. Guarded Delete Repo focuses safe default ("Cancel") and Escape restores "Delete Repo"
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
     harness.get_by_label("Delete Repo").scroll_to_me();
@@ -1229,7 +1229,7 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
     harness.state_mut().ports_state.port_input = "not-a-port".to_string();
     harness.run();
-    harness.get_by_label("Kill Port").click();
+    harness.get_by_label("Kill").click();
     let ports_shake_steps = harness.run();
     assert!(
         ports_shake_steps >= 4,
@@ -1258,13 +1258,13 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
         MainView::Wizard(WizardStep::Step1Repo)
     );
 
-    harness.get_by_label("+ Add a New Repo").click();
+    harness.get_by_label("+ Add Repo").click();
     let expand_steps = harness.run();
     assert!(
         expand_steps >= 4,
         "Add Repo disclosure should smoothly expand over multiple frames, got {expand_steps}"
     );
-    assert!(harness.get_by_label("1. Repo Name").is_focused());
+    assert!(harness.get_by_label("Name").is_focused());
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert!(!harness.state().wizard_state.add_repo_open);
@@ -1279,28 +1279,28 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     harness.get_by_label("+ Security Scan").click();
     harness.run();
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .click();
     harness.run();
     harness
-        .get_by_label("Next: Generate Prompt ->")
+        .get_by_label("Next: Prompt ->")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.get_by_label("Next: Prompt ->").click();
     harness.run();
 
     // 3. Step 3 gliding segmented tabs + copy/done celebration & eased daily progress bar.
-    harness.get_by_label("Full Prompt").click();
+    harness.get_by_label("Full").click();
     let tab_steps = harness.run();
     assert!(
         tab_steps >= 3,
         "Segmented tab glide should animate across frames, got {tab_steps}"
     );
-    harness.get_by_label("Full .md File").click();
+    harness.get_by_label(".md File").click();
     harness.run();
 
     let done_label = format!(
-        "Mark PR Done  ({})",
+        "Mark Done  ({})",
         squaddeck::ui::widgets::shortcut_label("D")
     );
     harness.get_by_label(done_label.as_str()).click();
@@ -1330,14 +1330,14 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
     assert!(!harness.state().command_palette.is_open);
 
     // 5. My Repos and My Templates (agent drawer + color swatch).
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
 
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     harness
         .get_all_by_label("Edit")
@@ -1345,7 +1345,7 @@ fn animations_interpolate_smoothly_and_settle_across_all_views() {
         .expect("Edit button")
         .click();
     harness.run();
-    harness.get_by_label("Advanced step settings v").click();
+    harness.get_by_label("Advanced v").click();
     harness.run();
     harness.get_by_label("Color: Mint").scroll_to_me();
     harness.run();
@@ -1458,8 +1458,8 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         // Only the active sidebar nav button should show as selected (matching the panel),
         // while the remembered PR card is NOT shown as selected until we return to its panel.
         for (nav_label, expected_view) in [
-            ("My Repos (3)", MainView::Repos),
-            ("My Templates (5)", MainView::Templates),
+            ("Repos (3)", MainView::Repos),
+            ("Templates (5)", MainView::Templates),
         ] {
             harness
                 .get_by_role_and_label(egui::accesskit::Role::Button, nav_label)
@@ -1508,9 +1508,9 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             "Hidden-PR banner must not appear when a non-PR view is shown in the panel"
         );
 
-        // Returning via "<- Back to PR" shows PR #2 in the panel again, deselects My Templates,
+        // Returning via "<- Back" shows PR #2 in the panel again, deselects My Templates,
         // and now pins the hidden-selected PR indicator since filter is Done.
-        harness.get_by_label("<- Back to PR").click();
+        harness.get_by_label("<- Back").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -1518,7 +1518,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
         assert_eq!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::Button, "My Templates (5)")
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (5)")
                 .accesskit_node()
                 .toggled(),
             Some(egui::accesskit::Toggled::False),
@@ -1542,7 +1542,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
 
         // Clicking the PR card directly from My Templates returns to its wizard and selects it again.
         harness
-            .get_by_role_and_label(egui::accesskit::Role::Button, "My Templates (5)")
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (5)")
             .click();
         harness.run();
         assert_eq!(
@@ -1567,7 +1567,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
         assert_eq!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::Button, "My Templates (5)")
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (5)")
                 .accesskit_node()
                 .toggled(),
             Some(egui::accesskit::Toggled::False),
@@ -1592,10 +1592,10 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
 
         // Navigate to Step 3 and mark PR #2 Done, then persist.
-        harness.get_by_label("3. Copy & Send").click();
+        harness.get_by_label("3. Prompt").click();
         harness.run();
         let done_label = format!(
-            "Mark PR Done  ({})",
+            "Mark Done  ({})",
             squaddeck::ui::widgets::shortcut_label("D")
         );
         harness.get_by_label(done_label.as_str()).click();
@@ -1640,10 +1640,10 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
 
     // 1. App launches on the Home multi-app tile screen (no SquadDeck sidebar yet).
     assert_eq!(harness.state().active_app, ActiveApp::Home);
-    assert!(harness.query_by_label("Your Apps").is_some());
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Label, "Apps").is_some());
     assert!(harness.query_by_label("Open SquadDeck").is_some());
     assert!(harness.query_by_label("Open PortsConfig").is_some());
-    assert!(harness.query_by_label("+ New PR Review").is_none());
+    assert!(harness.query_by_label("+ New PR").is_none());
 
     // Tiles do not overlap horizontally and align cleanly side by side.
     let sd_rect = harness.get_by_label("Open SquadDeck").rect();
@@ -1663,34 +1663,34 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     harness.run();
     assert!(harness.get_by_label("Open SquadDeck").is_focused());
 
-    // 2. Click PortsConfig tile -> opens PortsConfig in the same window and focuses Port Number.
+    // 2. Click PortsConfig tile -> opens PortsConfig in the same window and focuses Port.
     harness.get_by_label("Open PortsConfig").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
-    assert!(harness.query_by_label("Kill a Port").is_some());
+    assert!(harness.query_by_label("Kill Port").is_some());
     assert!(
-        harness.get_by_label("Port Number").is_focused(),
-        "Opening PortsConfig should immediately focus the Port Number input"
+        harness.get_by_label("Port").is_focused(),
+        "Opening PortsConfig should immediately focus the Port input"
     );
 
-    // 3. Invalid port submission displays an inline validation error and returns focus to Port Number.
+    // 3. Invalid port submission displays an inline validation error and returns focus to Port.
     harness.state_mut().ports_state.port_input = "0".to_string();
     harness.run();
-    harness.get_by_label("Kill Port").click();
+    harness.get_by_label("Kill").click();
     harness.run();
     assert!(
         harness
             .query_by_label("Enter a valid port number between 1 and 65535.")
             .is_some()
     );
-    assert!(harness.get_by_label("Port Number").is_focused());
+    assert!(harness.get_by_label("Port").is_focused());
 
     // 4. Quick-fill chip populates the input and clears validation error.
     harness.get_by_label("Use port 3000").click();
     harness.run();
     assert_eq!(harness.state().ports_state.port_input, "3000");
     assert!(harness.state().ports_state.validation_error.is_none());
-    assert!(harness.get_by_label("Port Number").is_focused());
+    assert!(harness.get_by_label("Port").is_focused());
 
     // 5. F6 cycles cleanly between MainForm and TopBar even when no sidebar is rendered.
     harness.key_press(egui::Key::F6);
@@ -1698,10 +1698,10 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     assert!(harness.get_by_label("Apps").is_focused());
     harness.key_press(egui::Key::F6);
     harness.run();
-    assert!(harness.get_by_label("Port Number").is_focused());
+    assert!(harness.get_by_label("Port").is_focused());
 
-    // 6. Navigate back to Home via <- All Apps, then into SquadDeck via its tile.
-    harness.get_by_label("<- All Apps").click();
+    // 6. Navigate back to Home via <- Apps, then into SquadDeck via its tile.
+    harness.get_by_label("<- Apps").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::Home);
     assert!(harness.get_by_label("Open SquadDeck").is_focused());
@@ -1709,7 +1709,7 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     harness.get_by_label("Open SquadDeck").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::SquadDeck);
-    assert!(harness.query_by_label("+ New PR Review").is_some());
+    assert!(harness.query_by_label("+ New PR").is_some());
 
     // 7. Top bar switcher lets you jump directly between sub-apps while preserving state.
     harness.get_by_label("Switch to PortsConfig").click();
@@ -1726,7 +1726,7 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
         .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
     harness.key_press(egui::Key::K);
     harness.run();
-    harness.state_mut().command_palette.query = "Go to Apps Home".to_string();
+    harness.state_mut().command_palette.query = "Apps".to_string();
     harness.step();
     harness.key_press(egui::Key::Enter);
     harness.run();
@@ -1765,7 +1765,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this PR
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .click();
     harness.run();
     harness
@@ -1884,16 +1884,16 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 4. Advance to Step 3 and verify summary badge + compiled prompt
     harness
-        .get_by_label("Next: Generate Prompt ->")
+        .get_by_label("Next: Prompt ->")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.get_by_label("Next: Prompt ->").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step3Copy)
     );
-    assert!(harness.query_by_label("1 custom agent").is_some());
+    assert!(harness.query_by_label("1 custom").is_some());
     let compiled = harness.state().compiled_selected().expect("compiled");
     let obj_pos = compiled
         .mission_md
@@ -1919,7 +1919,7 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
     let mut harness = new_test_harness(&tmp);
 
     // 1. Open My Templates, expand first agent (Diff Cartographer), enter plain-English Model Name & Effort
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
 
@@ -1930,7 +1930,7 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
         .click();
     harness.run();
 
-    harness.get_by_label("Model Name (Plain English)").click();
+    harness.get_by_label("Model").click();
     harness.run();
     harness
         .input_mut()
@@ -1938,7 +1938,7 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
         .push(egui::Event::Text("Claude Sonnet 4.6".to_string()));
     harness.run();
 
-    harness.get_by_label("Effort (Plain English)").click();
+    harness.get_by_label("Effort").click();
     harness.run();
     harness
         .input_mut()
@@ -1989,13 +1989,13 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
         .template_id = Some(tpl_id);
     harness.run();
 
-    harness.get_by_label("<- Back to PR").click();
+    harness.get_by_label("<- Back").click();
     harness.run();
-    harness.get_by_label("2. What to Check").click();
+    harness.get_by_label("2. Checks").click();
     harness.run();
 
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .click();
     harness.run();
     assert!(
@@ -2121,9 +2121,9 @@ fn rich_text_editor_command_a_selects_entire_multiline_document() {
     let tmp = TempDir::new("rich_editor_select_all_ui");
     let mut harness = new_test_harness(&tmp);
 
-    // Open Wizard Step 1 -> + Add a New Repo to access a multi-block WYSIWYG rich editor
+    // Open Wizard Step 1 -> + Add Repo to access a multi-block WYSIWYG rich editor
     start_normal_pr(&mut harness);
-    harness.get_by_label("+ Add a New Repo").click();
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
 
     let initial_md = "## Checks\n- Run tests\n- Verify auth";
@@ -2241,8 +2241,8 @@ fn wizard_extra_check_shift_enter_inserts_newline_instead_of_submitting() {
     let tmp = TempDir::new("wizard_extra_check_shift_enter");
     let mut harness = new_test_harness(&tmp);
 
-    // Navigate to Step 2 ("What should your agent check?") -> Section 3 ("Add Extra Check")
-    harness.get_by_label("2. What to Check").click();
+    // Navigate to Step 2 ("Checks & Squad") -> Section 3 ("Add Extra Check")
+    harness.get_by_label("2. Checks").click();
     harness.run();
     let mission_id = harness.state().selected_mission_id.expect("selected mission");
     let initial_checks = harness
@@ -2357,7 +2357,7 @@ fn submitted_extra_checks_render_wysiwyg_rich_text_without_raw_markdown() {
     let mut harness = new_test_harness(&tmp);
 
     // Navigate to Step 2 -> Section 3 ("Add Extra Check")
-    harness.get_by_label("2. What to Check").click();
+    harness.get_by_label("2. Checks").click();
     harness.run();
 
     // Submit a rich multi-block note containing heading, bold, inline code, checklist, quote, and code block
@@ -2452,7 +2452,7 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
     );
 
     // 5. Clicking a card in a horizontal group then pressing ArrowRight turns the ring back on.
-    harness.get_by_label("3. Copy & Send").click();
+    harness.get_by_label("3. Prompt").click();
     harness.run();
     harness.get_by_label("Autonomous").click();
     harness.run();
@@ -2467,7 +2467,7 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
     );
 
     // 6. Clicking a built-in checkbox with the mouse toggles it without leaving it active-focused.
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     assert!(!is_keyboard_focus_visible(&harness.ctx));
     harness
@@ -2476,7 +2476,7 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
         .expect("Edit button")
         .click();
     harness.run();
-    harness.get_by_label("Advanced step settings v").click();
+    harness.get_by_label("Advanced v").click();
     harness.run();
 
     let cb_label = "Can edit files";
@@ -2500,13 +2500,13 @@ fn mouse_clicks_hide_active_focus_ring_while_keyboard_navigation_shows_it() {
         "F6 workspace cycling must show the keyboard focus ring"
     );
 
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     assert!(!is_keyboard_focus_visible(&harness.ctx));
 
     // 8. Guarded delete opened by mouse does not show ring on Cancel; Escape restores with ring.
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
     harness.get_by_label("Delete Repo").scroll_to_me();
@@ -2549,14 +2549,14 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.get_by_label("+ New PR Squad").click();
     harness.run();
     assert_eq!(harness.state().data.templates, initial_generic_templates);
-    assert!(harness.query_by_label("My Templates (5)").is_some());
+    assert!(harness.query_by_label("Templates (5)").is_some());
     assert!(harness.state().wizard_state.pr_squad_editor_open);
-    assert!(harness.query_by_label("PR Squad Name").is_some());
+    assert!(harness.query_by_label("Name").is_some());
 
     // Rename the PR-only squad directly in Step 2
-    harness.get_by_label("PR Squad Name").scroll_to_me();
+    harness.get_by_label("Name").scroll_to_me();
     harness.run();
-    harness.get_by_label("PR Squad Name").click();
+    harness.get_by_label("Name").click();
     harness.run();
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.run();
@@ -2567,15 +2567,15 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
 
     // Add a custom agent directly inside the PR-only squad and configure its name & model
-    harness.get_by_label("+ Add Custom Agent").scroll_to_me();
+    harness.get_by_label("+ Custom").scroll_to_me();
     harness.run();
-    harness.get_by_label("+ Add Custom Agent").click();
+    harness.get_by_label("+ Custom").click();
     harness.run();
-    assert!(harness.query_by_label("Agent Name").is_some());
+    assert!(harness.query_by_label("Agent").is_some());
 
-    harness.get_by_label("Agent Name").scroll_to_me();
+    harness.get_by_label("Agent").scroll_to_me();
     harness.run();
-    harness.get_by_label("Agent Name").click();
+    harness.get_by_label("Agent").click();
     harness.run();
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.run();
@@ -2586,10 +2586,10 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
 
     harness
-        .get_by_label("Model Name (Plain English)")
+        .get_by_label("Model")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Model Name (Plain English)").click();
+    harness.get_by_label("Model").click();
     harness.run();
     harness
         .input_mut()
@@ -2599,11 +2599,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
 
     // Expand optional directive & output contract editor and check accessibility
     harness
-        .get_by_label("Squad directive & output contract v")
+        .get_by_label("Directive & Output v")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Squad directive & output contract v")
+        .get_by_label("Directive & Output v")
         .click();
     harness.run();
     assert!(
@@ -2618,7 +2618,7 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     );
     harness.check_accessibility();
 
-    // 3. Switch to a shared generic template and click "Edit Squad for This PR" -> forks a 2nd PR-only squad
+    // 3. Switch to a shared generic template and click "Fork for PR" -> forks a 2nd PR-only squad
     harness
         .get_by_label("Select Template: Deep PR Review Squad")
         .scroll_to_me();
@@ -2628,9 +2628,9 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         .click();
     harness.run();
 
-    harness.get_by_label("Edit Squad for This PR").scroll_to_me();
+    harness.get_by_label("Fork for PR").scroll_to_me();
     harness.run();
-    harness.get_by_label("Edit Squad for This PR").click();
+    harness.get_by_label("Fork for PR").click();
     harness.run();
 
     {
@@ -2668,16 +2668,16 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
 
     harness
-        .get_by_label("Next: Generate Prompt ->")
+        .get_by_label("Next: Prompt ->")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.get_by_label("Next: Prompt ->").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step3Copy)
     );
-    assert!(harness.query_by_label("PR-Only Squad").is_some());
+    assert!(harness.query_by_label("PR-Only").is_some());
     let compiled = harness
         .state()
         .compiled_selected()
@@ -2687,8 +2687,8 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     assert!(compiled.mission_md.contains("`Claude Opus 4.6`"));
     harness.check_accessibility();
 
-    // 5. Return to Step 2 and verify auto-forking from "Customize subagents for this PR" via "+ Add Custom Agent"
-    harness.get_by_label("2. What to Check").click();
+    // 5. Return to Step 2 and verify auto-forking from "Customize subagents for this PR" via "+ Custom"
+    harness.get_by_label("2. Checks").click();
     harness.run();
     harness
         .get_by_label("Select Template: Bugfix & Regression Hunter")
@@ -2699,16 +2699,16 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         .click();
     harness.run();
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize subagents for this PR v")
+        .get_by_label("Subagents v")
         .click();
     harness.run();
-    harness.get_by_label("+ Add Custom Agent").scroll_to_me();
+    harness.get_by_label("+ Custom").scroll_to_me();
     harness.run();
-    harness.get_by_label("+ Add Custom Agent").click();
+    harness.get_by_label("+ Custom").click();
     harness.run();
 
     {
@@ -2729,14 +2729,14 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         assert_eq!(auto_forked.steps.last().unwrap().name, "Custom Agent");
     }
 
-    // 6. Delete the auto-forked PR-only squad via guarded Delete PR Squad -> Confirm Delete
+    // 6. Delete the auto-forked PR-only squad via guarded Delete PR Squad -> Delete
     harness.get_by_label("Delete PR Squad").scroll_to_me();
     harness.run();
     harness.get_by_label("Delete PR Squad").click();
     harness.run();
-    harness.get_by_label("Confirm Delete").scroll_to_me();
+    harness.get_by_label("Delete").scroll_to_me();
     harness.run();
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
 
     {
@@ -2765,10 +2765,10 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
 
         // Open inline PR rename from the sidebar PR actions menu
         harness
-            .get_by_label("PR actions: New PR Review")
+            .get_by_label("PR actions: New PR")
             .click();
         harness.run();
-        harness.get_by_label("Edit name").click();
+        harness.get_by_label("Rename").click();
         harness.run();
         assert_eq!(harness.state().left_rail_state.renaming_mission_id, Some(new_id));
         assert!(
@@ -2795,10 +2795,10 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
 
         // Re-open via menu, enter a real name, and save
         harness
-            .get_by_label("PR actions: New PR Review")
+            .get_by_label("PR actions: New PR")
             .click();
         harness.run();
-        harness.get_by_label("Edit name").click();
+        harness.get_by_label("Rename").click();
         harness.run();
         harness.state_mut().left_rail_state.rename_buf =
             "Payments Webhook Idempotency".to_string();
@@ -2818,7 +2818,7 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         assert!(
             harness
                 .query_by_label(
-                    "PR Review: Payments Webhook Idempotency (Pick repo, To Do)"
+                    "PR Review: Payments Webhook Idempotency (No repo, To Do)"
                 )
                 .is_some(),
             "Sidebar card label should reflect the renamed PR"
@@ -2949,7 +2949,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     let pos_second = compiled.mission_md.find("Second check").unwrap();
     assert!(pos_third < pos_updated && pos_updated < pos_second);
 
-    // Delete check 1 -> opens confirmation modal; Cancel keeps it; Confirm Delete removes it
+    // Delete check 1 -> opens confirmation modal; Cancel keeps it; Delete removes it
     harness.get_by_label("Remove check 1").scroll_to_me();
     harness.run();
     harness.get_by_label("Remove check 1").click();
@@ -2969,7 +2969,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     harness.get_by_label("Remove check 1").click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
     assert!(!harness.state().confirm_modal.is_open());
     assert_eq!(
@@ -2989,7 +2989,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     // 1. Sidebar PR delete opens confirmation modal (does not delete immediately)
     let initial_missions = harness.state().data.missions.len();
     assert_eq!(initial_missions, 3);
-    let del_pr_label = "Delete PR review: Stripe webhook idempotency & replay guard";
+    let del_pr_label = "Delete PR: Stripe webhook idempotency & replay guard";
     harness.get_by_label(del_pr_label).click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
@@ -3007,16 +3007,16 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
 
     harness.get_by_label(del_pr_label).click();
     harness.run();
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
     assert!(!harness.state().confirm_modal.is_open());
     assert_eq!(harness.state().data.missions.len(), initial_missions - 1);
 
     // 2. My Repos: edit, reorder, and confirmation-modal delete for tags, sensitive paths, and custom vars
-    harness.get_by_label("My Repos (3)").click();
+    harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced Options & Export AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md v")
         .click();
     harness.run();
 
@@ -3058,7 +3058,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
             .tech_stack
             .contains(&"Rust 2024".to_string())
     );
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
     assert!(
         !harness.state().data.repos[0]
@@ -3107,7 +3107,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
     assert_eq!(harness.state().data.repos[0].sensitive_paths.len(), 2);
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
     assert_eq!(
         harness.state().data.repos[0].sensitive_paths,
@@ -3158,13 +3158,13 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
     assert_eq!(harness.state().data.repos[0].custom_vars.len(), 2);
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
     assert_eq!(harness.state().data.repos[0].custom_vars.len(), 1);
     assert_eq!(harness.state().data.repos[0].custom_vars[0].key, "API");
 
     // 3. My Templates: Delete Agent opens confirmation modal
-    harness.get_by_label("My Templates (5)").click();
+    harness.get_by_label("Templates (5)").click();
     harness.run();
     let initial_steps = harness.state().data.templates[0].steps.len();
     assert!(initial_steps >= 2);
@@ -3176,10 +3176,10 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
         .click();
     harness.run();
     harness
-        .get_by_label("Advanced step settings v")
+        .get_by_label("Advanced v")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Advanced step settings v").click();
+    harness.get_by_label("Advanced v").click();
     harness.run();
     harness.get_by_label("Delete Agent").scroll_to_me();
     harness.run();
@@ -3195,7 +3195,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
 
     harness.get_by_label("Delete Agent").click();
     harness.run();
-    harness.get_by_label("Confirm Delete").click();
+    harness.get_by_label("Delete").click();
     harness.run();
     assert!(!harness.state().confirm_modal.is_open());
     assert_eq!(
@@ -3215,12 +3215,12 @@ fn new_pr_mode_modal_confirmation_cancel_and_keyboard_navigation() {
     let initial_missions = harness.state().data.missions.len();
     assert!(!harness.state().new_pr_modal.is_open());
 
-    // 1. Clicking + New PR Review opens the confirmation modal without creating a mission yet
-    harness.get_by_label("+ New PR Review").click();
+    // 1. Clicking + New PR opens the confirmation modal without creating a mission yet
+    harness.get_by_label("+ New PR").click();
     harness.run();
     assert!(harness.state().new_pr_modal.is_open());
     assert_eq!(harness.state().data.missions.len(), initial_missions);
-    assert!(harness.query_by_label("Choose PR Mode").is_some());
+    assert!(harness.query_by_label("New PR").is_some());
     assert!(
         harness.get_by_label("Normal Mode").is_focused(),
         "Opening the New PR Mode modal should focus Normal Mode by default"
@@ -3241,18 +3241,18 @@ fn new_pr_mode_modal_confirmation_cancel_and_keyboard_navigation() {
         "ArrowLeft should move focus from Fast Mode back to Normal Mode"
     );
 
-    // 3. Escape dismisses the modal without creating a PR and restores focus to + New PR Review
+    // 3. Escape dismisses the modal without creating a PR and restores focus to + New PR
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert!(!harness.state().new_pr_modal.is_open());
     assert_eq!(harness.state().data.missions.len(), initial_missions);
     assert!(
-        harness.get_by_label("+ New PR Review").is_focused(),
-        "Cancelling the New PR Mode modal should restore focus to + New PR Review"
+        harness.get_by_label("+ New PR").is_focused(),
+        "Cancelling the New PR Mode modal should restore focus to + New PR"
     );
 
     // 4. Cancel button also dismisses without creating a PR
-    harness.get_by_label("+ New PR Review").click();
+    harness.get_by_label("+ New PR").click();
     harness.run();
     assert!(harness.state().new_pr_modal.is_open());
     harness.get_by_label("Cancel").click();
@@ -3288,13 +3288,13 @@ fn new_pr_mode_modal_confirmation_cancel_and_keyboard_navigation() {
         MainView::Wizard(WizardStep::Step1Repo)
     );
 
-    // 6. Command Palette "New PR Review (Step 1)" also opens the mode confirmation modal
+    // 6. Command Palette "New PR" also opens the mode confirmation modal
     harness
         .ctx
         .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
     harness.key_press(egui::Key::K);
     harness.run();
-    harness.state_mut().command_palette.query = "New PR Review (Step 1)".to_string();
+    harness.state_mut().command_palette.query = "New PR".to_string();
     harness.step();
     harness.key_press(egui::Key::Enter);
     harness.run();
@@ -3337,16 +3337,16 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
 
         // Step 1 shows direct inline repo/context form — zero saved repo cards!
         assert!(harness.query_by_label("Select Repo: acme-api-rust").is_none());
-        assert!(harness.query_by_label("+ Add a New Repo").is_none());
+        assert!(harness.query_by_label("+ Add Repo").is_none());
         assert!(
-            harness.get_by_label("1. Repo Name (optional)").is_focused(),
+            harness.get_by_label("Repo").is_focused(),
             "Fast Mode Step 1 should immediately focus Repo Name for direct typing"
         );
 
         harness.event(egui::Event::Text("checkout-service".to_string()));
         harness.run();
 
-        harness.get_by_label("PR Name (optional)").click();
+        harness.get_by_label("PR Title").click();
         harness.run();
         harness.event(egui::Event::Text("Idempotent Checkout Retry".to_string()));
         harness.run();
@@ -3359,9 +3359,9 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         assert_eq!(harness.state().data.repos, baseline_repos);
 
         // 2. Step 2: direct requirements & agents forms — zero saved templates, chips, or preset menus!
-        harness.get_by_label("Next: What to Check ->").scroll_to_me();
+        harness.get_by_label("Next: Checks ->").scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: What to Check ->").click();
+        harness.get_by_label("Next: Checks ->").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -3373,7 +3373,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
                 .is_none()
         );
         assert!(harness.query_by_label("+ Security Scan").is_none());
-        assert!(harness.query_by_label("+ Add Preset Agent v").is_none());
+        assert!(harness.query_by_label("+ Preset v").is_none());
         assert!(
             harness.get_by_label("Add Extra Check").is_focused(),
             "Fast Mode Step 2 should immediately focus the requirements input"
@@ -3399,8 +3399,8 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         harness.get_by_label("+ Add Agent").click();
         harness.run();
         assert!(
-            harness.get_by_label("Agent Name").is_focused(),
-            "Clicking + Add Agent should immediately focus Agent Name"
+            harness.get_by_label("Agent").is_focused(),
+            "Clicking + Add Agent should immediately focus Agent"
         );
 
         harness.event(egui::Event::Text("Payment Guard".to_string()));
@@ -3412,15 +3412,15 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         harness.run();
 
         harness
-            .get_by_label("Model Name (Plain English)")
+            .get_by_label("Model")
             .scroll_to_me();
         harness.run();
-        harness.get_by_label("Model Name (Plain English)").click();
+        harness.get_by_label("Model").click();
         harness.run();
         harness.event(egui::Event::Text("Claude Sonnet 4.6".to_string()));
         harness.run();
 
-        harness.get_by_label("Effort (Plain English)").click();
+        harness.get_by_label("Effort").click();
         harness.run();
         harness.event(egui::Event::Text("high".to_string()));
         harness.run();
@@ -3441,16 +3441,16 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
 
         // 3. Step 3: Copy & Send renders Fast Mode badges & self-contained compiled prompt
         harness
-            .get_by_label("Next: Generate Prompt ->")
+            .get_by_label("Next: Prompt ->")
             .scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: Generate Prompt ->").click();
+        harness.get_by_label("Next: Prompt ->").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
             MainView::Wizard(WizardStep::Step3Copy)
         );
-        assert!(harness.query_by_label("Fast Mode").is_some());
+        assert!(harness.query_by_label("Fast").is_some());
         assert!(harness.query_by_label("1 agent").is_some());
         assert!(harness.query_by_label("2 checks").is_some());
         assert!(harness.query_by_label("No template").is_none());
@@ -3597,7 +3597,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         harness.check_accessibility();
 
-        // ArrowDown opens the menu and focuses first MenuItem ("Edit name")
+        // ArrowDown opens the menu and focuses first MenuItem ("Rename")
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(harness.state().left_rail_state.is_menu_open());
@@ -3612,13 +3612,13 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         assert!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Edit name")
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
                 .is_focused(),
             "ArrowDown on PR actions trigger should focus Edit name"
         );
         harness.check_accessibility();
 
-        // ArrowDown moves to "Duplicate", ArrowUp moves back to "Edit name"
+        // ArrowDown moves to "Duplicate", ArrowUp moves back to "Rename"
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(
@@ -3631,7 +3631,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         harness.run();
         assert!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Edit name")
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
                 .is_focused(),
             "ArrowUp inside menu should wrap/return to Edit name"
         );
@@ -3818,13 +3818,13 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
     // Baseline: short 1-line PR card
     let short_label_rect = sidebar_label_rect(&harness, short_title);
     let short_card_rect = harness
-        .get_by_label("PR Review: Short PR (Pick repo, To Do)")
+        .get_by_label("PR Review: Short PR (No repo, To Do)")
         .rect();
 
     // Unselected long multi-word PR wraps into multiple lines within the sidebar
     let long_unselected_label_rect = sidebar_label_rect(&harness, long_title);
     let long_unselected_card_rect = harness
-        .get_by_label(&format!("PR Review: {long_title} (Pick repo, To Do)"))
+        .get_by_label(&format!("PR Review: {long_title} (No repo, To Do)"))
         .rect();
     assert!(
         long_unselected_label_rect.height() > short_label_rect.height() * 1.8,
@@ -3847,7 +3847,7 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
     // Unselected long unbroken PR name (no spaces/dashes) also wraps within sidebar bounds
     let unbroken_label_rect = sidebar_label_rect(&harness, unbroken_title);
     let unbroken_card_rect = harness
-        .get_by_label(&format!("PR Review: {unbroken_title} (Pick repo, To Do)"))
+        .get_by_label(&format!("PR Review: {unbroken_title} (No repo, To Do)"))
         .rect();
     assert!(
         unbroken_label_rect.height() > short_label_rect.height() * 1.8,
@@ -3863,20 +3863,20 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
 
     // Select the long multi-word PR: wrapped title must stay left-aligned and clear of top-right action buttons
     harness
-        .get_by_label(&format!("PR Review: {long_title} (Pick repo, To Do)"))
+        .get_by_label(&format!("PR Review: {long_title} (No repo, To Do)"))
         .click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(long_id));
 
     let long_selected_label_rect = sidebar_label_rect(&harness, long_title);
     let long_selected_card_rect = harness
-        .get_by_label(&format!("PR Review: {long_title} (Pick repo, To Do)"))
+        .get_by_label(&format!("PR Review: {long_title} (No repo, To Do)"))
         .rect();
     let menu_btn_rect = harness
         .get_by_label(&format!("PR actions: {long_title}"))
         .rect();
     let del_btn_rect = harness
-        .get_by_label(&format!("Delete PR review: {long_title}"))
+        .get_by_label(&format!("Delete PR: {long_title}"))
         .rect();
 
     assert!(

@@ -385,7 +385,7 @@ pub fn render_squad_steps_list(
                         let step = &mut steps[idx];
                         ui.columns(2, |cols| {
                             let agent_name_lbl = cols[0].label(
-                                RichText::new("Agent Name")
+                                RichText::new("Agent")
                                     .size(11.5)
                                     .strong()
                                     .color(tokens.text_secondary),
@@ -416,7 +416,7 @@ pub fn render_squad_steps_list(
                             let role_resp = cols[1]
                                 .add(
                                     egui::TextEdit::singleline(&mut step.role)
-                                        .hint_text("e.g. Auth & Edge Cases (optional)")
+                                        .hint_text("Optional")
                                         .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(role_lbl.id);
@@ -429,7 +429,7 @@ pub fn render_squad_steps_list(
                         ui.add_space(8.0);
                         ui.columns(2, |cols| {
                             let model_lbl = cols[0].label(
-                                RichText::new("Model Name (Plain English)")
+                                RichText::new("Model")
                                     .size(11.5)
                                     .strong()
                                     .color(tokens.text_secondary),
@@ -437,9 +437,7 @@ pub fn render_squad_steps_list(
                             let model_resp = cols[0]
                                 .add(
                                     egui::TextEdit::singleline(&mut step.model_name)
-                                        .hint_text(
-                                            "e.g. Claude Sonnet 4.6, GPT-5.4 (blank = default)",
-                                        )
+                                        .hint_text("e.g. Claude Sonnet 4.6")
                                         .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(model_lbl.id);
@@ -449,7 +447,7 @@ pub fn render_squad_steps_list(
                             }
 
                             let effort_lbl = cols[1].label(
-                                RichText::new("Effort (Plain English)")
+                                RichText::new("Effort")
                                     .size(11.5)
                                     .strong()
                                     .color(tokens.text_secondary),
@@ -457,7 +455,7 @@ pub fn render_squad_steps_list(
                             let effort_resp = cols[1]
                                 .add(
                                     egui::TextEdit::singleline(&mut step.effort)
-                                        .hint_text("e.g. high, medium, low (blank = default)")
+                                        .hint_text("high / medium / low")
                                         .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(effort_lbl.id);
@@ -466,18 +464,10 @@ pub fn render_squad_steps_list(
                                 outcome.dirty = true;
                             }
                         });
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(
-                                "Optional: falls back to the harness's default model if unavailable, and never exceeds the model selected in your chat.",
-                            )
-                            .size(10.5)
-                            .color(tokens.text_muted),
-                        );
 
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("What should this agent do? (Plain English)")
+                            RichText::new("Instructions")
                                 .size(11.5)
                                 .strong()
                                 .color(tokens.text_secondary),
@@ -488,11 +478,8 @@ pub fn render_squad_steps_list(
                             tokens,
                             (config.id_prefix, "objective", step.id),
                             &mut step.objective,
-                            RichEditorConfig::new(
-                                "Describe what this agent should inspect, verify, or report...",
-                                4,
-                            )
-                            .with_accessible_label("Agent Objective"),
+                            RichEditorConfig::new("What to inspect, verify, or report...", 4)
+                                .with_accessible_label("Agent Objective"),
                         )
                         .changed
                         {
@@ -501,13 +488,13 @@ pub fn render_squad_steps_list(
 
                         ui.add_space(8.0);
 
-                        // Collapsible Advanced step settings
+                        // Collapsible Advanced settings
                         let adv_arrow = if *state.advanced_step_open { "^" } else { "v" };
                         if ui
                             .add(
                                 StyledButton::new(
                                     tokens,
-                                    format!("Advanced step settings {adv_arrow}"),
+                                    format!("Advanced {adv_arrow}"),
                                     ButtonTone::Ghost,
                                 )
                                 .font_size(11.5)
@@ -558,7 +545,7 @@ pub fn render_squad_steps_list(
                                     enhance_standard_focus(ui, &stage_resp, 6, tokens);
 
                                     let model_lbl = ui.label(
-                                        RichText::new("Model:")
+                                        RichText::new("Tier:")
                                             .size(11.5)
                                             .color(tokens.text_secondary),
                                     );
@@ -649,11 +636,8 @@ pub fn render_squad_steps_list(
                                     tokens,
                                     (config.id_prefix, "output_contract", step.id),
                                     &mut step.output_contract,
-                                    RichEditorConfig::new(
-                                        "Expected report sections, table columns, or proof format...",
-                                        3,
-                                    )
-                                    .with_accessible_label("Output Contract"),
+                                    RichEditorConfig::new("Report format...", 3)
+                                        .with_accessible_label("Output Contract"),
                                 )
                                 .changed
                                 {
@@ -672,11 +656,8 @@ pub fn render_squad_steps_list(
                                     tokens,
                                     (config.id_prefix, "guardrails", step.id),
                                     &mut step.guardrails,
-                                    RichEditorConfig::new(
-                                        "Constraints, boundaries, or things this agent must avoid...",
-                                        2,
-                                    )
-                                    .with_accessible_label("Guardrails"),
+                                    RichEditorConfig::new("Constraints...", 2)
+                                        .with_accessible_label("Guardrails"),
                                 )
                                 .changed
                                 {
@@ -689,7 +670,7 @@ pub fn render_squad_steps_list(
                                         .add(
                                             StyledButton::new(
                                                 tokens,
-                                                "Duplicate Agent",
+                                                "Duplicate",
                                                 ButtonTone::Secondary,
                                             )
                                             .font_size(11.5)
@@ -750,7 +731,7 @@ pub fn render_squad_steps_list(
     outcome
 }
 
-/// Renders `+ Add Preset Agent v` and `+ Add Custom Agent` buttons.
+/// Renders `+ Preset v` and `+ Custom` buttons.
 /// Returns `Some((new_step, optional_toast))` when the user adds an agent.
 pub fn render_add_agent_buttons(
     ui: &mut Ui,
@@ -762,7 +743,7 @@ pub fn render_add_agent_buttons(
 
     let menu_resp = ui
         .menu_button(
-            RichText::new("+ Add Preset Agent v")
+            RichText::new("+ Preset v")
                 .size(12.0)
                 .strong()
                 .color(tokens.accent_primary),
@@ -782,7 +763,7 @@ pub fn render_add_agent_buttons(
 
     if ui
         .add(
-            StyledButton::new(tokens, "+ Add Custom Agent", ButtonTone::Secondary)
+            StyledButton::new(tokens, "+ Custom", ButtonTone::Secondary)
                 .font_size(12.0)
                 .corner_radius(7),
         )

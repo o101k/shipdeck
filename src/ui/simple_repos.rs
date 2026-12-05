@@ -106,10 +106,10 @@ pub fn render_simple_repos(
         state.clear_inline_editors();
     }
 
-    // Header: My Repos + + Add Repo + <- Back to PR
+    // Header: Repos + + Add Repo + <- Back
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("My Repos")
+            RichText::new("Repos")
                 .size(20.0)
                 .family(super::theme::semibold_family())
                 .color(tokens.text_primary),
@@ -123,7 +123,7 @@ pub fn render_simple_repos(
                         .font_size(12.0)
                         .strong()
                         .corner_radius(8)
-                        .min_size(egui::vec2(105.0, 32.0)),
+                        .min_size(egui::vec2(100.0, 32.0)),
                 )
                 .clicked()
             {
@@ -140,15 +140,15 @@ pub fn render_simple_repos(
                 state.clear_inline_editors();
                 request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
                 actions.dirty = true;
-                actions.toast = Some(("Added new repo".to_string(), tokens.accent_mint));
+                actions.toast = Some(("Repo added".to_string(), tokens.accent_mint));
             }
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back to PR", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
                         .font_size(12.0)
                         .corner_radius(8)
-                        .min_size(egui::vec2(110.0, 32.0)),
+                        .min_size(egui::vec2(84.0, 32.0)),
                 )
                 .clicked()
             {
@@ -211,7 +211,7 @@ pub fn render_simple_repos(
             section_card(ui, tokens, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Repository Settings")
+                        RichText::new("Settings")
                             .size(15.0)
                             .strong()
                             .color(tokens.text_primary),
@@ -221,12 +221,12 @@ pub fn render_simple_repos(
                     }
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
-                // Row 1: Repo Name + Default Template
+                // Row 1: Name + Default Template
                 ui.columns(2, |cols| {
                     let name_lbl = cols[0].label(
-                        RichText::new("Repo Name")
+                        RichText::new("Name")
                             .size(12.0)
                             .strong()
                             .color(tokens.text_secondary),
@@ -247,7 +247,7 @@ pub fn render_simple_repos(
                     }
 
                     let tpl_lbl = cols[1].label(
-                        RichText::new("Default Template")
+                        RichText::new("Template")
                             .size(12.0)
                             .strong()
                             .color(tokens.text_secondary),
@@ -286,34 +286,23 @@ pub fn render_simple_repos(
                     enhance_standard_focus(&cols[1], &combo_resp, 6, tokens);
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
 
-                // Row 2: Verification Guidance (Optional · Plain English) + 1-click chips
+                // Row 2: Verification + 1-click chips
                 ui.label(
-                    RichText::new("Verification Guidance (Optional · Plain English)")
+                    RichText::new("Verification")
                         .size(12.0)
                         .strong()
                         .color(tokens.text_secondary),
                 );
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(
-                        "Tell the agent what to verify in plain English, or leave blank and let it auto-detect from the repo.",
-                    )
-                    .size(11.5)
-                    .color(tokens.text_muted),
-                );
-                ui.add_space(5.0);
+                ui.add_space(4.0);
                 if rich_text_editor(
                     ui,
                     tokens,
                     ("repo_verification_notes", repo.id),
                     &mut repo.verification_notes,
-                    RichEditorConfig::new(
-                        "e.g. Run unit tests, check lint & types, verify migrations...",
-                        4,
-                    )
-                    .with_accessible_label("Verification Guidance"),
+                    RichEditorConfig::new("Tests, lint, types, migrations...", 4)
+                        .with_accessible_label("Verification Guidance"),
                 )
                 .changed
                 {
@@ -354,11 +343,11 @@ pub fn render_simple_repos(
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
 
-                // Row 3: Project Guidelines (Optional · Plain English)
+                // Row 3: Guidelines
                 ui.label(
-                    RichText::new("Project Guidelines (Optional · Plain English)")
+                    RichText::new("Guidelines")
                         .size(12.0)
                         .strong()
                         .color(tokens.text_secondary),
@@ -369,28 +358,25 @@ pub fn render_simple_repos(
                     tokens,
                     ("repo_conventions", repo.id),
                     &mut repo.conventions,
-                    RichEditorConfig::new(
-                        "Coding conventions, error-handling rules, things to always double-check...",
-                        4,
-                    )
-                    .with_accessible_label("Project Guidelines"),
+                    RichEditorConfig::new("Conventions, rules, gotchas...", 4)
+                        .with_accessible_label("Project Guidelines"),
                 )
                 .changed
                 {
                     actions.dirty = true;
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
 
-                // Collapsible Advanced Options & Export AGENTS.md (collapsed by default)
+                // Collapsible Advanced & AGENTS.md (collapsed by default)
                 let arrow = if state.advanced_open { "^" } else { "v" };
                 if ui
                     .add(
                         StyledButton::new(
                             tokens,
-                            format!("Advanced Options & Export AGENTS.md {arrow}"),
+                            format!("Advanced & AGENTS.md {arrow}"),
                             ButtonTone::Ghost,
                         )
                         .font_size(12.0)
@@ -411,13 +397,11 @@ pub fn render_simple_repos(
                     |ui| {
                     ui.add_space(10.0);
 
-                    // Local Folder (optional — for Save AGENTS.md...)
+                    // Local Folder
                     let folder_lbl = ui.label(
-                        RichText::new(
-                            "Local Folder (optional — lets \"Save AGENTS.md...\" write straight into the repo)",
-                        )
-                        .size(11.5)
-                        .color(tokens.text_secondary),
+                        RichText::new("Local Folder")
+                            .size(11.5)
+                            .color(tokens.text_secondary),
                     );
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
@@ -1390,15 +1374,15 @@ pub fn render_simple_repos(
                                     .font_size(11.5)
                                     .corner_radius(7),
                                 )
-                                .on_disabled_hover_text("At least one repo is required.");
+                                .on_disabled_hover_text("Keep at least one repo.");
                             claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
                             if del_resp.clicked() {
                                 actions.request_delete = Some(
                                     DeleteRequest::new(
                                         DeleteTarget::Repo { repo_id: sel_id },
-                                        "Delete repository?",
+                                        "Delete repo?",
                                         &repo.name,
-                                        "PR reviews linked to this repo will keep their checks but lose their repo link.",
+                                        "Linked PRs keep their checks.",
                                     )
                                     .with_restore_focus(del_resp.id)
                                     .with_restore_focus_slot(FOCUS_SLOT_DELETE_REPO),
@@ -1415,10 +1399,7 @@ pub fn render_simple_repos(
     if restore_samples_now {
         presets::merge_sample_presets(data);
         actions.dirty = true;
-        actions.toast = Some((
-            "Restored sample repos & templates".to_string(),
-            tokens.accent_sky,
-        ));
+        actions.toast = Some(("Samples restored".to_string(), tokens.accent_sky));
     }
 
     actions

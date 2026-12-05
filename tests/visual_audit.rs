@@ -77,16 +77,16 @@ fn render_all_views_screenshots() {
     harness.get_by_label("Switch to SquadDeck").click();
     harness.run_steps(2);
 
-    // 1. Step 1: Pick Repo (+ New PR Review -> Normal Mode)
-    harness.get_by_label("+ New PR Review").click();
+    // 1. Step 1: Select Repo (+ New PR -> Normal Mode)
+    harness.get_by_label("+ New PR").click();
     harness.run_steps(2);
     harness.get_by_label("Normal Mode").click();
     harness.run_steps(2);
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "01_step1_pick_repo.png");
 
-    // 1b. Step 1: + Add a New Repo expanded showing live WYSIWYG formatting (zero raw Markdown!)
-    harness.get_by_label("+ Add a New Repo").click();
+    // 1b. Step 1: + Add Repo expanded showing live WYSIWYG formatting (zero raw Markdown!)
+    harness.get_by_label("+ Add Repo").click();
     harness.run();
     harness.state_mut().wizard_state.new_repo_name = "payments-api".to_string();
     harness.state_mut().wizard_state.new_repo_guidance =
@@ -103,12 +103,12 @@ fn render_all_views_screenshots() {
     // Reset & collapse Add Repo before clicking repo card
     harness.state_mut().wizard_state.new_repo_name.clear();
     harness.state_mut().wizard_state.new_repo_guidance.clear();
-    harness.get_by_label("- Hide Add Repo Form").click();
+    harness.get_by_label("- Close").click();
     harness.run();
     harness.get_by_label("Select Repo: acme-api-rust").scroll_to_me();
     harness.run();
 
-    // 2. Clicking a repo card jumps straight to Step 2: What to Check
+    // 2. Clicking a repo card jumps straight to Step 2: Checks
     harness.get_by_label("Select Repo: acme-api-rust").click();
     harness.run_steps(2);
     harness.get_by_label("+ Security Scan").click();
@@ -127,13 +127,13 @@ fn render_all_views_screenshots() {
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "02_step2_what_to_check.png");
 
-    // 3. Step 3: Copy & Send (after clicking Copy Prompt so toast + confetti show!)
-    harness.get_by_label("Next: Generate Prompt ->").scroll_to_me();
+    // 3. Step 3: Prompt (after clicking Copy Prompt so toast + confetti show!)
+    harness.get_by_label("Next: Prompt ->").scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Generate Prompt ->").click();
+    harness.get_by_label("Next: Prompt ->").click();
     harness.run();
     let copy_label = format!(
-        "Copy Prompt for My Agent  ({})",
+        "Copy Prompt  ({})",
         squaddeck::ui::widgets::shortcut_label("Enter")
     );
     harness.get_by_label(copy_label.as_str()).click();
@@ -145,13 +145,13 @@ fn render_all_views_screenshots() {
     }
     save_shot(&mut harness, &out_dir, "03_step3_copy_and_send.png");
 
-    // 4. My Repos
-    harness.get_by_label("My Repos (3)").click();
+    // 4. Repos
+    harness.get_by_label("Repos (3)").click();
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "04_my_repos.png");
 
-    // 5. My Templates
-    harness.get_by_label("My Templates (5)").click();
+    // 5. Templates
+    harness.get_by_label("Templates (5)").click();
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "05_my_templates.png");
 

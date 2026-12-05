@@ -142,16 +142,16 @@ pub fn render_left_rail(
                 .inner_margin(Margin::same(12)),
         )
         .show(ui, |ui| {
-            // 1. Primary CTA Button: + New PR Review
+            // 1. Primary CTA Button: + New PR
             let new_pr_resp = ui
                 .add(
-                    StyledButton::new(tokens, "+ New PR Review", ButtonTone::Primary)
+                    StyledButton::new(tokens, "+ New PR", ButtonTone::Primary)
                         .font_size(13.0)
                         .strong()
                         .corner_radius(9)
                         .min_size(egui::vec2(ui.available_width(), 36.0)),
                 )
-                .on_hover_text(format!("Start a new PR review ({})", shortcut_label("N")));
+                .on_hover_text(format!("New PR ({})", shortcut_label("N")));
             claim_focus_slot(ui, &new_pr_resp, FOCUS_SLOT_NEW_PR_BTN);
             if new_pr_resp.clicked() {
                 actions.new_pr_review = true;
@@ -159,9 +159,9 @@ pub fn render_left_rail(
 
             ui.add_space(12.0);
 
-            // 2. YOUR PRs header + compact filter chips (Active, Done, All)
+            // 2. PRs header + compact filter chips (Active, Done, All)
             ui.label(
-                RichText::new("YOUR PRs")
+                RichText::new("PRs")
                     .size(11.0)
                     .strong()
                     .color(tokens.text_muted),
@@ -298,7 +298,7 @@ pub fn render_left_rail(
                             });
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
-                                    sel_mission.display_label(templates, "New PR Review");
+                                    sel_mission.display_label(templates, "New PR");
                                 let s_color = status_color(tokens, sel_mission.status);
                                 let is_live = matches!(
                                     sel_mission.status,
@@ -399,9 +399,8 @@ pub fn render_left_rail(
                                     )
                                 });
                                 finalize_interactive_response(ui, &pin_resp, radius, tokens, false);
-                                let pin_resp = pin_resp.on_hover_text(
-                                    "Currently selected PR is hidden by this filter — click to show it",
-                                );
+                                let pin_resp =
+                                    pin_resp.on_hover_text("Hidden by filter — click to show");
                                 if pin_resp.clicked() {
                                     *filter = if sel_mission.status == MissionStatus::Done {
                                         SidebarFilter::Done
@@ -417,14 +416,8 @@ pub fn render_left_rail(
                                 ui.add_space(20.0);
                                 ui.vertical_centered(|ui| {
                                     ui.label(
-                                        RichText::new("No PRs here yet.")
+                                        RichText::new("No PRs")
                                             .size(12.0)
-                                            .color(tokens.text_muted),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("Click + New PR Review above to start.")
-                                            .size(11.0)
                                             .color(tokens.text_muted),
                                     );
                                 });
@@ -441,8 +434,7 @@ pub fn render_left_rail(
                                     mission.status,
                                     MissionStatus::Dispatched | MissionStatus::Reviewing
                                 );
-                                let title_text =
-                                    mission.display_label(templates, "New PR Review");
+                                let title_text = mission.display_label(templates, "New PR");
                                 let is_fast = mission.is_fast_mode();
                                 let inline_repo_name = if is_fast {
                                     mission
@@ -454,13 +446,13 @@ pub fn render_left_rail(
                                     None
                                 };
                                 let repo_name = if is_fast {
-                                    inline_repo_name.unwrap_or("Fast mode")
+                                    inline_repo_name.unwrap_or("Fast")
                                 } else {
                                     mission
                                         .repo_id
                                         .and_then(|id| repos.iter().find(|r| r.id == id))
                                         .map(|r| r.name.as_str())
-                                        .unwrap_or("Pick repo")
+                                        .unwrap_or("No repo")
                                 };
                                 let status_text = calm_status_label(mission.status);
                                 let title_color = if is_selected || is_renaming {
@@ -1051,10 +1043,10 @@ pub fn render_left_rail(
                                                 .min_size(egui::vec2(20.0, 20.0))
                                                 .padding(egui::vec2(4.0, 2.0))
                                                 .accessible_label(format!(
-                                                    "Delete PR review: {title_text}"
+                                                    "Delete PR: {title_text}"
                                                 )),
                                         )
-                                        .on_hover_text("Delete PR review");
+                                        .on_hover_text("Delete PR");
                                     if del_resp.clicked() {
                                         delete_clicked_id = Some(del_resp.id);
                                     }
@@ -1067,9 +1059,9 @@ pub fn render_left_rail(
                                             DeleteTarget::Mission {
                                                 mission_id: mission.id,
                                             },
-                                            "Delete PR review?",
+                                            "Delete PR?",
                                             &title_text,
-                                            "This PR review, its checks, and any PR-only squads will be permanently removed.",
+                                            "Permanently removes this PR and its checks.",
                                         )
                                         .with_restore_focus(del_id),
                                     );
@@ -1094,7 +1086,7 @@ pub fn render_left_rail(
             );
 
             // 3. Pinned bottom navigation buttons in natural top-to-bottom visual & Tab order:
-            // My Repos -> My Templates
+            // Repos -> Templates
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.separator();
@@ -1102,7 +1094,7 @@ pub fn render_left_rail(
                 if nav_button(
                     ui,
                     tokens,
-                    &format!("My Repos ({})", repos.len()),
+                    &format!("Repos ({})", repos.len()),
                     in_repos_view,
                 )
                 .clicked()
@@ -1114,7 +1106,7 @@ pub fn render_left_rail(
                 if nav_button(
                     ui,
                     tokens,
-                    &format!("My Templates ({})", templates.len()),
+                    &format!("Templates ({})", templates.len()),
                     in_templates_view,
                 )
                 .clicked()
@@ -1221,7 +1213,7 @@ fn pr_actions_menu_trigger(
             );
         });
     }
-    resp.on_hover_text("PR actions (Edit name, Duplicate)")
+    resp.on_hover_text("PR actions")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1305,7 +1297,7 @@ fn render_pr_actions_menu_popup(
                         ui,
                         tokens,
                         edit_item_id,
-                        "Edit name",
+                        "Rename",
                         tokens.accent_primary,
                     )
                     .clicked()

@@ -442,7 +442,7 @@ impl SquadDeckApp {
                                             let p = c.mission_file_path.display().to_string();
                                             self.copy_text_safe(&ctx, &p);
                                             self.feedback.push_toast(
-                                                "Copied .md file path",
+                                                "Path copied",
                                                 tokens.accent_sky,
                                             );
                                         }
@@ -596,7 +596,7 @@ impl SquadDeckApp {
             };
             self.dirty = true;
             self.feedback.push_toast(
-                format!("Daily goal set to {} PRs", self.data.stats.daily_goal),
+                format!("Goal: {} PRs", self.data.stats.daily_goal),
                 tokens.accent_mint,
             );
         }
@@ -655,9 +655,9 @@ impl SquadDeckApp {
             m.title = new_title.clone();
             self.dirty = true;
             let msg = if new_title.is_empty() {
-                "Cleared custom PR name".to_string()
+                "PR name cleared".to_string()
             } else {
-                format!("Renamed PR to \"{new_title}\"")
+                format!("Renamed: {new_title}")
             };
             self.feedback.push_toast(msg, tokens.accent_primary);
         }
@@ -710,8 +710,7 @@ impl SquadDeckApp {
                     request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
                 }
                 self.dirty = true;
-                self.feedback
-                    .push_toast("Removed PR review", tokens.accent_coral);
+                self.feedback.push_toast("PR deleted", tokens.accent_coral);
             }
             DeleteTarget::ExtraCheck { mission_id, index } => {
                 if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
@@ -723,7 +722,7 @@ impl SquadDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Removed PR check", tokens.accent_coral);
+                        .push_toast("Check removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::LocalSquad {
@@ -744,7 +743,7 @@ impl SquadDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Deleted PR-only squad", tokens.accent_coral);
+                        .push_toast("Squad deleted", tokens.accent_coral);
                 }
             }
             DeleteTarget::LocalSquadStep {
@@ -798,7 +797,7 @@ impl SquadDeckApp {
                 request_form_entry_focus(ctx);
                 self.dirty = true;
                 self.feedback
-                    .push_toast("Deleted template", tokens.accent_coral);
+                    .push_toast("Template deleted", tokens.accent_coral);
             }
             DeleteTarget::TemplateStep {
                 template_id,
@@ -845,7 +844,7 @@ impl SquadDeckApp {
                 request_form_entry_focus(ctx);
                 self.dirty = true;
                 self.feedback
-                    .push_toast("Deleted repo", tokens.accent_coral);
+                    .push_toast("Repo deleted", tokens.accent_coral);
             }
             DeleteTarget::RepoTechTag { repo_id, index } => {
                 if let Some(r) = self.data.repos.iter_mut().find(|r| r.id == repo_id)
@@ -863,7 +862,7 @@ impl SquadDeckApp {
                         }
                     }
                     self.dirty = true;
-                    self.feedback.push_toast("Removed tag", tokens.accent_coral);
+                    self.feedback.push_toast("Tag removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::RepoSensitivePath { repo_id, index } => {
@@ -883,7 +882,7 @@ impl SquadDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Removed sensitive path", tokens.accent_coral);
+                        .push_toast("Path removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::RepoCustomVar { repo_id, index } => {
@@ -903,8 +902,7 @@ impl SquadDeckApp {
                         }
                     }
                     self.dirty = true;
-                    self.feedback
-                        .push_toast("Removed custom variable", tokens.accent_coral);
+                    self.feedback.push_toast("Var removed", tokens.accent_coral);
                 }
             }
         }
@@ -956,13 +954,9 @@ impl SquadDeckApp {
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         if mode.is_fast() {
-            self.feedback.push_toast(
-                "Started new Fast Mode PR — fill context, requirements & agents directly",
-                tokens.accent_mint,
-            );
+            self.feedback.push_toast("New Fast PR", tokens.accent_mint);
         } else {
-            self.feedback
-                .push_toast("Started new PR review — Step 1: Pick Repo", tokens.accent_sky);
+            self.feedback.push_toast("New PR", tokens.accent_sky);
         }
     }
 
@@ -988,10 +982,8 @@ impl SquadDeckApp {
         self.wizard_state.reset_step2_editors();
         self.main_view = MainView::Wizard(target_step);
         self.dirty = true;
-        self.feedback.push_toast(
-            format!("Duplicated PR \"{dup_title}\""),
-            tokens.accent_sky,
-        );
+        self.feedback
+            .push_toast(format!("Duplicated: {dup_title}"), tokens.accent_sky);
         Some(new_id)
     }
 
@@ -1037,10 +1029,8 @@ impl SquadDeckApp {
                     &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
                     28,
                 );
-                self.feedback.push_toast(
-                    "Copied! Paste it into your agent now.",
-                    tokens.accent_primary,
-                );
+                self.feedback
+                    .push_toast("Prompt copied", tokens.accent_primary);
             }
             Err(err) => {
                 self.feedback
@@ -1066,7 +1056,7 @@ impl SquadDeckApp {
             22,
         );
         self.feedback.push_toast(
-            format!("Copied Full Prompt (~{} tokens)", compiled.approx_tokens_full),
+            format!("Full prompt copied (~{} tok)", compiled.approx_tokens_full),
             tokens.accent_sky,
         );
     }
@@ -1114,7 +1104,7 @@ impl SquadDeckApp {
                     }
                     self.feedback.push_toast(
                         format!(
-                            "PR Done! {}/{} today",
+                            "Done · {}/{} today",
                             self.data.stats.cleared_today,
                             self.data.stats.daily_goal.max(1)
                         ),
@@ -1195,7 +1185,7 @@ impl SquadDeckApp {
                         AutonomyLevel::Strict => tokens.accent_amber,
                     };
                     self.feedback
-                        .push_toast(format!("Agent freedom: {}", next.label()), accent);
+                        .push_toast(format!("Autonomy: {}", next.label()), accent);
                 } else {
                     self.feedback
                         .push_toast("Select a PR first", tokens.accent_amber);
@@ -1205,9 +1195,9 @@ impl SquadDeckApp {
                 self.sprint_running = !self.sprint_running;
                 self.sprint_last_tick = Instant::now();
                 let msg = if self.sprint_running {
-                    "Focus Sprint started"
+                    "Sprint started"
                 } else {
-                    "Focus Sprint paused"
+                    "Sprint paused"
                 };
                 self.feedback.push_toast(msg, tokens.accent_sky);
             }
@@ -1234,19 +1224,19 @@ impl SquadDeckApp {
                         22,
                     );
                     self.feedback.push_toast(
-                        format!("Copied AGENTS.md for {}", repo.name),
+                        format!("Copied AGENTS.md ({})", repo.name),
                         tokens.accent_mint,
                     );
                 } else {
                     self.feedback
-                        .push_toast("No repo selected to export", tokens.accent_amber);
+                        .push_toast("No repo selected", tokens.accent_amber);
                 }
             }
             PaletteAction::RestoreSamplePresets => {
                 crate::presets::merge_sample_presets(&mut self.data);
                 self.dirty = true;
                 self.feedback
-                    .push_toast("Restored sample presets", tokens.accent_sky);
+                    .push_toast("Samples restored", tokens.accent_sky);
             }
             PaletteAction::GoToRepos => {
                 self.active_app = ActiveApp::SquadDeck;
@@ -1280,10 +1270,8 @@ impl SquadDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     if m.is_fast_mode() {
-                        self.feedback.push_toast(
-                            "Fast Mode PRs do not link saved repos",
-                            tokens.accent_amber,
-                        );
+                        self.feedback
+                            .push_toast("Fast PRs use inline repo", tokens.accent_amber);
                     } else {
                         m.repo_id = Some(repo_id);
                         self.dirty = true;
@@ -1296,10 +1284,8 @@ impl SquadDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     if m.is_fast_mode() {
-                        self.feedback.push_toast(
-                            "Fast Mode PRs do not link saved templates",
-                            tokens.accent_amber,
-                        );
+                        self.feedback
+                            .push_toast("Fast PRs use inline squad", tokens.accent_amber);
                     } else {
                         m.template_id = Some(tpl_id);
                         self.wizard_state.pr_squad_editor_open = false;
@@ -1398,10 +1384,7 @@ impl SquadDeckApp {
                 &[tokens.accent_amber, tokens.accent_mint, tokens.accent_primary],
                 36,
             );
-            self.feedback.push_toast(
-                "Focus Sprint complete! Ship or take a breather.",
-                tokens.accent_mint,
-            );
+            self.feedback.push_toast("Sprint done", tokens.accent_mint);
         }
     }
 
@@ -1427,7 +1410,7 @@ impl SquadDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || nm.display_label(&self.data.templates, "PR review");
+                let label = || nm.display_label(&self.data.templates, "PR");
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }
@@ -1459,15 +1442,11 @@ impl SquadDeckApp {
         }
 
         if let Some(title) = new_report_title {
-            self.feedback.push_toast(
-                format!("New agent report received for {title}"),
-                tokens.accent_sky,
-            );
+            self.feedback
+                .push_toast(format!("Report: {title}"), tokens.accent_sky);
         } else if let Some(title) = newly_done_title {
-            self.feedback.push_toast(
-                format!("Agent marked {title} Done"),
-                tokens.accent_mint,
-            );
+            self.feedback
+                .push_toast(format!("Done: {title}"), tokens.accent_mint);
         }
     }
 
@@ -1545,7 +1524,7 @@ impl SquadDeckApp {
                     }
                     if merged_reports > 0 {
                         self.feedback.push_toast(
-                            format!("Merged {merged_reports} new agent report(s) before saving"),
+                            format!("Merged {merged_reports} report(s)"),
                             tokens.accent_sky,
                         );
                     }

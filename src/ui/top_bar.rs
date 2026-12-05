@@ -122,21 +122,21 @@ pub fn render_top_bar(
                                     "Apps",
                                     ActiveApp::Home,
                                     tokens.accent_primary,
-                                    "All Apps — Home dashboard",
+                                    "Apps",
                                 ),
                                 (
                                     "SquadDeck",
                                     "Switch to SquadDeck",
                                     ActiveApp::SquadDeck,
                                     tokens.accent_primary,
-                                    "Open SquadDeck PR review assistant",
+                                    "SquadDeck",
                                 ),
                                 (
                                     "PortsConfig",
                                     "Switch to PortsConfig",
                                     ActiveApp::PortsConfig,
                                     tokens.accent_sky,
-                                    "Open PortsConfig port utility",
+                                    "PortsConfig",
                                 ),
                             ] {
                                 let is_active = active_app == target_app;
@@ -241,7 +241,7 @@ pub fn render_top_bar(
                                     if streak_days > 0 {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!("{streak_days}d streak"))
+                                                RichText::new(format!("{streak_days}d"))
                                                     .size(11.0)
                                                     .color(tokens.accent_amber),
                                             )
@@ -268,7 +268,7 @@ pub fn render_top_bar(
                                 });
                             },
                         )
-                        .on_hover_text("Daily PR review goal — click to adjust (3 / 5 / 8 / 10)");
+                        .on_hover_text("Daily goal (click: 3/5/8/10)");
                         if let Some(p) = cleared_pulse {
                             paint_click_ring(
                                 ui.painter(),
@@ -373,7 +373,7 @@ pub fn render_top_bar(
                                         .corner_radius(10)
                                         .padding(egui::vec2(6.0, 3.0)),
                                     )
-                                    .on_hover_text("Start / pause focus sprint timer")
+                                    .on_hover_text("Start / pause sprint")
                                     .clicked()
                                 {
                                     actions.toggle_sprint = true;
@@ -392,7 +392,7 @@ pub fn render_top_bar(
                                         .corner_radius(10)
                                         .padding(egui::vec2(7.0, 3.0)),
                                     )
-                                    .on_hover_text("Cycle sprint length (5m / 15m / 25m)")
+                                    .on_hover_text("Sprint length (5 / 15 / 25m)")
                                     .clicked()
                                 {
                                     actions.cycle_sprint_duration = true;
@@ -408,7 +408,7 @@ pub fn render_top_bar(
                                                 .corner_radius(10)
                                                 .padding(egui::vec2(6.0, 3.0)),
                                         )
-                                        .on_hover_text("Reset sprint timer")
+                                        .on_hover_text("Reset timer")
                                         .clicked()
                                 {
                                     actions.reset_sprint = true;
@@ -446,7 +446,7 @@ pub fn render_top_bar(
                                 .corner_radius(16)
                                 .padding(egui::vec2(12.0, 5.0)),
                         )
-                        .on_hover_text("Switch between Dark and Light theme")
+                        .on_hover_text("Toggle theme")
                         .clicked()
                     {
                         actions.toggle_theme = true;

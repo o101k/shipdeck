@@ -235,7 +235,7 @@ pub fn render_command_palette(
             // Search input + clickable ESC button
             ui.horizontal(|ui| {
                 let edit = egui::TextEdit::singleline(&mut state.query)
-                    .hint_text("Jump to a PR, repo, template, or action...")
+                    .hint_text("Search PRs, repos, templates, actions...")
                     .desired_width(515.0)
                     .margin(Margin::symmetric(10, 8))
                     .lock_focus(true);
@@ -254,7 +254,7 @@ pub fn render_command_palette(
                             .padding(egui::vec2(6.0, 3.0))
                             .accessible_label("Close command palette"),
                     )
-                    .on_hover_text("Close command palette (Esc)")
+                    .on_hover_text("Close (Esc)")
                     .clicked()
                 {
                     close_requested = true;
@@ -274,7 +274,7 @@ pub fn render_command_palette(
                         ui.add_space(12.0);
                         ui.vertical_centered(|ui| {
                             ui.label(
-                                RichText::new("No matching commands or items.")
+                                RichText::new("No matches.")
                                     .size(12.5)
                                     .color(tokens.text_muted),
                             );
@@ -437,13 +437,13 @@ pub fn render_command_palette(
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Up/Down or Tab navigate   |   Enter run   |   Esc close")
+                    RichText::new("↑↓ navigate · Enter run · Esc close")
                         .size(11.0)
                         .color(tokens.text_muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("{} result(s)", matched.len()))
+                        RichText::new(format!("{}", matched.len()))
                             .size(11.0)
                             .color(tokens.text_muted),
                     );
@@ -501,104 +501,104 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     let mut out = vec![
         PaletteEntry {
             category: "APP",
-            title: "Go to Apps Home".to_string(),
-            subtitle: "All Apps".to_string(),
+            title: "Apps".to_string(),
+            subtitle: "Home".to_string(),
             action: PaletteAction::GoToHome,
         },
         PaletteEntry {
             category: "APP",
-            title: "Open SquadDeck".to_string(),
-            subtitle: "PR Reviews & Agent Squads".to_string(),
+            title: "SquadDeck".to_string(),
+            subtitle: "PRs".to_string(),
             action: PaletteAction::GoToSquadDeck,
         },
         PaletteEntry {
             category: "APP",
-            title: "Open PortsConfig".to_string(),
-            subtitle: "Kill Local TCP Port".to_string(),
+            title: "PortsConfig".to_string(),
+            subtitle: "Ports".to_string(),
             action: PaletteAction::GoToPortsConfig,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "New PR Review (Step 1)".to_string(),
+            title: "New PR".to_string(),
             subtitle: shortcut_label("N"),
             action: PaletteAction::NewPrReview,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Duplicate Current PR".to_string(),
-            subtitle: "Fresh To Do copy".to_string(),
+            title: "Duplicate PR".to_string(),
+            subtitle: String::new(),
             action: PaletteAction::DuplicateCurrentPr,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Copy Prompt for My Agent & Write .md".to_string(),
+            title: "Copy Prompt".to_string(),
             subtitle: shortcut_label("Enter"),
             action: PaletteAction::CopyPromptAndWrite,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Copy Full Self-Contained Prompt".to_string(),
+            title: "Copy Full Prompt".to_string(),
             subtitle: format!("Shift+{}", shortcut_label("Enter")),
             action: PaletteAction::CopyFullPrompt,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Mark Current PR Done / Reopen".to_string(),
+            title: "Toggle PR Done".to_string(),
             subtitle: shortcut_label("D"),
             action: PaletteAction::MarkMissionDone,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Start / Pause Focus Sprint".to_string(),
-            subtitle: "Timer".to_string(),
+            title: "Toggle Sprint Timer".to_string(),
+            subtitle: String::new(),
             action: PaletteAction::ToggleSprint,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Switch Workspace Focus (Top Bar / Sidebar / Main Form)".to_string(),
+            title: "Cycle Focus Region".to_string(),
             subtitle: "F6".to_string(),
             action: PaletteAction::CycleWorkspaceFocus,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Cycle Agent Autonomy (Autonomous / Guided / Strict)".to_string(),
-            subtitle: "Freedom".to_string(),
+            title: "Cycle Autonomy".to_string(),
+            subtitle: String::new(),
             action: PaletteAction::CycleAgentAutonomy,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Toggle Dark / Light Theme".to_string(),
-            subtitle: "Appearance".to_string(),
+            title: "Toggle Theme".to_string(),
+            subtitle: String::new(),
             action: PaletteAction::ToggleTheme,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Export Active Repo AGENTS.md (Copy)".to_string(),
-            subtitle: "Clipboard".to_string(),
+            title: "Copy AGENTS.md".to_string(),
+            subtitle: String::new(),
             action: PaletteAction::ExportAgentsMd,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Restore Sample Presets".to_string(),
-            subtitle: "Idempotent".to_string(),
+            title: "Restore Samples".to_string(),
+            subtitle: String::new(),
             action: PaletteAction::RestoreSamplePresets,
         },
         PaletteEntry {
             category: "VIEW",
-            title: "Open My Repos".to_string(),
-            subtitle: format!("{} repos", data.repos.len()),
+            title: "Repos".to_string(),
+            subtitle: format!("{}", data.repos.len()),
             action: PaletteAction::GoToRepos,
         },
         PaletteEntry {
             category: "VIEW",
-            title: "Open My Templates".to_string(),
-            subtitle: format!("{} templates", data.templates.len()),
+            title: "Templates".to_string(),
+            subtitle: format!("{}", data.templates.len()),
             action: PaletteAction::GoToTemplates,
         },
     ];
 
     for m in &data.missions {
-        let title = m.display_label(&data.templates, "New PR Review");
+        let title = m.display_label(&data.templates, "New PR");
         out.push(PaletteEntry {
             category: "PR",
             title,
@@ -610,7 +610,7 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     for r in &data.repos {
         out.push(PaletteEntry {
             category: "REPO",
-            title: format!("Use Repo: {}", r.name),
+            title: format!("Repo: {}", r.name),
             subtitle: r.slug.clone(),
             action: PaletteAction::SwitchRepo(r.id),
         });
@@ -619,7 +619,7 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     for t in &data.templates {
         out.push(PaletteEntry {
             category: "TEMPLATE",
-            title: format!("Use Template: {}", t.name),
+            title: format!("Template: {}", t.name),
             subtitle: format!("{} agents", t.steps.len()),
             action: PaletteAction::SwitchTemplate(t.id),
         });
