@@ -4019,7 +4019,7 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     harness.get_by_label(done_label.as_str()).click();
     harness.run_steps(3);
     assert_eq!(harness.state().selected_mission_id, None);
-    assert!(harness.query_by_label("No active PRs").is_some());
+    assert_eq!(harness.query_all_by_label("No active PRs").count(), 2);
     assert!(
         harness
             .query_by_label("All PRs are done. Start a new one or view Done in the sidebar.")
@@ -4031,7 +4031,7 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     let mut reloaded = new_test_harness(&tmp);
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, None);
-    assert!(reloaded.query_by_label("No active PRs").is_some());
+    assert_eq!(reloaded.query_all_by_label("No active PRs").count(), 2);
 
     // 5. Creating a PR while Done PRs exist and deleting that last Active PR also shows the
     //    empty page instead of falling back to a Done PR inside the Active filter.
@@ -4048,8 +4048,21 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, None);
     assert_eq!(reloaded.state().sidebar_filter, SidebarFilter::Active);
-    assert!(reloaded.query_by_label("No active PRs").is_some());
+    assert_eq!(reloaded.query_all_by_label("No active PRs").count(), 2);
     assert!(reloaded.query_by_label("Show").is_none());
+
+    // 6. Opening a Done PR and switching to the empty Active tab clearly labels the banner as
+    //    "Currently open (Done)" separated from the "No active PRs" empty state.
+    reloaded.get_by_label("Done 3").click();
+    reloaded.run();
+    reloaded
+        .get_by_label("PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Done)")
+        .click();
+    reloaded.run();
+    reloaded.get_by_label("Active 0").click();
+    reloaded.run();
+    assert!(reloaded.query_by_label("Currently open (Done)").is_some());
+    assert!(reloaded.query_by_label("No active PRs").is_some());
     reloaded.check_accessibility();
 }
 

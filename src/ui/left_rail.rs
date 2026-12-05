@@ -299,7 +299,9 @@ pub fn render_left_rail(
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
                                     sel_mission.display_label(templates, "New PR");
-                                let s_color = if sel_mission.status == MissionStatus::Done {
+                                let is_open_done = sel_mission.status == MissionStatus::Done;
+                                let open_group = if is_open_done { "Done" } else { "Active" };
+                                let s_color = if is_open_done {
                                     tokens.accent_mint
                                 } else {
                                     tokens.accent_sky
@@ -307,18 +309,30 @@ pub fn render_left_rail(
                                 let radius = CornerRadius::same(8);
                                 let mut prepared = Frame::new()
                                     .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.5, Color32::TRANSPARENT))
+                                    .stroke(Stroke::new(1.0, Color32::TRANSPARENT))
                                     .corner_radius(radius)
                                     .inner_margin(Margin {
-                                        left: 13,
+                                        left: 12,
                                         right: 9,
                                         top: 6,
-                                        bottom: 6,
+                                        bottom: 7,
                                     })
                                     .begin(ui);
                                 prepared
                                     .content_ui
                                     .set_min_width(prepared.content_ui.available_width());
+                                prepared.content_ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("Currently open ({open_group})"))
+                                                .size(10.0)
+                                                .strong()
+                                                .color(tokens.text_muted),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                                prepared.content_ui.add_space(4.0);
                                 prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 15.0),
@@ -333,7 +347,7 @@ pub fn render_left_rail(
                                                     RichText::new("Show")
                                                         .size(10.5)
                                                         .strong()
-                                                        .color(tokens.accent_primary),
+                                                        .color(s_color),
                                                 )
                                                 .selectable(false),
                                             );
@@ -362,25 +376,32 @@ pub fn render_left_rail(
                                 let pressed =
                                     pin_resp.enabled() && pin_resp.is_pointer_button_down_on();
                                 let pin_tint = match (pressed, hovered, tokens.is_dark) {
-                                    (true, _, true) => 0.34,
-                                    (true, _, false) => 0.24,
-                                    (false, true, true) => 0.28,
-                                    (false, true, false) => 0.19,
-                                    (false, false, true) => 0.20,
-                                    (false, false, false) => 0.13,
+                                    (true, _, true) => 0.22,
+                                    (true, _, false) => 0.14,
+                                    (false, true, true) => 0.14,
+                                    (false, true, false) => 0.09,
+                                    (false, false, true) => 0.08,
+                                    (false, false, false) => 0.05,
                                 };
-                                prepared.frame.fill = blend_color(
-                                    tokens.bg_surface_elevated,
-                                    tokens.accent_primary,
-                                    pin_tint,
+                                let base_surface = if hovered || pressed {
+                                    tokens.bg_surface_elevated
+                                } else {
+                                    tokens.bg_surface
+                                };
+                                prepared.frame.fill = blend_color(base_surface, s_color, pin_tint);
+                                prepared.frame.stroke = Stroke::new(
+                                    1.0,
+                                    color_with_alpha(
+                                        s_color,
+                                        if hovered || pressed { 185 } else { 110 },
+                                    ),
                                 );
-                                prepared.frame.stroke = Stroke::new(1.5, tokens.accent_primary);
                                 prepared.paint(ui);
                                 paint_left_accent_bar(
                                     ui.painter(),
                                     pin_resp.rect,
-                                    tokens.accent_primary,
-                                    1.0,
+                                    s_color,
+                                    0.85,
                                 );
                                 let pin_acc_label =
                                     format!("Current PR (hidden by filter): {title_text}");
@@ -393,24 +414,32 @@ pub fn render_left_rail(
                                     )
                                 });
                                 finalize_interactive_response(ui, &pin_resp, radius, tokens, false);
-                                let pin_resp =
-                                    pin_resp.on_hover_text("Hidden by filter — click to show");
+                                let pin_resp = pin_resp.on_hover_text(format!(
+                                    "Open from {open_group} — click to switch to {open_group}"
+                                ));
                                 if pin_resp.clicked() {
-                                    *filter = if sel_mission.status == MissionStatus::Done {
+                                    *filter = if is_open_done {
                                         SidebarFilter::Done
                                     } else {
                                         SidebarFilter::Active
                                     };
                                     actions.select_mission = Some(sel_mission.id);
                                 }
+                                ui.add_space(8.0);
+                                ui.separator();
                                 ui.add_space(6.0);
                             }
 
                             if filtered.is_empty() {
+                                let empty_msg = match filter {
+                                    SidebarFilter::Active => "No active PRs",
+                                    SidebarFilter::Done => "No done PRs",
+                                    SidebarFilter::All => "No PRs",
+                                };
                                 ui.add_space(20.0);
                                 ui.vertical_centered(|ui| {
                                     ui.label(
-                                        RichText::new("No PRs")
+                                        RichText::new(empty_msg)
                                             .size(12.0)
                                             .color(tokens.text_muted),
                                     );
