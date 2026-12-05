@@ -664,9 +664,8 @@ pub fn render_left_rail(
                                 }
 
                                 let mut menu_slot_rect = None;
-                                let mut delete_slot_rect = None;
 
-                                // Line 1: colored status dot + wrapped full title (+ reserved slots for actions menu & delete when selected)
+                                // Line 1: colored status dot + wrapped full title (+ reserved slot for actions menu when selected)
                                 prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 16.0),
@@ -678,13 +677,6 @@ pub fn render_left_rail(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::TOP),
                                             |ui| {
-                                                ui.spacing_mut().item_spacing.x = 3.0;
-                                                let (del_slot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(20.0, 20.0),
-                                                    Sense::hover(),
-                                                );
-                                                delete_slot_rect = Some(del_slot);
-
                                                 let (menu_slot, _) = ui.allocate_exact_size(
                                                     egui::vec2(20.0, 20.0),
                                                     Sense::hover(),
@@ -917,9 +909,9 @@ pub fn render_left_rail(
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render inline PR Actions Menu and Delete buttons AFTER the card interaction
-                                // via `new_child` so they sit on top in hit-testing, follow the card
-                                // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
+                                // Render inline PR Actions Menu button AFTER the card interaction
+                                // via `new_child` so it sits on top in hit-testing, follows the card
+                                // cleanly in left-to-right Tab order, and does NOT rewind the cursor.
                                 let mut menu_interacted = false;
                                 if let Some(slot) = menu_slot_rect {
                                     let mut menu_ui = ui.new_child(
@@ -990,7 +982,7 @@ pub fn render_left_rail(
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         } else if arrow_up {
                                             menu_interacted = true;
-                                            state.open_menu(mission.id, menu_btn_id, Some(1));
+                                            state.open_menu(mission.id, menu_btn_id, Some(2));
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         }
                                     }
@@ -1005,49 +997,7 @@ pub fn render_left_rail(
                                     }
                                 }
 
-                                let mut delete_clicked_id = None;
-                                if let Some(slot) = delete_slot_rect {
-                                    let mut del_ui = ui.new_child(
-                                        egui::UiBuilder::new().max_rect(slot).layout(
-                                            egui::Layout::centered_and_justified(
-                                                egui::Direction::TopDown,
-                                            ),
-                                        ),
-                                    );
-                                    del_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
-                                    let del_resp = del_ui
-                                        .add(
-                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                                .font_size(12.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_coral)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(20.0, 20.0))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Delete PR: {title_text}"
-                                                )),
-                                        )
-                                        .on_hover_text("Delete PR");
-                                    if del_resp.clicked() {
-                                        delete_clicked_id = Some(del_resp.id);
-                                    }
-                                }
-
-                                if let Some(del_id) = delete_clicked_id {
-                                    state.close_menu();
-                                    actions.request_delete = Some(
-                                        DeleteRequest::new(
-                                            DeleteTarget::Mission {
-                                                mission_id: mission.id,
-                                            },
-                                            "Delete PR?",
-                                            &title_text,
-                                            "Permanently removes this PR and its checks.",
-                                        )
-                                        .with_restore_focus(del_id),
-                                    );
-                                } else if !menu_interacted && card_resp.double_clicked() {
+                                if !menu_interacted && card_resp.double_clicked() {
                                     actions.select_mission = Some(mission.id);
                                     state.start_rename(mission);
                                 } else if !menu_interacted && card_resp.clicked() {
@@ -1218,8 +1168,8 @@ fn render_pr_actions_menu_popup(
         return;
     }
 
-    let menu_w = 114.0;
-    let estimated_menu_h = 74.0;
+    let menu_w = 120.0;
+    let estimated_menu_h = 114.0;
     let content_rect = ctx.content_rect();
     let x = (trigger_rect.right() - menu_w)
         .clamp(8.0, (content_rect.right() - menu_w - 8.0).max(8.0));
@@ -1240,10 +1190,12 @@ fn render_pr_actions_menu_popup(
     let menu_area_id = egui::Id::unique(("pr_actions_menu_popup", mission_id));
     let edit_item_id = egui::Id::unique(("pr_actions_menu_edit_name", mission_id));
     let dup_item_id = egui::Id::unique(("pr_actions_menu_duplicate", mission_id));
-    let item_ids = [edit_item_id, dup_item_id];
+    let del_item_id = egui::Id::unique(("pr_actions_menu_delete", mission_id));
+    let item_ids = [edit_item_id, dup_item_id, del_item_id];
 
     let mut edit_clicked = false;
     let mut dup_clicked = false;
+    let mut del_clicked = false;
 
     let area_resp = egui::Area::new(menu_area_id)
         .kind(egui::UiKind::Menu)
@@ -1297,6 +1249,22 @@ fn render_pr_actions_menu_popup(
                     {
                         dup_clicked = true;
                     }
+
+                    let (_, sep_rect) = ui.allocate_space(egui::vec2(ui.available_width(), 5.0));
+                    if ui.is_rect_visible(sep_rect) {
+                        let sep_y = sep_rect.center().y;
+                        ui.painter().line_segment(
+                            [
+                                egui::Pos2::new(sep_rect.left() + 4.0, sep_y),
+                                egui::Pos2::new(sep_rect.right() - 4.0, sep_y),
+                            ],
+                            Stroke::new(1.0, tokens.border_subtle),
+                        );
+                    }
+
+                    if pr_actions_menu_danger_item(ui, tokens, del_item_id, "Delete").clicked() {
+                        del_clicked = true;
+                    }
                 });
         });
 
@@ -1317,6 +1285,20 @@ fn render_pr_actions_menu_popup(
     if dup_clicked {
         state.close_menu();
         actions.duplicate_mission = Some(mission_id);
+        return;
+    }
+
+    if del_clicked {
+        state.close_menu();
+        actions.request_delete = Some(
+            DeleteRequest::new(
+                DeleteTarget::Mission { mission_id },
+                "Delete PR?",
+                menu_title,
+                "Permanently removes this PR and its checks.",
+            )
+            .with_restore_focus(trigger_id),
+        );
         return;
     }
 
@@ -1455,6 +1437,105 @@ fn pr_actions_menu_item(
     }
 
     finalize_interactive_response(ui, &resp, radius, tokens, false);
+    if resp.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    tab: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    resp
+}
+
+fn pr_actions_menu_danger_item(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id: egui::Id,
+    label: &str,
+) -> egui::Response {
+    let desired = egui::vec2(ui.available_width(), 28.0);
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    ui.ctx().accesskit_node_builder(resp.id, |builder| {
+        builder.set_role(egui::accesskit::Role::MenuItem);
+        builder.set_label(label);
+    });
+
+    let radius = CornerRadius::same(6);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let focused = resp.has_focus();
+    let active = hovered || focused || pressed;
+    let active_t = anim_bool(ui.ctx(), id.with("active"), active, DURATION_MICRO);
+
+    let vivid_red = if tokens.is_dark {
+        Color32::from_rgb(0xFF, 0x3B, 0x3B)
+    } else {
+        Color32::from_rgb(0xDC, 0x1E, 0x1E)
+    };
+    let solid_red = if tokens.is_dark {
+        Color32::from_rgb(0xDC, 0x26, 0x26)
+    } else {
+        Color32::from_rgb(0xC8, 0x1E, 0x1E)
+    };
+    let rest_fill = color_with_alpha(
+        Color32::from_rgb(0xEF, 0x23, 0x23),
+        if tokens.is_dark { 48 } else { 30 },
+    );
+    let fill = blend_color(rest_fill, solid_red, active_t);
+    let rest_stroke = color_with_alpha(vivid_red, if tokens.is_dark { 115 } else { 90 });
+    let active_stroke = if tokens.is_dark {
+        Color32::from_rgb(0xFF, 0x6B, 0x6B)
+    } else {
+        Color32::from_rgb(0x99, 0x1B, 0x1B)
+    };
+    let stroke = Stroke::new(
+        1.0 + 0.25 * active_t,
+        blend_color(rest_stroke, active_stroke, active_t),
+    );
+
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let fg_col = blend_color(vivid_red, Color32::WHITE, active_t);
+        let icon_c = egui::Pos2::new(rect.left() + 11.0, rect.center().y);
+        let d = 3.2;
+        let cross_stroke = Stroke::new(1.75, fg_col);
+        ui.painter().line_segment(
+            [
+                egui::Pos2::new(icon_c.x - d, icon_c.y - d),
+                egui::Pos2::new(icon_c.x + d, icon_c.y + d),
+            ],
+            cross_stroke,
+        );
+        ui.painter().line_segment(
+            [
+                egui::Pos2::new(icon_c.x + d, icon_c.y - d),
+                egui::Pos2::new(icon_c.x - d, icon_c.y + d),
+            ],
+            cross_stroke,
+        );
+
+        let font_id = egui::FontId::new(12.0, super::theme::semibold_family());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_id, fg_col);
+        let text_pos = egui::Pos2::new(
+            rect.left() + 21.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg_col);
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, active_t > 0.5);
     if resp.has_focus() {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(

@@ -3002,11 +3002,21 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     let mut harness = new_test_harness(&tmp);
     harness.run();
 
-    // 1. Sidebar PR delete opens confirmation modal (does not delete immediately)
+    // 1. Sidebar PR delete (inside 3-dots PR actions menu) opens confirmation modal
     let initial_missions = harness.state().data.missions.len();
     assert_eq!(initial_missions, 3);
-    let del_pr_label = "Delete PR: Stripe webhook idempotency & replay guard";
-    harness.get_by_label(del_pr_label).click();
+    let pr_actions_label = "PR actions: Stripe webhook idempotency & replay guard";
+    assert!(
+        harness
+            .query_by_label("Delete PR: Stripe webhook idempotency & replay guard")
+            .is_none(),
+        "Inline X delete button should no longer sit directly on the PR card"
+    );
+    harness.get_by_label(pr_actions_label).click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+        .click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
     assert_eq!(
@@ -3020,8 +3030,16 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     harness.run();
     assert!(!harness.state().confirm_modal.is_open());
     assert_eq!(harness.state().data.missions.len(), initial_missions);
+    assert!(
+        harness.get_by_label(pr_actions_label).is_focused(),
+        "Cancelling PR delete modal should restore focus to the PR actions menu trigger"
+    );
 
-    harness.get_by_label(del_pr_label).click();
+    harness.get_by_label(pr_actions_label).click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+        .click();
     harness.run();
     harness.get_by_label("Delete").click();
     harness.run();
@@ -3634,7 +3652,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         harness.check_accessibility();
 
-        // ArrowDown moves to "Duplicate", ArrowUp moves back to "Rename"
+        // ArrowDown cycles Rename -> Duplicate -> Delete -> Rename
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(
@@ -3643,13 +3661,22 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
                 .is_focused(),
             "ArrowDown inside menu should focus Duplicate"
         );
-        harness.key_press(egui::Key::ArrowUp);
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+                .is_focused(),
+            "ArrowDown inside menu should focus Delete"
+        );
+        harness.check_accessibility();
+        harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(
             harness
                 .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
                 .is_focused(),
-            "ArrowUp inside menu should wrap/return to Edit name"
+            "ArrowDown from Delete should wrap to Rename"
         );
 
         // Escape closes menu and restores focus to the trigger button
@@ -3663,14 +3690,22 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
             "Escape from PR actions menu should restore focus to the menu trigger"
         );
 
-        // 3. Open menu with ArrowUp (focuses last item: Duplicate) and activate via Enter
+        // 3. Open menu with ArrowUp (focuses last item: Delete), move up to Duplicate, and activate via Enter
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+                .is_focused(),
+            "ArrowUp on PR actions trigger should open menu with focus on Delete"
+        );
         harness.key_press(egui::Key::ArrowUp);
         harness.run();
         assert!(
             harness
                 .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Duplicate")
                 .is_focused(),
-            "ArrowUp on PR actions trigger should open menu with focus on Duplicate"
+            "ArrowUp from Delete should focus Duplicate"
         );
         harness.key_press(egui::Key::Enter);
         harness.run();
@@ -3891,9 +3926,12 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
     let menu_btn_rect = harness
         .get_by_label(&format!("PR actions: {long_title}"))
         .rect();
-    let del_btn_rect = harness
-        .get_by_label(&format!("Delete PR: {long_title}"))
-        .rect();
+    assert!(
+        harness
+            .query_by_label(&format!("Delete PR: {long_title}"))
+            .is_none(),
+        "Delete action should live inside the 3-dots menu rather than taking card header width"
+    );
 
     assert!(
         (long_selected_label_rect.left() - long_unselected_label_rect.left()).abs() < 1.0,
@@ -3902,7 +3940,7 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
         long_unselected_label_rect.left(),
     );
     assert!(
-        long_selected_label_rect.height() > short_label_rect.height() * 2.0,
+        long_selected_label_rect.height() > short_label_rect.height() * 1.8,
         "Expected selected long PR name to wrap across multiple lines: selected_h={}, short_h={}",
         long_selected_label_rect.height(),
         short_label_rect.height(),
@@ -3914,9 +3952,8 @@ fn sidebar_pr_names_wrap_full_text_across_lines() {
         menu_btn_rect.left(),
     );
     assert!(
-        long_selected_card_rect.contains_rect(menu_btn_rect)
-            && long_selected_card_rect.contains_rect(del_btn_rect),
-        "Action buttons must stay inside the expanded card bounds",
+        long_selected_card_rect.contains_rect(menu_btn_rect),
+        "Action menu button must stay inside the expanded card bounds",
     );
     assert!(
         long_selected_card_rect.top() <= long_selected_label_rect.top()
@@ -4042,7 +4079,11 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     assert!(reloaded.state().selected_mission_id.is_some());
     assert_eq!(reloaded.state().sidebar_filter, SidebarFilter::Active);
 
-    reloaded.get_by_label("Delete PR: New PR").click();
+    reloaded.get_by_label("PR actions: New PR").click();
+    reloaded.run();
+    reloaded
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
+        .click();
     reloaded.run();
     reloaded.get_by_label("Delete").click();
     reloaded.run();
