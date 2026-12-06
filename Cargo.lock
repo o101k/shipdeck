@@ -3105,6 +3105,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "shipdeck"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "directories",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "jiff",
+ "rfd",
+ "serde",
+ "toml",
+ "uuid",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3258,22 +3274,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 dependencies = [
  "bitflags 2.13.2",
-]
-
-[[package]]
-name = "squaddeck"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "directories",
- "eframe",
- "egui",
- "egui_kittest",
- "jiff",
- "rfd",
- "serde",
- "toml",
- "uuid",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="SquadDeck"
+APP_NAME="ShipDeck"
 APP_BUNDLE="${ROOT_DIR}/dist/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
@@ -17,8 +17,8 @@ echo "==> Assembling ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
-cp "${ROOT_DIR}/target/release/squaddeck" "${MACOS_DIR}/squaddeck"
-chmod +x "${MACOS_DIR}/squaddeck"
+cp "${ROOT_DIR}/target/release/shipdeck" "${MACOS_DIR}/shipdeck"
+chmod +x "${MACOS_DIR}/shipdeck"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,13 +26,13 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>SquadDeck</string>
+    <string>ShipDeck</string>
     <key>CFBundleDisplayName</key>
-    <string>SquadDeck</string>
+    <string>ShipDeck</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.o101k.squaddeck</string>
+    <string>dev.o101k.shipdeck</string>
     <key>CFBundleExecutable</key>
-    <string>squaddeck</string>
+    <string>shipdeck</string>
     <key>CFBundleVersion</key>
     <string>0.1.0</string>
     <key>CFBundleShortVersionString</key>
@@ -53,7 +53,7 @@ TMP_ICON_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_ICON_DIR}"' EXIT
 
 PPM_PATH="${TMP_ICON_DIR}/AppIcon.ppm"
-"${MACOS_DIR}/squaddeck" --export-icon "${PPM_PATH}"
+"${MACOS_DIR}/shipdeck" --export-icon "${PPM_PATH}"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
     echo "==> Generating AppIcon.icns via sips & iconutil..."

@@ -1,10 +1,17 @@
-# SquadDeck
+# ShipDeck
 
-**SquadDeck** is a 100% pure-Rust, calm, step-by-step native desktop app (`eframe`/`egui` 0.37) that helps you set up and copy tailored AI agent prompts for Pull Request reviews in seconds — without wasting time typing PR numbers, branch names, or paths your coding agent already discovers from the workspace.
+**ShipDeck** is a 100% pure-Rust, calm, native desktop developer workbench (`eframe`/`egui` 0.37) built to help you review PRs and clear local dev bottlenecks fast.
 
-## How It Works — 3 Simple Steps
+## Built-in Apps
 
-Open SquadDeck and follow the calm 2-pane guided workflow:
+From the **Apps** launcher (and top bar switcher), ShipDeck hosts:
+
+- **SquadDeck** — A guided 3-step (plus inline Fast Mode) PR review & AI agent squad prompt compiler that writes tailored `.md` playbooks and copies ready-to-paste prompts without wasting time typing PR numbers, branch names, or paths your coding agent already discovers from the workspace.
+- **PortsConfig** — Inspect and terminate local processes listening on any TCP port with one click or common port chips.
+
+## How SquadDeck Works — 3 Simple Steps
+
+Open **SquadDeck** inside ShipDeck and follow the calm 2-pane guided workflow (or pick **Fast Mode** for an inline, self-contained PR):
 
 1. **Step 1 — Pick Repo**: Click one of your repositories to jump straight to checks (or click `+ Add a New Repo` with just a name and optional plain-English verification notes).
 2. **Step 2 — What to Check**: Pick a review template, optionally mute individual subagents, tap extra focus areas (`+ Security Scan`, `+ Write Tests`, `+ Edge Cases`, etc.), and add any specific checks. Your agent auto-detects the branch, base branch, diff, and PR directly from the workspace.
@@ -32,9 +39,9 @@ cargo run --release
 ### Build a Native macOS `.app` Bundle
 ```bash
 ./scripts/bundle-macos.sh
-open dist/SquadDeck.app
+open dist/ShipDeck.app
 ```
-On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector-rasterized icon via `--export-icon`, converts it to `AppIcon.icns` using `sips` + `iconutil`, writes `Info.plist`, and ad-hoc signs `dist/SquadDeck.app`.
+On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector-rasterized icon via `--export-icon`, converts it to `AppIcon.icns` using `sips` + `iconutil`, writes `Info.plist`, and ad-hoc signs `dist/ShipDeck.app`.
 
 ## Keyboard Shortcuts
 
@@ -48,11 +55,12 @@ On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector
 
 ## Persistence & Output Paths
 
-All state is stored atomically in versioned TOML files (`settings.toml`, `stats.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", ...)`). Debug (`cargo run`) and release (`cargo run --release` / `SquadDeck.app`) builds use separate directories so development never overwrites your release data:
-- **macOS**: `~/Library/Application Support/dev.o101k.SquadDeck/` (debug: `.../dev.o101k.SquadDeck-dev/`)
-- **Linux**: `~/.local/share/squaddeck/` (debug: `~/.local/share/squaddeck-dev/`)
-- **Windows**: `%LOCALAPPDATA%\o101k\SquadDeck\data\` (debug: `...\SquadDeck-dev\data\`)
-- **Custom Data Directory**: Pass `--data-dir <PATH>` / `-d <PATH>` or set `SQUADDECK_DATA_DIR` (CLI takes precedence).
+All state is stored atomically in versioned TOML files (`settings.toml`, `stats.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", ...)`). Debug (`cargo run`) and release (`cargo run --release` / `ShipDeck.app`) builds use separate directories so development never overwrites your release data:
+- **macOS**: `~/Library/Application Support/dev.o101k.ShipDeck/` (debug: `.../dev.o101k.ShipDeck-dev/`)
+- **Linux**: `~/.local/share/shipdeck/` (debug: `~/.local/share/shipdeck-dev/`)
+- **Windows**: `%LOCALAPPDATA%\o101k\ShipDeck\data\` (debug: `...\ShipDeck-dev\data\`)
+- **Custom Data Directory**: Pass `--data-dir <PATH>` / `-d <PATH>` or set `SHIPDECK_DATA_DIR` (CLI takes precedence; `SQUADDECK_DATA_DIR` is supported as a legacy fallback when `SHIPDECK_DATA_DIR` is unset).
+- **Legacy Data Migration**: On first launch without existing ShipDeck stores, ShipDeck non-destructively copies existing stores, `missions/`, and `backups/` from the legacy `SquadDeck` / `SquadDeck-dev` data directory if present.
 - **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>.md`
 - **Automatic Daily Backups**: `<data_dir>/backups/YYYY-MM-DD/` (snapshots existing TOML stores once per day on load, retaining the latest 10 dated backups).
 - **Concurrency Safety**: Only modified TOML files are rewritten on save, and `missions.toml` / `stats.toml` updates coordinate via `<data_dir>/.missions.lock` while merging external mission reports before saving.
@@ -65,7 +73,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-To render headless `1360x860` visual screenshots of all wizard steps and manager views into `/tmp/squaddeck_v2_shots/`:
+To render headless `1360x860` visual screenshots of all wizard steps and manager views into `/tmp/shipdeck_v2_shots/`:
 ```bash
 cargo test --test visual_audit render_all_views_screenshots -- --ignored
 ```

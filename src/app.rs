@@ -60,7 +60,7 @@ impl Default for MainView {
     }
 }
 
-pub struct SquadDeckApp {
+pub struct ShipDeckApp {
     pub storage: StorageManager,
     pub data: AppData,
     pub chips_catalog: Vec<FocusChip>,
@@ -93,7 +93,7 @@ pub struct SquadDeckApp {
     sprint_last_tick: Instant,
 }
 
-impl SquadDeckApp {
+impl ShipDeckApp {
     pub fn new(storage: StorageManager) -> Self {
         let (mut data, warnings) = match storage.load_or_seed() {
             Ok(res) => res,
@@ -200,7 +200,7 @@ impl SquadDeckApp {
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         let mut root_ui = egui::Ui::new(
             ctx.clone(),
-            egui::Id::unique("squaddeck_root_ui"),
+            egui::Id::unique("shipdeck_root_ui"),
             egui::UiBuilder::new().max_rect(ctx.content_rect()),
         );
         self.render_in_ui(&mut root_ui);
@@ -1607,7 +1607,7 @@ pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
     }
 }
 
-impl eframe::App for SquadDeckApp {
+impl eframe::App for ShipDeckApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render_in_ui(ui);
     }

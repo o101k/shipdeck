@@ -1,8 +1,8 @@
 [package]
-name = "squaddeck"
+name = "shipdeck"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-Rust multi-repo PR review assistant & AI agent squad orchestrator"
+description = "Pure-Rust native developer workbench: PR review & AI agent squad orchestrator (SquadDeck) + local dev tools"
 license = "MIT"
 
 [dependencies]

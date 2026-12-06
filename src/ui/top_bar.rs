@@ -50,7 +50,7 @@ pub fn render_top_bar(
         reset_sprint: false,
     };
 
-    let panel_resp = Panel::top("squaddeck_top_bar")
+    let panel_resp = Panel::top("shipdeck_top_bar")
         .exact_size(48.0)
         .frame(
             Frame::new()
@@ -86,7 +86,7 @@ pub fn render_top_bar(
                 );
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("SquadDeck")
+                    RichText::new("ShipDeck")
                         .size(15.5)
                         .family(semibold_family())
                         .color(tokens.text_primary),

@@ -1,6 +1,6 @@
 # Bundled Fonts
 
-SquadDeck embeds open-source fonts directly into the binary via `include_bytes!` so typography is consistent across macOS, Linux, and Windows with no external runtime dependencies:
+ShipDeck embeds open-source fonts directly into the binary via `include_bytes!` so typography is consistent across macOS, Linux, and Windows with no external runtime dependencies:
 
 - **Inter** (`Inter-Regular.otf`, `Inter-SemiBold.otf`) — Primary UI typeface (Proportional + SemiBold heading family).
   - Source: <https://github.com/rsms/inter> (v4.0)
