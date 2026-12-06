@@ -70,7 +70,7 @@ pub fn render_new_pr_modal(
         return Some(NewPrModalOutcome::Cancelled);
     }
 
-    let modal_id = egui::Id::unique("squaddeck_new_pr_mode_modal");
+    let modal_id = egui::Id::unique("shipdeck_new_pr_mode_modal");
     let open_t = entrance_progress(
         ctx,
         egui::Id::unique(("new_pr_mode_modal_enter", state.open_generation)),

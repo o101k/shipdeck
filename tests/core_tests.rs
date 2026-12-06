@@ -4,16 +4,19 @@ use std::path::PathBuf;
 use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use uuid::Uuid;
 
-use squaddeck::compiler::{compile_mission, render_agents_md};
-use squaddeck::model::{
-    AutonomyLevel, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar,
+use shipdeck::compiler::{compile_mission, render_agents_md};
+use shipdeck::model::{
+    AutonomyLevel, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar, ThemeMode,
 };
-use squaddeck::presets::{
+use shipdeck::presets::{
     focus_chips_catalog, seed_initial_data, repos::REPO_ACME_API_RUST,
     templates::TPL_DEEP_PR_REVIEW,
 };
-use squaddeck::storage::StorageManager;
-use squaddeck::storage::toml_store::{load_toml_safe, write_toml_atomic};
+use shipdeck::storage::{
+    StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
+    migrate_legacy_data_dir_if_needed,
+};
+use shipdeck::storage::toml_store::{load_toml_safe, write_toml_atomic};
 
 struct TempDir {
     path: PathBuf,
@@ -21,7 +24,7 @@ struct TempDir {
 
 impl TempDir {
     fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("squaddeck_{prefix}_{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("shipdeck_{prefix}_{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("create temp dir");
         Self { path: dir }
     }
@@ -322,7 +325,7 @@ mcp_port = 7457
         warnings.is_empty(),
         "Legacy settings.toml with removed mcp_* keys must load cleanly without warnings, got: {warnings:?}"
     );
-    assert_eq!(loaded.settings.theme, squaddeck::model::ThemeMode::Light);
+    assert_eq!(loaded.settings.theme, ThemeMode::Light);
     assert_eq!(loaded.settings.default_dispatch_style, DispatchStyle::StrictVerifier);
     assert_eq!(loaded.settings.default_autonomy, AutonomyLevel::Strict);
     assert!(!loaded.settings.auto_copy_on_dispatch);
@@ -423,4 +426,84 @@ summary = "Looks good"
         !has_bak,
         "Legacy chrono TOML stores should not trigger a backup/reset"
     );
+}
+
+#[test]
+fn legacy_squaddeck_data_dir_migrates_non_destructively_to_shipdeck() {
+    assert_eq!(default_app_name_for_mode(false), "ShipDeck");
+    assert_eq!(default_app_name_for_mode(true), "ShipDeck-dev");
+    assert_eq!(legacy_app_name_for_mode(false), "SquadDeck");
+    assert_eq!(legacy_app_name_for_mode(true), "SquadDeck-dev");
+
+    let legacy = TempDir::new("legacy_squaddeck");
+    let target = TempDir::new("target_shipdeck");
+    let legacy_manager = StorageManager::with_root(&legacy.path);
+
+    let (mut legacy_data, warnings) = legacy_manager.load_or_seed().expect("seed legacy store");
+    assert!(warnings.is_empty());
+
+    legacy_data.repos.push(RepoProfile {
+        name: "legacy-custom-repo".to_string(),
+        slug: "legacy-custom-repo".to_string(),
+        ..Default::default()
+    });
+    legacy_manager
+        .save_repos(&legacy_data.repos)
+        .expect("save custom repo in legacy store");
+
+    let legacy_mission_dir = legacy.path.join("missions");
+    fs::create_dir_all(&legacy_mission_dir).expect("create legacy missions dir");
+    let sample_mission_path = legacy_mission_dir.join("2026-11-25-sample.md");
+    fs::write(&sample_mission_path, "# Legacy Mission\n").expect("write legacy mission file");
+
+    let backup_day = Date::new(2026, 11, 25).unwrap();
+    let created_backup = legacy_manager
+        .create_daily_backup_if_needed(backup_day)
+        .expect("create legacy backup");
+    assert!(created_backup.is_some());
+
+    let migrated = migrate_legacy_data_dir_if_needed(&legacy.path, &target.path)
+        .expect("migrate legacy data dir");
+    assert!(migrated, "expected first-run migration to occur");
+
+    let target_manager = StorageManager::with_root(&target.path);
+    let (mut loaded_target, target_warnings) = target_manager
+        .load_or_seed()
+        .expect("load migrated ShipDeck store");
+    assert!(target_warnings.is_empty());
+    assert!(
+        loaded_target
+            .repos
+            .iter()
+            .any(|r| r.name == "legacy-custom-repo"),
+        "expected custom repo to migrate into ShipDeck store"
+    );
+    assert_eq!(
+        fs::read_to_string(target.path.join("missions/2026-11-25-sample.md"))
+            .expect("read migrated mission file"),
+        "# Legacy Mission\n"
+    );
+    assert!(target.path.join("backups/2026-11-25/repos.toml").exists());
+    assert!(
+        legacy_manager.repos_path().exists(),
+        "migration must leave legacy SquadDeck directory intact"
+    );
+
+    // Once ShipDeck has its own stores, subsequent runs must not overwrite them.
+    loaded_target.settings.theme = ThemeMode::Light;
+    target_manager
+        .save_settings(&loaded_target.settings)
+        .expect("save modified ShipDeck settings");
+
+    let migrated_again = migrate_legacy_data_dir_if_needed(&legacy.path, &target.path)
+        .expect("repeat migration check");
+    assert!(
+        !migrated_again,
+        "migration must be skipped once target ShipDeck store exists"
+    );
+
+    let (reloaded_target, _) = target_manager
+        .load_or_seed()
+        .expect("reload ShipDeck store");
+    assert_eq!(reloaded_target.settings.theme, ThemeMode::Light);
 }

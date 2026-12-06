@@ -5,12 +5,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use uuid::Uuid;
 
-use squaddeck::app::MainView;
-use squaddeck::model::{AutonomyLevel, MissionMode, MissionStatus, OutputTab, ThemeMode};
-use squaddeck::storage::StorageManager;
-use squaddeck::ui::left_rail::SidebarFilter;
-use squaddeck::ui::wizard::WizardStep;
-use squaddeck::{ActiveApp, SquadDeckApp};
+use shipdeck::app::MainView;
+use shipdeck::model::{AutonomyLevel, MissionMode, MissionStatus, OutputTab, ThemeMode};
+use shipdeck::storage::StorageManager;
+use shipdeck::ui::left_rail::SidebarFilter;
+use shipdeck::ui::wizard::WizardStep;
+use shipdeck::{ActiveApp, ShipDeckApp};
 
 struct TempDir {
     path: PathBuf,
@@ -18,7 +18,7 @@ struct TempDir {
 
 impl TempDir {
     fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("squaddeck_ui_{prefix}_{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("shipdeck_ui_{prefix}_{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("create temp dir");
         Self { path: dir }
     }
@@ -30,9 +30,9 @@ impl Drop for TempDir {
     }
 }
 
-fn new_home_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
+fn new_home_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
     let storage = StorageManager::with_root(&tmp.path);
-    let app = SquadDeckApp::new(storage);
+    let app = ShipDeckApp::new(storage);
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
         .with_accessibility_check(true)
@@ -44,9 +44,9 @@ fn new_home_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
         )
 }
 
-fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
+fn new_test_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
     let storage = StorageManager::with_root(&tmp.path);
-    let mut app = SquadDeckApp::new(storage);
+    let mut app = ShipDeckApp::new(storage);
     app.active_app = ActiveApp::SquadDeck;
     Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
@@ -59,7 +59,7 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, SquadDeckApp> {
         )
 }
 
-fn start_normal_pr(harness: &mut Harness<'_, SquadDeckApp>) {
+fn start_normal_pr(harness: &mut Harness<'_, ShipDeckApp>) {
     harness.get_by_label("+ New PR").click();
     harness.run();
     assert!(
@@ -71,7 +71,7 @@ fn start_normal_pr(harness: &mut Harness<'_, SquadDeckApp>) {
     assert!(!harness.state().new_pr_modal.is_open());
 }
 
-fn start_fast_pr(harness: &mut Harness<'_, SquadDeckApp>) {
+fn start_fast_pr(harness: &mut Harness<'_, ShipDeckApp>) {
     harness.get_by_label("+ New PR").click();
     harness.run();
     assert!(
@@ -236,7 +236,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
 
     let copy_label = format!(
         "Copy Prompt  ({})",
-        squaddeck::ui::widgets::shortcut_label("Enter")
+        shipdeck::ui::widgets::shortcut_label("Enter")
     );
     harness.get_by_label(copy_label.as_str()).click();
     harness.run_steps(3);
@@ -256,7 +256,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
 
     let done_label = format!(
         "Mark Done  ({})",
-        squaddeck::ui::widgets::shortcut_label("D")
+        shipdeck::ui::widgets::shortcut_label("D")
     );
     harness.get_by_label(done_label.as_str()).click();
     harness.run_steps(3);
@@ -413,7 +413,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
 
         let second_id = harness.state().data.missions[1].id;
 
-        let count_labels_containing = |h: &Harness<'_, SquadDeckApp>, needle: &str| {
+        let count_labels_containing = |h: &Harness<'_, ShipDeckApp>, needle: &str| {
             h.query_all_by_role(egui::accesskit::Role::Label)
                 .filter(|n| {
                     n.accesskit_node()
@@ -624,7 +624,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         second_id
     };
 
-    // Restart #1: fresh SquadDeckApp restores the persisted selected PR from settings.toml.
+    // Restart #1: fresh ShipDeckApp restores the persisted selected PR from settings.toml.
     {
         let mut harness = new_test_harness(&tmp);
         harness.run();
@@ -644,7 +644,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         harness.run();
         let done_label = format!(
             "Mark Done  ({})",
-            squaddeck::ui::widgets::shortcut_label("D")
+            shipdeck::ui::widgets::shortcut_label("D")
         );
         harness.get_by_label(done_label.as_str()).click();
         harness.run_steps(3);
@@ -700,6 +700,7 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
 
     // 1. App launches on the Home multi-app tile screen (no SquadDeck sidebar yet).
     assert_eq!(harness.state().active_app, ActiveApp::Home);
+    assert!(harness.query_by_role_and_label(egui::accesskit::Role::Label, "ShipDeck").is_some());
     assert!(harness.query_by_role_and_label(egui::accesskit::Role::Label, "Apps").is_some());
     assert!(harness.query_by_label("Open SquadDeck").is_some());
     assert!(harness.query_by_label("Open PortsConfig").is_some());
@@ -1518,7 +1519,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
         harness.run();
     }
 
-    let get_checks = |h: &Harness<'_, SquadDeckApp>| {
+    let get_checks = |h: &Harness<'_, ShipDeckApp>| {
         h.state()
             .data
             .missions
@@ -1791,11 +1792,11 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
             .find(|r| r.id == repo_id)
             .unwrap();
         r.custom_vars = vec![
-            squaddeck::model::RepoVar {
+            shipdeck::model::RepoVar {
                 key: "API".to_string(),
                 value: "v1".to_string(),
             },
-            squaddeck::model::RepoVar {
+            shipdeck::model::RepoVar {
                 key: "ENV".to_string(),
                 value: "prod".to_string(),
             },
@@ -2129,11 +2130,11 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
             m.status = MissionStatus::Done;
             m.dispatched_at = Some(jiff::Timestamp::now());
             m.completed_at = Some(jiff::Timestamp::now());
-            m.reports.push(squaddeck::model::AgentReport {
+            m.reports.push(shipdeck::model::AgentReport {
                 id: uuid::Uuid::new_v4(),
                 created_at: jiff::Timestamp::now(),
                 agent: "Verifier".to_string(),
-                verdict: squaddeck::model::ReportVerdict::Approve,
+                verdict: shipdeck::model::ReportVerdict::Approve,
                 summary: "Verified".to_string(),
                 findings: Vec::new(),
             });
@@ -2369,7 +2370,7 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
 
     let done_label = format!(
         "Mark Done  ({})",
-        squaddeck::ui::widgets::shortcut_label("D")
+        shipdeck::ui::widgets::shortcut_label("D")
     );
 
     // 1. Mark PR #1 Done -> jumps directly to PR #2

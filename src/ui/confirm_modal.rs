@@ -140,7 +140,7 @@ pub fn render_confirm_delete_modal(
         return Some(ConfirmDeleteOutcome::Cancelled);
     }
 
-    let modal_id = egui::Id::unique("squaddeck_confirm_delete_modal");
+    let modal_id = egui::Id::unique("shipdeck_confirm_delete_modal");
     let open_t = entrance_progress(
         ctx,
         egui::Id::unique(("confirm_delete_modal_enter", state.open_generation)),

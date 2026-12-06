@@ -8,4 +8,4 @@ pub mod presets;
 pub mod storage;
 pub mod ui;
 
-pub use app::{ActiveApp, SquadDeckApp};
+pub use app::{ActiveApp, ShipDeckApp};

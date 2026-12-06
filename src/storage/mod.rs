@@ -15,8 +15,20 @@ use crate::presets;
 pub mod mission_writer;
 pub mod toml_store;
 
-/// Environment variable that overrides SquadDeck's storage root directory.
-pub const DATA_DIR_ENV_VAR: &str = "SQUADDECK_DATA_DIR";
+/// Environment variable that overrides ShipDeck's storage root directory.
+pub const DATA_DIR_ENV_VAR: &str = "SHIPDECK_DATA_DIR";
+
+/// Legacy environment variable supported as a fallback when `SHIPDECK_DATA_DIR` is unset.
+pub const LEGACY_DATA_DIR_ENV_VAR: &str = "SQUADDECK_DATA_DIR";
+
+const STORE_FILENAMES: [&str; 6] = [
+    "settings.toml",
+    "stats.toml",
+    "repos.toml",
+    "templates.toml",
+    "blueprints.toml",
+    "missions.toml",
+];
 
 /// Maximum number of daily TOML snapshot directories retained under `<data_dir>/backups/`.
 pub const MAX_DAILY_BACKUPS: usize = 10;
@@ -24,8 +36,8 @@ pub const MAX_DAILY_BACKUPS: usize = 10;
 const MISSIONS_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Returns the platform application directory name for the current build mode:
-/// `"SquadDeck-dev"` in debug builds so development runs never overwrite release data,
-/// and `"SquadDeck"` in release builds.
+/// `"ShipDeck-dev"` in debug builds so development runs never overwrite release data,
+/// and `"ShipDeck"` in release builds.
 pub const fn default_app_name() -> &'static str {
     default_app_name_for_mode(cfg!(debug_assertions))
 }
@@ -33,19 +45,115 @@ pub const fn default_app_name() -> &'static str {
 /// Returns the platform application directory name for an explicit debug/release mode.
 pub const fn default_app_name_for_mode(is_debug: bool) -> &'static str {
     if is_debug {
+        "ShipDeck-dev"
+    } else {
+        "ShipDeck"
+    }
+}
+
+/// Returns the legacy SquadDeck platform application directory name for an explicit debug/release mode.
+pub const fn legacy_app_name_for_mode(is_debug: bool) -> &'static str {
+    if is_debug {
         "SquadDeck-dev"
     } else {
         "SquadDeck"
     }
 }
 
-/// Reads `SQUADDECK_DATA_DIR` from the environment, ignoring unset or blank values.
-pub fn env_data_dir() -> Option<PathBuf> {
-    let raw = std::env::var_os(DATA_DIR_ENV_VAR)?;
+fn read_non_empty_env_path(var: &str) -> Option<PathBuf> {
+    let raw = std::env::var_os(var)?;
     if raw.is_empty() || raw.to_str().is_some_and(|s| s.trim().is_empty()) {
         return None;
     }
     Some(PathBuf::from(raw))
+}
+
+/// Reads `SHIPDECK_DATA_DIR` (falling back to legacy `SQUADDECK_DATA_DIR`) from the environment,
+/// ignoring unset or blank values.
+pub fn env_data_dir() -> Option<PathBuf> {
+    read_non_empty_env_path(DATA_DIR_ENV_VAR)
+        .or_else(|| read_non_empty_env_path(LEGACY_DATA_DIR_ENV_VAR))
+}
+
+/// Non-destructively copies persisted store files, mission briefs, and daily backups from a
+/// legacy SquadDeck data directory into `target_dir` when `target_dir` does not already hold
+/// any store files. Returns `Ok(true)` if migration occurred, `Ok(false)` if skipped.
+pub fn migrate_legacy_data_dir_if_needed(
+    legacy_dir: &Path,
+    target_dir: &Path,
+) -> Result<bool, String> {
+    if legacy_dir == target_dir || !legacy_dir.exists() {
+        return Ok(false);
+    }
+
+    if STORE_FILENAMES
+        .iter()
+        .any(|name| target_dir.join(name).exists())
+    {
+        return Ok(false);
+    }
+
+    let mut pending_stores: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    for &name in &STORE_FILENAMES {
+        let src_path = legacy_dir.join(name);
+        if src_path.is_file() {
+            let bytes = fs::read(&src_path).map_err(|e| {
+                format!("Failed to read legacy store {}: {e}", src_path.display())
+            })?;
+            pending_stores.push((name, bytes));
+        }
+    }
+
+    if pending_stores.is_empty() {
+        return Ok(false);
+    }
+
+    fs::create_dir_all(target_dir).map_err(|e| {
+        format!(
+            "Failed to create storage root {}: {e}",
+            target_dir.display()
+        )
+    })?;
+
+    for (name, bytes) in pending_stores {
+        toml_store::write_bytes_atomic(&target_dir.join(name), &bytes)?;
+    }
+
+    for subdir in ["missions", "backups"] {
+        let src_subdir = legacy_dir.join(subdir);
+        if src_subdir.is_dir() {
+            copy_dir_recursive_missing(&src_subdir, &target_dir.join(subdir))?;
+        }
+    }
+
+    Ok(true)
+}
+
+fn copy_dir_recursive_missing(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst)
+        .map_err(|e| format!("Failed to create directory {}: {e}", dst.display()))?;
+    let entries = fs::read_dir(src)
+        .map_err(|e| format!("Failed to read directory {}: {e}", src.display()))?;
+
+    for entry in entries {
+        let entry = entry
+            .map_err(|e| format!("Failed to read directory entry in {}: {e}", src.display()))?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("Failed to inspect {}: {e}", src_path.display()))?;
+
+        if file_type.is_dir() {
+            copy_dir_recursive_missing(&src_path, &dst_path)?;
+        } else if file_type.is_file() && !dst_path.exists() {
+            let bytes = fs::read(&src_path)
+                .map_err(|e| format!("Failed to read {}: {e}", src_path.display()))?;
+            toml_store::write_bytes_atomic(&dst_path, &bytes)?;
+        }
+    }
+
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -59,7 +167,7 @@ pub struct AppData {
     pub missions: Vec<Mission>,
 }
 
-/// Flags indicating which of SquadDeck's 6 TOML stores have unsaved changes.
+/// Flags indicating which of ShipDeck's 6 TOML stores have unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirtyStores {
     pub settings: bool,
@@ -109,17 +217,18 @@ pub struct StorageManager {
 }
 
 impl StorageManager {
-    /// Creates a `StorageManager` using `SQUADDECK_DATA_DIR` if set, otherwise platform-standard
-    /// directories via `directories::ProjectDirs` (`SquadDeck-dev` in debug builds, `SquadDeck`
-    /// in release builds).
+    /// Creates a `StorageManager` using `SHIPDECK_DATA_DIR` (or legacy `SQUADDECK_DATA_DIR`) if
+    /// set, otherwise platform-standard directories via `directories::ProjectDirs` (`ShipDeck-dev`
+    /// in debug builds, `ShipDeck` in release builds).
     pub fn new() -> Result<Self, String> {
         Self::resolve_default(None, env_data_dir(), cfg!(debug_assertions))
     }
 
     /// Resolves the storage root with deterministic precedence:
     /// 1. Explicit CLI `--data-dir` override
-    /// 2. `SQUADDECK_DATA_DIR` environment override
-    /// 3. Platform `ProjectDirs` for `SquadDeck-dev` (debug) or `SquadDeck` (release)
+    /// 2. `SHIPDECK_DATA_DIR` (or legacy `SQUADDECK_DATA_DIR`) environment override
+    /// 3. Platform `ProjectDirs` for `ShipDeck-dev` (debug) or `ShipDeck` (release),
+    ///    non-destructively migrating data from legacy `SquadDeck-dev` / `SquadDeck` if needed
     pub fn resolve_default(
         cli_override: Option<PathBuf>,
         env_override: Option<PathBuf>,
@@ -134,9 +243,13 @@ impl StorageManager {
         let app_name = default_app_name_for_mode(is_debug);
         let dirs = ProjectDirs::from("dev", "o101k", app_name)
             .ok_or_else(|| "Unable to resolve platform config/data directory".to_string())?;
-        Ok(Self {
-            root_dir: dirs.data_local_dir().to_path_buf(),
-        })
+        let root_dir = dirs.data_local_dir().to_path_buf();
+        if let Some(legacy_dirs) =
+            ProjectDirs::from("dev", "o101k", legacy_app_name_for_mode(is_debug))
+        {
+            let _ = migrate_legacy_data_dir_if_needed(legacy_dirs.data_local_dir(), &root_dir);
+        }
+        Ok(Self { root_dir })
     }
 
     /// Creates a `StorageManager` rooted at a specific directory (ideal for hermetic tests).

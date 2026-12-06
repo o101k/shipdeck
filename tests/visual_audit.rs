@@ -7,11 +7,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use uuid::Uuid;
 
-use squaddeck::SquadDeckApp;
-use squaddeck::app::MainView;
-use squaddeck::model::ThemeMode;
-use squaddeck::storage::StorageManager;
-use squaddeck::ui::wizard::WizardStep;
+use shipdeck::ShipDeckApp;
+use shipdeck::app::MainView;
+use shipdeck::model::ThemeMode;
+use shipdeck::storage::StorageManager;
+use shipdeck::ui::wizard::WizardStep;
 
 struct TempDir {
     path: PathBuf,
@@ -19,7 +19,7 @@ struct TempDir {
 
 impl TempDir {
     fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("squaddeck_vis_{prefix}_{}", Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("shipdeck_vis_{prefix}_{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("create temp dir");
         Self { path: dir }
     }
@@ -31,7 +31,7 @@ impl Drop for TempDir {
     }
 }
 
-fn save_shot(harness: &mut Harness<'_, SquadDeckApp>, out_dir: &Path, filename: &str) {
+fn save_shot(harness: &mut Harness<'_, ShipDeckApp>, out_dir: &Path, filename: &str) {
     harness.run_steps(2);
     let img = harness.render().expect("wgpu render failed");
     let path = out_dir.join(filename);
@@ -42,14 +42,14 @@ fn save_shot(harness: &mut Harness<'_, SquadDeckApp>, out_dir: &Path, filename: 
 #[ignore]
 fn render_all_views_screenshots() {
     let tmp = TempDir::new("v2_shots");
-    let out_dir = PathBuf::from("/tmp/squaddeck_v2_shots");
+    let out_dir = PathBuf::from("/tmp/shipdeck_v2_shots");
     if out_dir.exists() {
         let _ = fs::remove_dir_all(&out_dir);
     }
-    fs::create_dir_all(&out_dir).expect("create /tmp/squaddeck_v2_shots");
+    fs::create_dir_all(&out_dir).expect("create /tmp/shipdeck_v2_shots");
 
     let storage = StorageManager::with_root(&tmp.path);
-    let app = SquadDeckApp::new(storage);
+    let app = ShipDeckApp::new(storage);
 
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1360.0, 860.0))
@@ -134,7 +134,7 @@ fn render_all_views_screenshots() {
     harness.run();
     let copy_label = format!(
         "Copy Prompt  ({})",
-        squaddeck::ui::widgets::shortcut_label("Enter")
+        shipdeck::ui::widgets::shortcut_label("Enter")
     );
     harness.get_by_label(copy_label.as_str()).click();
     harness.step();

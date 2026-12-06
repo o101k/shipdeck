@@ -14,7 +14,7 @@ use super::theme::{
     ThemeTokens, blend_color, color_with_alpha, darken_color, lighten_color, semibold_family,
 };
 
-const FOCUS_ANCHOR_ID_KEY: &str = "squaddeck_focus_anchor_state";
+const FOCUS_ANCHOR_ID_KEY: &str = "shipdeck_focus_anchor_state";
 
 /// Logical top-level application workspaces for `F6` / `Shift+F6` pane cycling
 /// and region-aware focus restoration (WAI-ARIA Landmark / Desktop Pane pattern).

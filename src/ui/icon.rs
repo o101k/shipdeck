@@ -90,7 +90,7 @@ pub fn build_app_icon() -> egui::IconData {
     }
 }
 
-/// Exports a vector-rasterized `size x size` SquadDeck icon in binary PPM (P6) format
+/// Exports a vector-rasterized `size x size` ShipDeck icon in binary PPM (P6) format
 /// over an obsidian backdrop (for `.icns` conversion via `sips`/`iconutil` on macOS).
 pub fn export_icon_ppm(path: &Path, size: u32) -> Result<(), String> {
     if let Some(parent) = path.parent()

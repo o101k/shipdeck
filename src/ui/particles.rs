@@ -168,7 +168,7 @@ impl FeedbackEngine {
         if !self.particles.is_empty() {
             let painter = ctx.layer_painter(LayerId::new(
                 Order::Tooltip,
-                egui::Id::unique("squaddeck_particles"),
+                egui::Id::unique("shipdeck_particles"),
             ));
             for p in &self.particles {
                 let life_left = 1.0 - (p.age / p.lifetime).clamp(0.0, 1.0);
@@ -234,7 +234,7 @@ impl FeedbackEngine {
                     0.0
                 };
 
-                let toast_area_id = egui::Id::unique(("squaddeck_toast", toast.id));
+                let toast_area_id = egui::Id::unique(("shipdeck_toast", toast.id));
                 let animated_y = anim_f32(
                     ctx,
                     toast_area_id.with("stack_y"),

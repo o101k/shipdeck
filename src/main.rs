@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::process;
 
-use squaddeck::SquadDeckApp;
-use squaddeck::storage::{DATA_DIR_ENV_VAR, StorageManager, default_app_name, env_data_dir};
-use squaddeck::ui::icon::{build_app_icon, export_icon_ppm};
+use shipdeck::ShipDeckApp;
+use shipdeck::storage::{
+    DATA_DIR_ENV_VAR, LEGACY_DATA_DIR_ENV_VAR, StorageManager, default_app_name, env_data_dir,
+};
+use shipdeck::ui::icon::{build_app_icon, export_icon_ppm};
 
 fn default_storage(cli_override: Option<PathBuf>) -> StorageManager {
     StorageManager::resolve_default(cli_override, env_data_dir(), cfg!(debug_assertions))
@@ -47,9 +49,9 @@ fn main() -> eframe::Result<()> {
     let storage = default_storage(data_dir_override);
 
     let window_title = if cfg!(debug_assertions) {
-        "SquadDeck (Dev) — PR Mission & Agent Squad Orchestrator"
+        "ShipDeck (Dev) — PR Squads & Dev Tools"
     } else {
-        "SquadDeck — PR Mission & Agent Squad Orchestrator"
+        "ShipDeck — PR Squads & Dev Tools"
     };
 
     let native_options = eframe::NativeOptions {
@@ -62,9 +64,9 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "SquadDeck",
+        "ShipDeck",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(SquadDeckApp::new(storage)))),
+        Box::new(move |_cc| Ok(Box::new(ShipDeckApp::new(storage)))),
     )
 }
 
@@ -98,13 +100,14 @@ fn parse_gui_data_dir(args: &[String]) -> Result<Option<PathBuf>, String> {
 
 fn print_gui_usage() {
     eprintln!(
-        "Usage: squaddeck [options]\n\
+        "Usage: shipdeck [options]\n\
          \n\
          Options:\n\
-         \x20 -d, --data-dir <PATH>   Override SquadDeck data directory\n\
+         \x20 -d, --data-dir <PATH>   Override ShipDeck data directory\n\
          \x20 -h, --help              Show this help message\n\
          \n\
          Environment:\n\
-         \x20 {DATA_DIR_ENV_VAR}       Default data directory override (lower precedence than --data-dir)"
+         \x20 {DATA_DIR_ENV_VAR}       Default data directory override (lower precedence than --data-dir)\n\
+         \x20 {LEGACY_DATA_DIR_ENV_VAR}     Legacy fallback if {DATA_DIR_ENV_VAR} is unset"
     );
 }
