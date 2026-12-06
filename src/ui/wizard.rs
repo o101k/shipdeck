@@ -3280,8 +3280,8 @@ fn render_agent_reports_card(
             };
             let ts = report
                 .created_at
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
                 .to_string();
 
             Frame::new()

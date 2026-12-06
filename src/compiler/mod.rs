@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::model::{FocusChip, Mission, OrchestrationTemplate, RepoProfile, SubagentStep};
@@ -32,7 +32,7 @@ pub fn compile_mission(
     template: Option<&OrchestrationTemplate>,
     chips_catalog: &[FocusChip],
     missions_dir: &Path,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> CompiledMission {
     let fallback_catalog;
     let catalog = if chips_catalog.is_empty() {

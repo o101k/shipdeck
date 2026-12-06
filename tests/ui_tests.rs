@@ -2127,11 +2127,11 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
             m.extra_checks
                 .push("Verify single-flight lock on retry".to_string());
             m.status = MissionStatus::Done;
-            m.dispatched_at = Some(chrono::Utc::now());
-            m.completed_at = Some(chrono::Utc::now());
+            m.dispatched_at = Some(jiff::Timestamp::now());
+            m.completed_at = Some(jiff::Timestamp::now());
             m.reports.push(squaddeck::model::AgentReport {
                 id: uuid::Uuid::new_v4(),
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
                 agent: "Verifier".to_string(),
                 verdict: squaddeck::model::ReportVerdict::Approve,
                 summary: "Verified".to_string(),
@@ -2283,7 +2283,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
                 .unwrap();
             m.title = "Fast Auth Hotfix".to_string();
             m.status = MissionStatus::Dispatched;
-            m.dispatched_at = Some(chrono::Utc::now());
+            m.dispatched_at = Some(jiff::Timestamp::now());
             let r = m.ensure_inline_repo_mut();
             r.name = "auth-edge".to_string();
             r.verification_notes = "Run cargo test -p auth-edge".to_string();

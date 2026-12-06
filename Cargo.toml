@@ -11,7 +11,7 @@ egui = "0.37"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 directories = "6"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 rfd = "0.18"
 arboard = "3"

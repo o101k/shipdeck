@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::model::{
@@ -77,7 +77,7 @@ pub fn focus_chips_catalog() -> Vec<FocusChip> {
 }
 
 pub fn sample_missions() -> Vec<Mission> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     vec![
         Mission {
             id: MISSION_SAMPLE_STRIPE,
