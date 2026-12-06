@@ -3,7 +3,7 @@ use uuid::Uuid;
 use crate::model::{RepoCommands, RepoProfile, RepoVar};
 
 use super::templates::{
-    TPL_DEEP_PR_REVIEW, TPL_FEATURE_VERIFICATION, TPL_REFACTOR_GUARD,
+    TPL_BUILD_AND_SHIP, TPL_DEEP_PR_REVIEW, TPL_REFACTOR_GUARD,
 };
 
 pub const REPO_ACME_API_RUST: Uuid = Uuid::from_u128(0x0000_0002_0000_4000_8000_0000_0000_0001);
@@ -81,7 +81,7 @@ pub fn sample_repos() -> Vec<RepoProfile> {
                     value: "packages/ui".to_string(),
                 },
             ],
-            default_template_id: Some(TPL_FEATURE_VERIFICATION),
+            default_template_id: Some(TPL_BUILD_AND_SHIP),
             is_sample: true,
         },
         RepoProfile {

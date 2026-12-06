@@ -25,8 +25,8 @@ pub fn render_mission_markdown(
         ) {
             (Some(t), Some(r)) => format!("{t} — {r}"),
             (Some(t), None) => t.to_string(),
-            (None, Some(r)) => format!("{r} Review"),
-            (None, None) => "Code Review".to_string(),
+            (None, Some(r)) => format!("{r} Mission"),
+            (None, None) => "Agent Mission".to_string(),
         }
     };
 
@@ -39,7 +39,7 @@ pub fn render_mission_markdown(
             "High Autonomy — Treat this brief as goals and helpful repo context, not rigid rules. Choose your own subagent strategy (or work directly if simpler), explore beyond listed paths if something looks off, and structure your response however is clearest."
         }
         AutonomyLevel::Guided => {
-            "Guided Playbook (Default) — Use this squad and repo context as a strong starting point, not a straitjacket. Feel free to adapt subagent waves, skip redundant steps, or spawn extra investigation when the diff warrants it."
+            "Guided Playbook (Default) — Use this squad and repo context as a strong starting point, not a straitjacket. Feel free to adapt subagent waves, skip redundant steps, or spawn extra investigation when the task warrants it."
         }
         AutonomyLevel::Strict => {
             "Strict Enforcement — Execute waves in order, respect edit permissions and guardrails, and satisfy the Final Output Contract."
@@ -67,12 +67,12 @@ pub fn render_mission_markdown(
     }
     out.push('\n');
 
-    // PR / Workspace Mission Brief
-    out.push_str("## PR Mission Brief\n\n");
+    // Workspace Mission Brief
+    out.push_str("## Mission Brief\n\n");
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
     if pr_ref.is_empty() && branch.is_empty() {
-        out.push_str("- **Target:** Auto-detect the current branch, base branch, git diff, and any linked PR directly from the active workspace.\n");
+        out.push_str("- **Workspace:** Auto-detect the current branch, repository state, and any relevant changes or PR context directly from the active workspace.\n");
     }
     if !pr_ref.is_empty() {
         out.push_str(&format!("- **PR Reference:** `{pr_ref}`\n"));
@@ -107,9 +107,9 @@ pub fn render_mission_markdown(
     // Extra Checks (heading & framing tailored to autonomy)
     if !mission.extra_checks.is_empty() {
         let checks_heading = match mission.autonomy {
-            AutonomyLevel::Autonomous => "### PR-Specific Things to Check",
-            AutonomyLevel::Guided => "### PR-Specific Checks",
-            AutonomyLevel::Strict => "### PR-Specific Extra Checks (Mandatory)",
+            AutonomyLevel::Autonomous => "### Mission Goals & Checks",
+            AutonomyLevel::Guided => "### Requirements & Checks",
+            AutonomyLevel::Strict => "### Requirements & Checks (Mandatory)",
         };
         out.push_str(checks_heading);
         out.push_str("\n\n");
@@ -288,7 +288,7 @@ pub fn render_mission_markdown(
                         {
                             let resolved = substitute_vars(step_custom, mission, repo);
                             out.push_str(&format!(
-                                "  - **PR-Specific Focus:**{}\n",
+                                "  - **Mission-Specific Focus:**{}\n",
                                 format_labeled_value(resolved.trim(), "    ")
                             ));
                         }
@@ -385,7 +385,7 @@ pub fn render_mission_markdown(
                         {
                             let resolved = substitute_vars(step_custom, mission, repo);
                             out.push_str(&format!(
-                                "- **PR-Specific Instructions:**{}\n",
+                                "- **Mission-Specific Instructions:**{}\n",
                                 format_labeled_value(resolved.trim(), "  ")
                             ));
                         }
@@ -412,9 +412,12 @@ pub fn render_mission_markdown(
                             || (!has_verifier_step && Some(*wave_num) == last_wave_num);
                         if is_final_verifier_target && !mission.extra_checks.is_empty() {
                             let verifier_checks_label = match mission.autonomy {
-                                AutonomyLevel::Guided => "PR Checks to Verify",
-                                AutonomyLevel::Strict => "Mandatory PR Extra Checks to Verify",
-                                AutonomyLevel::Autonomous => "PR Checks to Verify",
+                                AutonomyLevel::Guided | AutonomyLevel::Autonomous => {
+                                    "Requirements & Checks to Verify"
+                                }
+                                AutonomyLevel::Strict => {
+                                    "Mandatory Requirements & Checks to Verify"
+                                }
                             };
                             out.push_str(&format!("- **{verifier_checks_label}:**\n"));
                             for check in &mission.extra_checks {

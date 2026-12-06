@@ -103,16 +103,13 @@ pub fn render_simple_templates(
                 let id = Uuid::new_v4();
                 data.templates.push(OrchestrationTemplate {
                     id,
-                    name: "Custom Review Template".to_string(),
+                    name: "Custom Squad Template".to_string(),
                     slug: format!("custom-tpl-{}", &id.to_string()[..5]),
-                    description: "Tailored PR review checklist & agents.".to_string(),
+                    description: "Tailored agent squad & workflow.".to_string(),
                     category: "Custom".to_string(),
-                    orchestrator_system_directive:
-                        "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
+                    orchestrator_system_directive: String::new(),
                     steps: Vec::new(),
-                    final_output_contract:
-                        "Deliver a concise summary, blockers, and verification results."
-                            .to_string(),
+                    final_output_contract: String::new(),
                     is_sample: false,
                 });
                 state.selected_template_id = Some(id);
@@ -347,7 +344,7 @@ pub fn render_simple_templates(
                                         },
                                         "Delete template?",
                                         &tpl.name,
-                                        "PRs using it switch to another template.",
+                                        "Missions using it switch to another template.",
                                     )
                                     .with_restore_focus(del_resp.id)
                                     .with_restore_focus_slot(FOCUS_SLOT_DELETE_TPL),

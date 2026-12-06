@@ -71,7 +71,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
 
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("PR reviews & agent squads.")
+                                    RichText::new("AI agent squads & playbooks.")
                                         .size(12.5)
                                         .color(tokens.text_secondary),
                                 )

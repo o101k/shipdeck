@@ -581,7 +581,7 @@ impl ShipDeckApp {
             };
             self.dirty = true;
             self.feedback.push_toast(
-                format!("Goal: {} PRs", self.data.stats.daily_goal),
+                format!("Goal: {} missions", self.data.stats.daily_goal),
                 tokens.accent_mint,
             );
         }
@@ -640,7 +640,7 @@ impl ShipDeckApp {
             m.title = new_title.clone();
             self.dirty = true;
             let msg = if new_title.is_empty() {
-                "PR name cleared".to_string()
+                "Mission name cleared".to_string()
             } else {
                 format!("Renamed: {new_title}")
             };
@@ -718,7 +718,7 @@ impl ShipDeckApp {
                     request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
                 }
                 self.dirty = true;
-                self.feedback.push_toast("PR deleted", tokens.accent_coral);
+                self.feedback.push_toast("Mission deleted", tokens.accent_coral);
             }
             DeleteTarget::ExtraCheck { mission_id, index } => {
                 if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
@@ -730,7 +730,7 @@ impl ShipDeckApp {
                     }
                     self.dirty = true;
                     self.feedback
-                        .push_toast("Check removed", tokens.accent_coral);
+                        .push_toast("Item removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::LocalSquad {
@@ -962,9 +962,9 @@ impl ShipDeckApp {
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         if mode.is_fast() {
-            self.feedback.push_toast("New Fast PR", tokens.accent_mint);
+            self.feedback.push_toast("New Fast Mission", tokens.accent_mint);
         } else {
-            self.feedback.push_toast("New PR", tokens.accent_sky);
+            self.feedback.push_toast("New Mission", tokens.accent_sky);
         }
     }
 
@@ -1193,7 +1193,7 @@ impl ShipDeckApp {
                     focus_handled = true;
                 } else {
                     self.feedback
-                        .push_toast("Select a PR first", tokens.accent_amber);
+                        .push_toast("Select a mission first", tokens.accent_amber);
                 }
             }
             PaletteAction::CopyPromptAndWrite => {
@@ -1226,7 +1226,7 @@ impl ShipDeckApp {
                         .push_toast(format!("Autonomy: {}", next.label()), accent);
                 } else {
                     self.feedback
-                        .push_toast("Select a PR first", tokens.accent_amber);
+                        .push_toast("Select a mission first", tokens.accent_amber);
                 }
             }
             PaletteAction::ToggleSprint => {
@@ -1309,7 +1309,7 @@ impl ShipDeckApp {
                 {
                     if m.is_fast_mode() {
                         self.feedback
-                            .push_toast("Fast PRs use inline repo", tokens.accent_amber);
+                            .push_toast("Fast missions use inline repo", tokens.accent_amber);
                     } else {
                         m.repo_id = Some(repo_id);
                         self.dirty = true;
@@ -1323,7 +1323,7 @@ impl ShipDeckApp {
                 {
                     if m.is_fast_mode() {
                         self.feedback
-                            .push_toast("Fast PRs use inline squad", tokens.accent_amber);
+                            .push_toast("Fast missions use inline squad", tokens.accent_amber);
                     } else {
                         m.template_id = Some(tpl_id);
                         self.wizard_state.pr_squad_editor_open = false;
@@ -1448,7 +1448,7 @@ impl ShipDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || nm.display_label(&self.data.templates, "PR");
+                let label = || nm.display_label(&self.data.templates, "Mission");
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }

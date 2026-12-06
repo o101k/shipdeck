@@ -14,7 +14,7 @@ pub mod repos;
 pub mod templates;
 
 use repos::{REPO_ACME_API_RUST, REPO_INFRA_K8S_GITOPS, REPO_PULSE_WEB_APP};
-use templates::{TPL_DEEP_PR_REVIEW, TPL_FEATURE_VERIFICATION, TPL_REFACTOR_GUARD};
+use templates::{TPL_BUILD_AND_SHIP, TPL_DEEP_PR_REVIEW, TPL_REFACTOR_GUARD};
 
 pub const MISSION_SAMPLE_STRIPE: Uuid = Uuid::from_u128(0x0000_0005_0000_4000_8000_0000_0000_0001);
 pub const MISSION_SAMPLE_MODAL: Uuid = Uuid::from_u128(0x0000_0005_0000_4000_8000_0000_0000_0002);
@@ -123,7 +123,7 @@ pub fn sample_missions() -> Vec<Mission> {
             base_branch: String::new(),
             worktree_path: None,
             repo_id: Some(REPO_PULSE_WEB_APP),
-            template_id: Some(TPL_FEATURE_VERIFICATION),
+            template_id: Some(TPL_BUILD_AND_SHIP),
             status: MissionStatus::Queued,
             active_chip_ids: vec!["ui-ux-check".into(), "write-tests".into()],
             disabled_step_ids: Vec::new(),
@@ -177,7 +177,7 @@ pub fn sample_missions() -> Vec<Mission> {
     ]
 }
 
-/// Seeds a fresh first-launch `AppData` with 3 sample repos, 5 templates, 8 blueprints,
+/// Seeds a fresh first-launch `AppData` with 3 sample repos, 6 templates, 10 blueprints,
 /// and 3 vibrant starter missions (1 Dispatched, 1 Queued, 1 Reviewing).
 pub fn seed_initial_data() -> AppData {
     AppData {

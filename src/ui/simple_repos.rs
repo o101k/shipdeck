@@ -133,7 +133,7 @@ pub fn render_simple_repos(
                     name: "new-repo".to_string(),
                     slug: format!("new-repo-{}", &id.to_string()[..5]),
                     default_base_branch: String::new(),
-                    default_template_id: data.templates.first().map(|t| t.id),
+                    default_template_id: None,
                     ..Default::default()
                 });
                 state.selected_repo_id = Some(id);
@@ -1377,7 +1377,7 @@ pub fn render_simple_repos(
                                         DeleteTarget::Repo { repo_id: sel_id },
                                         "Delete repo?",
                                         &repo.name,
-                                        "Linked PRs keep their checks.",
+                                        "Linked missions keep their requirements.",
                                     )
                                     .with_restore_focus(del_resp.id)
                                     .with_restore_focus_slot(FOCUS_SLOT_DELETE_REPO),

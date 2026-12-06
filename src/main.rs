@@ -49,9 +49,9 @@ fn main() -> eframe::Result<()> {
     let storage = default_storage(data_dir_override);
 
     let window_title = if cfg!(debug_assertions) {
-        "ShipDeck (Dev) — PR Squads & Dev Tools"
+        "ShipDeck (Dev) — Agent Squads & Dev Tools"
     } else {
-        "ShipDeck — PR Squads & Dev Tools"
+        "ShipDeck — Agent Squads & Dev Tools"
     };
 
     let native_options = eframe::NativeOptions {

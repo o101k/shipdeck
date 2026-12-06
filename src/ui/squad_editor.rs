@@ -108,7 +108,7 @@ pub fn make_custom_step(wave: u8) -> SubagentStep {
         id: Uuid::new_v4(),
         blueprint_id: None,
         name: "Custom Agent".to_string(),
-        role: "Specialist Reviewer".to_string(),
+        role: "Specialist Agent".to_string(),
         badge_code: "AGNT".to_string(),
         accent_hex: "#7C5CFF".to_string(),
         wave: wave.clamp(1, 9),
@@ -116,8 +116,8 @@ pub fn make_custom_step(wave: u8) -> SubagentStep {
         model_hint: ModelHint::Balanced,
         model_name: String::new(),
         effort: String::new(),
-        objective: "Review the current changes in {{REPO_NAME}} for regressions.".to_string(),
-        output_contract: "Concise checklist with file:line proof.".to_string(),
+        objective: "Complete the assigned task in {{REPO_NAME}} and verify the results.".to_string(),
+        output_contract: "Concise summary of changes or findings with file:line proof.".to_string(),
         guardrails: "Verify directly in source.".to_string(),
         can_edit_files: false,
         max_iterations: 1,
@@ -344,7 +344,7 @@ pub fn render_squad_steps_list(
                                         .padding(egui::vec2(7.0, 3.0)),
                                 )
                                 .on_hover_text(format!(
-                                    "{} {} for this PR",
+                                    "{} {} for this mission",
                                     if is_muted { "Enable" } else { "Mute" },
                                     steps[idx].name
                                 ))
@@ -393,7 +393,7 @@ pub fn render_squad_steps_list(
                             let agent_name_resp = cols[0]
                                 .add(
                                     egui::TextEdit::singleline(&mut step.name)
-                                        .hint_text("e.g. Security Reviewer")
+                                        .hint_text("e.g. Feature Implementer")
                                         .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(agent_name_lbl.id);
@@ -478,7 +478,10 @@ pub fn render_squad_steps_list(
                             tokens,
                             (config.id_prefix, "objective", step.id),
                             &mut step.objective,
-                            RichEditorConfig::new("What to inspect, verify, or report...", 4)
+                            RichEditorConfig::new(
+                                "What to build, investigate, verify, or report...",
+                                4,
+                            )
                                 .with_accessible_label("Agent Objective"),
                         )
                         .changed
@@ -636,7 +639,10 @@ pub fn render_squad_steps_list(
                                     tokens,
                                     (config.id_prefix, "output_contract", step.id),
                                     &mut step.output_contract,
-                                    RichEditorConfig::new("Report format...", 3)
+                                    RichEditorConfig::new(
+                                        "Expected deliverable or report format...",
+                                        3,
+                                    )
                                         .with_accessible_label("Output Contract"),
                                 )
                                 .changed

@@ -6,12 +6,14 @@ use uuid::Uuid;
 
 use shipdeck::compiler::{compile_mission, render_agents_md};
 use shipdeck::model::{
-    AutonomyLevel, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar, ThemeMode,
+    AutonomyLevel, DispatchStyle, Mission, MissionMode, MissionStatus, RepoProfile, RepoVar,
+    ThemeMode,
 };
 use shipdeck::presets::{
-    focus_chips_catalog, seed_initial_data, repos::REPO_ACME_API_RUST,
-    templates::TPL_DEEP_PR_REVIEW,
+    focus_chips_catalog, seed_initial_data, repos::{REPO_ACME_API_RUST, REPO_PULSE_WEB_APP},
+    templates::{TPL_BUILD_AND_SHIP, TPL_DEEP_PR_REVIEW},
 };
+use shipdeck::storage::mission_writer::mission_filename;
 use shipdeck::storage::{
     StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
     migrate_legacy_data_dir_if_needed,
@@ -43,8 +45,8 @@ fn toml_round_trip_and_corrupt_backup_recovery() {
     let (seeded, warnings) = manager.load_or_seed().expect("initial seed");
     assert!(warnings.is_empty());
     assert_eq!(seeded.repos.len(), 3);
-    assert_eq!(seeded.templates.len(), 5);
-    assert_eq!(seeded.blueprints.len(), 8);
+    assert_eq!(seeded.templates.len(), 6);
+    assert_eq!(seeded.blueprints.len(), 10);
     assert_eq!(seeded.missions.len(), 3);
 
     // Reload from disk and verify exact equality.
@@ -168,14 +170,18 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     assert!(!compiled.mission_md.contains("#### Security & Auth Auditor"));
     assert!(compiled.mission_md.contains("(1 muted)"));
 
-    // Extra checks injected into PR Mission Brief AND Final Gate Verifier wave (Guided default)
-    assert!(compiled.mission_md.contains("PR-Specific Checks"));
+    // Extra checks injected into Mission Brief AND Final Gate Verifier wave (Guided default)
+    assert!(compiled.mission_md.contains("Requirements & Checks"));
     assert!(
         compiled
             .mission_md
             .contains("Verify Stripe signature check precedes JSON decode.")
     );
-    assert!(compiled.mission_md.contains("PR Checks to Verify"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("Requirements & Checks to Verify")
+    );
     assert!(!compiled.mission_md.contains("(Mandatory)"));
 
     // Full prompt respects dispatch style
@@ -506,4 +512,117 @@ fn legacy_squaddeck_data_dir_migrates_non_destructively_to_shipdeck() {
         .load_or_seed()
         .expect("reload ShipDeck store");
     assert_eq!(reloaded_target.settings.theme, ThemeMode::Light);
+}
+
+#[test]
+fn general_work_mission_compiles_without_pr_review_assumptions() {
+    let tmp = TempDir::new("general_work_mission");
+    let data = seed_initial_data();
+    let repo = data
+        .repos
+        .iter()
+        .find(|r| r.id == REPO_PULSE_WEB_APP)
+        .unwrap();
+    let build_tpl = data
+        .templates
+        .iter()
+        .find(|t| t.id == TPL_BUILD_AND_SHIP)
+        .expect("Plan, Build & Verify sample template");
+    let catalog = focus_chips_catalog();
+    let now: Timestamp = "2026-12-06T00:00:00Z".parse().unwrap();
+
+    // 1. Standard feature/implementation mission with empty pr_ref & branch
+    let build_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Add OAuth PKCE login flow".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(build_tpl.id),
+        extra_checks: vec!["Verify PKCE code challenge uses S256.".to_string()],
+        ..Default::default()
+    };
+    let compiled = compile_mission(
+        &build_mission,
+        Some(repo),
+        Some(build_tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+
+    assert!(compiled.mission_md.contains("## Mission Brief"));
+    assert!(compiled.mission_md.contains("### Requirements & Checks"));
+    assert!(compiled.mission_md.contains("Plan, Build & Verify"));
+    assert!(
+        compiled
+            .one_liner
+            .contains("Auto-detect the active branch, repository context")
+    );
+    let forbidden_phrases = [
+        "PR Mission Brief",
+        "PR-Specific",
+        "Custom Review Plan",
+        "Default Review Squad",
+        "Review the current changes",
+        "Auto-detect the current branch, base branch, git diff, and any linked PR",
+    ];
+    for forbidden in forbidden_phrases {
+        assert!(
+            !compiled.mission_md.contains(forbidden)
+                && !compiled.one_liner.contains(forbidden)
+                && !compiled.full_prompt.contains(forbidden),
+            "compiled prompt should not assume PR review ({forbidden})"
+        );
+    }
+
+    // 2. Normal Mode custom local squad (empty directive) & Fast Mode (no template)
+    let mut normal_local_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Refactor worker queue".to_string(),
+        repo_id: Some(repo.id),
+        extra_checks: vec!["Use a bounded mpsc channel.".to_string()],
+        ..Default::default()
+    };
+    normal_local_mission.add_new_local_template(String::new(), String::new());
+    let normal_local_tpl = normal_local_mission.resolve_template(&data.templates);
+    let normal_local_compiled = compile_mission(
+        &normal_local_mission,
+        Some(repo),
+        normal_local_tpl,
+        &catalog,
+        &tmp.path,
+        now,
+    );
+
+    let mut fast_mission = Mission {
+        id: Uuid::new_v4(),
+        mode: MissionMode::Fast,
+        extra_checks: vec!["Migrate worker queue to bounded channel.".to_string()],
+        ..Default::default()
+    };
+    fast_mission.ensure_fast_local_template_idx();
+    let fast_tpl = fast_mission.resolve_template(&data.templates);
+    let fast_compiled = compile_mission(&fast_mission, None, fast_tpl, &catalog, &tmp.path, now);
+
+    for (label, c) in [
+        ("normal_local", &normal_local_compiled),
+        ("fast_mode", &fast_compiled),
+    ] {
+        for forbidden in forbidden_phrases {
+            assert!(
+                !c.mission_md.contains(forbidden)
+                    && !c.one_liner.contains(forbidden)
+                    && !c.full_prompt.contains(forbidden),
+                "{label} compiled prompt should not assume PR review ({forbidden})"
+            );
+        }
+    }
+
+    // 3. Empty mission filename uses "-mission-" rather than "-review-"
+    let empty_mission = Mission::default();
+    let filename = mission_filename(&empty_mission, None, now);
+    assert!(
+        filename.contains("-mission-"),
+        "expected '-mission-' in empty mission filename, got {filename}"
+    );
+    assert!(!filename.contains("-review-"));
 }

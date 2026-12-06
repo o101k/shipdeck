@@ -10,6 +10,8 @@ pub const BP_FINAL_GATE_VERIFIER: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8
 pub const BP_PERF_HAWK: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8000_0000_0000_0006);
 pub const BP_UI_UX_CRITIC: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8000_0000_0000_0007);
 pub const BP_MIGRATION_GUARD: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8000_0000_0000_0008);
+pub const BP_CODEBASE_PLANNER: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8000_0000_0000_0009);
+pub const BP_FEATURE_IMPLEMENTER: Uuid = Uuid::from_u128(0x0000_0001_0000_4000_8000_0000_0000_000A);
 
 pub fn sample_blueprints() -> Vec<SubagentBlueprint> {
     vec![
@@ -86,7 +88,7 @@ pub fn sample_blueprints() -> Vec<SubagentBlueprint> {
             accent_hex: "#7C5CFF".to_string(),
             default_stage_kind: StageKind::VerifierLoop,
             default_model_hint: ModelHint::Balanced,
-            objective: "Figure out and run the repository's relevant verification checks (tests, lint, typecheck, build) guided by the repo's Verification Guidance ({{VERIFICATION_GUIDANCE}}), plus every PR-specific Extra Check. Confirm clean exit codes and zero regressions.".to_string(),
+            objective: "Figure out and run the repository's relevant verification checks (tests, lint, typecheck, build) guided by the repo's Verification Guidance ({{VERIFICATION_GUIDANCE}}), plus every Mission requirement and check. Confirm clean exit codes and zero regressions.".to_string(),
             output_contract: "PASS/FAIL verification ledger with exact command invocations, exit status, and check-by-check proof.".to_string(),
             guardrails: "Never report PASS without running the command or explicitly marking NOT_RUN with reason.".to_string(),
             can_edit_files: false,
@@ -139,6 +141,38 @@ pub fn sample_blueprints() -> Vec<SubagentBlueprint> {
             guardrails: "Assume old and new app versions run concurrently during rolling deploy.".to_string(),
             can_edit_files: false,
             tags: vec!["migrations".into(), "sql".into(), "rollback".into()],
+            is_sample: true,
+        },
+        SubagentBlueprint {
+            id: BP_CODEBASE_PLANNER,
+            name: "Codebase Planner".to_string(),
+            slug: "codebase-planner".to_string(),
+            role: "Architecture & Task Planner".to_string(),
+            badge_code: "PLAN".to_string(),
+            accent_hex: "#38BDF8".to_string(),
+            default_stage_kind: StageKind::Sequential,
+            default_model_hint: ModelHint::DeepReason,
+            objective: "Explore {{REPO_NAME}}, map the relevant modules, contracts, and edge cases, and produce a concise implementation plan before edits begin.".to_string(),
+            output_contract: "Step-by-step plan listing files to touch, invariants to preserve, and verification criteria.".to_string(),
+            guardrails: "Read-only; inspect actual code and conventions before proposing changes.".to_string(),
+            can_edit_files: false,
+            tags: vec!["planning".into(), "architecture".into(), "design".into()],
+            is_sample: true,
+        },
+        SubagentBlueprint {
+            id: BP_FEATURE_IMPLEMENTER,
+            name: "Feature Implementer".to_string(),
+            slug: "feature-implementer".to_string(),
+            role: "Focused Code & Test Implementer".to_string(),
+            badge_code: "IMPL".to_string(),
+            accent_hex: "#22D399".to_string(),
+            default_stage_kind: StageKind::Sequential,
+            default_model_hint: ModelHint::Balanced,
+            objective: "Implement the planned changes cleanly in {{REPO_NAME}} following repo conventions, and add unit/integration tests covering the new behavior and failure paths.".to_string(),
+            output_contract: "Summary of code changes, tests added, and any trade-offs or follow-ups.".to_string(),
+            guardrails: "Keep edits scoped to the mission; respect sensitive paths and backwards-compatibility invariants.".to_string(),
+            can_edit_files: true,
+            tags: vec!["implementation".into(), "feature".into(), "coding".into()],
             is_sample: true,
         },
     ]

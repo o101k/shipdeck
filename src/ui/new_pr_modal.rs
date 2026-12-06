@@ -120,7 +120,7 @@ pub fn render_new_pr_modal(
             ui.set_width(440.0);
 
             ui.label(
-                RichText::new("New PR")
+                RichText::new("New Mission")
                     .size(16.0)
                     .family(semibold_family())
                     .color(tokens.text_primary),
@@ -199,7 +199,7 @@ pub fn render_new_pr_modal(
                             ui.add_space(5.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Inline context, checks & agents.")
+                                    RichText::new("Inline context, requirements & agents.")
                                         .size(12.0)
                                         .color(tokens.text_secondary),
                                 )

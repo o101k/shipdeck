@@ -199,7 +199,7 @@ impl DispatchStyle {
         match self {
             Self::Concise => "Low-noise summary, fastest signal-to-noise ratio.",
             Self::StrictVerifier => "Zero unverified claims; require exact command output & file:line proof.",
-            Self::AutoFixAndVerify => "Patch safe issues directly, then re-run full verifier gates until green.",
+            Self::AutoFixAndVerify => "Implement or fix safe changes directly, then re-run full verifier gates until green.",
         }
     }
 }
@@ -248,7 +248,7 @@ impl AutonomyLevel {
                 "Best-practice default: structured playbook & repo hints, with freedom to adapt subagents, skip redundant work, or dig deeper."
             }
             Self::Strict => {
-                "Exact wave ordering, edit permissions, guardrails, and output contract enforcement for high-stakes PRs."
+                "Exact wave ordering, edit permissions, guardrails, and output contract enforcement for high-stakes missions."
             }
         }
     }

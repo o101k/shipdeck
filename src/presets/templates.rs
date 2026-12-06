@@ -3,8 +3,9 @@ use uuid::Uuid;
 use crate::model::{ModelHint, OrchestrationTemplate, StageKind, SubagentStep};
 
 use super::blueprints::{
-    BP_DIFF_CARTOGRAPHER, BP_FINAL_GATE_VERIFIER, BP_MIGRATION_GUARD, BP_PERF_HAWK,
-    BP_RISK_SYNTHESIS_LEAD, BP_SECURITY_AUDITOR, BP_TEST_GAP_SCOUT,
+    BP_CODEBASE_PLANNER, BP_DIFF_CARTOGRAPHER, BP_FEATURE_IMPLEMENTER, BP_FINAL_GATE_VERIFIER,
+    BP_MIGRATION_GUARD, BP_PERF_HAWK, BP_RISK_SYNTHESIS_LEAD, BP_SECURITY_AUDITOR,
+    BP_TEST_GAP_SCOUT,
 };
 
 pub const TPL_DEEP_PR_REVIEW: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0001);
@@ -13,6 +14,7 @@ pub const TPL_FEATURE_VERIFICATION: Uuid =
     Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0003);
 pub const TPL_QUICK_SANITY: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0004);
 pub const TPL_REFACTOR_GUARD: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0005);
+pub const TPL_BUILD_AND_SHIP: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0006);
 
 fn step_id(tpl_idx: u128, step_idx: u128) -> Uuid {
     Uuid::from_u128(0x0000_0004_0000_4000_8000_0000_0000_0000 | (tpl_idx << 8) | step_idx)
@@ -20,6 +22,72 @@ fn step_id(tpl_idx: u128, step_idx: u128) -> Uuid {
 
 pub fn sample_templates() -> Vec<OrchestrationTemplate> {
     vec![
+        OrchestrationTemplate {
+            id: TPL_BUILD_AND_SHIP,
+            name: "Plan, Build & Verify".to_string(),
+            slug: "plan-build-verify".to_string(),
+            description: "Codebase planner -> focused implementation & tests -> verifier gate loop x2.".to_string(),
+            category: "Build".to_string(),
+            orchestrator_system_directive: "Plan, implement, and verify the requested work in {{REPO_NAME}}. Scope the changes first, build cleanly with tests, and confirm all verification gates pass before finishing.".to_string(),
+            steps: vec![
+                SubagentStep {
+                    id: step_id(6, 1),
+                    blueprint_id: Some(BP_CODEBASE_PLANNER),
+                    name: "Codebase Planner".to_string(),
+                    role: "Architecture & Task Planner".to_string(),
+                    badge_code: "PLAN".to_string(),
+                    accent_hex: "#38BDF8".to_string(),
+                    wave: 1,
+                    stage_kind: StageKind::Sequential,
+                    model_hint: ModelHint::DeepReason,
+                    model_name: String::new(),
+                    effort: String::new(),
+                    objective: "Explore {{REPO_NAME}}, map the relevant modules, contracts, and edge cases, and produce a concise implementation plan before edits begin.".to_string(),
+                    output_contract: "Step-by-step plan listing files to touch, invariants to preserve, and verification criteria.".to_string(),
+                    guardrails: "Read-only; inspect actual code and conventions before proposing changes.".to_string(),
+                    can_edit_files: false,
+                    max_iterations: 1,
+                },
+                SubagentStep {
+                    id: step_id(6, 2),
+                    blueprint_id: Some(BP_FEATURE_IMPLEMENTER),
+                    name: "Feature Implementer".to_string(),
+                    role: "Focused Code & Test Implementer".to_string(),
+                    badge_code: "IMPL".to_string(),
+                    accent_hex: "#22D399".to_string(),
+                    wave: 2,
+                    stage_kind: StageKind::Sequential,
+                    model_hint: ModelHint::Balanced,
+                    model_name: String::new(),
+                    effort: String::new(),
+                    objective: "Implement the planned changes cleanly in {{REPO_NAME}} following repo conventions, and add unit/integration tests covering the new behavior and failure paths.".to_string(),
+                    output_contract: "Summary of code changes, tests added, and any trade-offs or follow-ups.".to_string(),
+                    guardrails: "Keep edits scoped to the mission; respect sensitive paths and backwards-compatibility invariants.".to_string(),
+                    can_edit_files: true,
+                    max_iterations: 1,
+                },
+                SubagentStep {
+                    id: step_id(6, 3),
+                    blueprint_id: Some(BP_FINAL_GATE_VERIFIER),
+                    name: "Final Gate Verifier".to_string(),
+                    role: "Build & Test Gatekeeper".to_string(),
+                    badge_code: "GATE".to_string(),
+                    accent_hex: "#7C5CFF".to_string(),
+                    wave: 3,
+                    stage_kind: StageKind::VerifierLoop,
+                    model_hint: ModelHint::Balanced,
+                    model_name: String::new(),
+                    effort: String::new(),
+                    objective: "Figure out and run the repository's relevant verification checks (tests, lint, typecheck, build) guided by {{VERIFICATION_GUIDANCE}}, plus all mission requirements & checks. Loop up to 2 passes until green.".to_string(),
+                    output_contract: "Exact PASS/FAIL verification matrix with command outputs.".to_string(),
+                    guardrails: "Zero fabricated test results; mark unrun checks explicitly.".to_string(),
+                    can_edit_files: true,
+                    max_iterations: 2,
+                },
+            ],
+            final_output_contract: "Return: (1) Summary of Changes, (2) Files Modified & Tests Added, (3) Verification Gate Table, (4) Any Follow-Ups.".to_string(),
+            is_sample: true,
+        },
         OrchestrationTemplate {
             id: TPL_DEEP_PR_REVIEW,
             name: "Deep PR Review Squad".to_string(),
@@ -128,7 +196,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             slug: "bugfix-regression-hunter".to_string(),
             description: "Repro & root cause isolation -> minimal targeted patch -> regression verifier loop x3.".to_string(),
             category: "Bugfix".to_string(),
-            orchestrator_system_directive: "Diagnose and eliminate the root cause of the current changes in {{REPO_NAME}}. Never settle for symptom-masking patches; verify with failing-then-passing regression tests.".to_string(),
+            orchestrator_system_directive: "Diagnose and eliminate the root cause of the bug in {{REPO_NAME}}. Never settle for symptom-masking patches; verify with failing-then-passing regression tests.".to_string(),
             steps: vec![
                 SubagentStep {
                     id: step_id(2, 1),
@@ -258,7 +326,7 @@ pub fn sample_templates() -> Vec<OrchestrationTemplate> {
             id: TPL_QUICK_SANITY,
             name: "Quick 2-Min Sanity Check".to_string(),
             slug: "quick-2-min-sanity-check".to_string(),
-            description: "Fast parallel diff scan + lint/test gate for low-risk or small PRs.".to_string(),
+            description: "Fast parallel change scan + lint/test gate for small or low-risk changes.".to_string(),
             category: "Fast Check".to_string(),
             orchestrator_system_directive: "Keep output ultra-concise for the current changes in {{REPO_NAME}}. Surface only real bugs, broken invariants, or failing checks.".to_string(),
             steps: vec![

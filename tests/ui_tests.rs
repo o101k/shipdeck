@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use shipdeck::app::MainView;
 use shipdeck::model::{AutonomyLevel, MissionMode, MissionStatus, OutputTab, ThemeMode};
+use shipdeck::presets::templates::{TPL_BUGFIX_HUNTER, TPL_DEEP_PR_REVIEW};
 use shipdeck::storage::StorageManager;
 use shipdeck::ui::left_rail::SidebarFilter;
 use shipdeck::ui::wizard::WizardStep;
@@ -60,11 +61,11 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
 }
 
 fn start_normal_pr(harness: &mut Harness<'_, ShipDeckApp>) {
-    harness.get_by_label("+ New PR").click();
+    harness.get_by_label("+ New Mission").click();
     harness.run();
     assert!(
         harness.state().new_pr_modal.is_open(),
-        "Clicking + New PR must open the PR mode confirmation modal"
+        "Clicking + New Mission must open the mission mode confirmation modal"
     );
     harness.get_by_label("Normal Mode").click();
     harness.run();
@@ -72,11 +73,11 @@ fn start_normal_pr(harness: &mut Harness<'_, ShipDeckApp>) {
 }
 
 fn start_fast_pr(harness: &mut Harness<'_, ShipDeckApp>) {
-    harness.get_by_label("+ New PR").click();
+    harness.get_by_label("+ New Mission").click();
     harness.run();
     assert!(
         harness.state().new_pr_modal.is_open(),
-        "Clicking + New PR must open the PR mode confirmation modal"
+        "Clicking + New Mission must open the mission mode confirmation modal"
     );
     harness.get_by_label("Fast Mode").click();
     harness.run();
@@ -91,7 +92,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     // Seeded initial state: first non-done mission is selected (Dispatched -> opens Step 3)
     assert_eq!(harness.state().data.missions.len(), 3);
     assert_eq!(harness.state().data.repos.len(), 3);
-    assert_eq!(harness.state().data.templates.len(), 5);
+    assert_eq!(harness.state().data.templates.len(), 6);
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step3Copy)
@@ -136,7 +137,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step2Checks)
     );
-    assert!(harness.query_by_label("Checks & Squad").is_some());
+    assert!(harness.query_by_label("Squad & Plan").is_some());
 
     // 2. Step 2: Pick template, toggle Focus Chips, add Extra Check, mute a subagent, advance to Step 3
     harness
@@ -149,9 +150,9 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     harness.get_by_label("+ Edge Cases").click();
     harness.run();
 
-    harness.get_by_label("Add Extra Check").scroll_to_me();
+    harness.get_by_label("Add Requirement or Check").scroll_to_me();
     harness.run();
-    harness.get_by_label("Add Extra Check").click();
+    harness.get_by_label("Add Requirement or Check").click();
     harness.run();
     harness.state_mut().wizard_state.new_extra_check =
         "Confirm single-flight lock prevents duplicate refresh calls".to_string();
@@ -215,7 +216,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         assert!(
             compiled
                 .mission_md
-                .contains("Auto-detect the current branch, base branch, git diff, and any linked PR")
+                .contains("Auto-detect the current branch, repository state, and any relevant changes or PR context")
         );
         assert!(
             compiled
@@ -297,7 +298,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     );
 
     // 5. Visit My Templates & test Back to PR
-    harness.get_by_label("Templates (5)").click();
+    harness.get_by_label("Templates (6)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
     assert!(harness.query_by_label("Agents").is_some());
@@ -378,7 +379,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     );
 
     // 3. My Templates exposes rich editors for Agent Objective, Output Contract, and Guardrails
-    harness.get_by_label("Templates (5)").click();
+    harness.get_by_label("Templates (6)").click();
     harness.run();
     harness
         .get_all_by_label("Edit")
@@ -402,10 +403,10 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
 #[test]
 fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
     let tmp = TempDir::new("persist_sidebar_selection");
-    let pr1_label = "PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Active)";
-    let pr2_label = "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, Active)";
+    let pr1_label = "Mission: Stripe webhook idempotency & replay guard (acme-api-rust, Active)";
+    let pr2_label = "Mission: Accessible auth modal & keyboard focus trap (pulse-web-app, Active)";
     let pr2_done_label =
-        "PR Review: Accessible auth modal & keyboard focus trap (pulse-web-app, Done)";
+        "Mission: Accessible auth modal & keyboard focus trap (pulse-web-app, Done)";
 
     let second_id = {
         let mut harness = new_test_harness(&tmp);
@@ -506,7 +507,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         // while the remembered PR card is NOT shown as selected until we return to its panel.
         for (nav_label, expected_view) in [
             ("Repos (3)", MainView::Repos),
-            ("Templates (5)", MainView::Templates),
+            ("Templates (6)", MainView::Templates),
         ] {
             harness
                 .get_by_role_and_label(egui::accesskit::Role::Button, nav_label)
@@ -547,7 +548,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         // Switching sidebar filter to Done while viewing My Templates does NOT pin a
         // hidden-selected PR banner because the PR is not currently displayed in the panel.
         let pinned_label =
-            "Current PR (hidden by filter): Accessible auth modal & keyboard focus trap";
+            "Current mission (hidden by filter): Accessible auth modal & keyboard focus trap";
         harness.get_by_label("Done 0").click();
         harness.run();
         assert!(
@@ -565,7 +566,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
         assert_eq!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (5)")
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (6)")
                 .accesskit_node()
                 .toggled(),
             Some(egui::accesskit::Toggled::False),
@@ -589,7 +590,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
 
         // Clicking the PR card directly from My Templates returns to its wizard and selects it again.
         harness
-            .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (5)")
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (6)")
             .click();
         harness.run();
         assert_eq!(
@@ -614,7 +615,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
         );
         assert_eq!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (5)")
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Templates (6)")
                 .accesskit_node()
                 .toggled(),
             Some(egui::accesskit::Toggled::False),
@@ -703,8 +704,10 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     assert!(harness.query_by_role_and_label(egui::accesskit::Role::Label, "ShipDeck").is_some());
     assert!(harness.query_by_role_and_label(egui::accesskit::Role::Label, "Apps").is_some());
     assert!(harness.query_by_label("Open SquadDeck").is_some());
+    assert!(harness.query_by_label("AI agent squads & playbooks.").is_some());
+    assert!(harness.query_by_label("PR reviews & agent squads.").is_none());
     assert!(harness.query_by_label("Open PortsConfig").is_some());
-    assert!(harness.query_by_label("+ New PR").is_none());
+    assert!(harness.query_by_label("+ New Mission").is_none());
 
     // Tiles do not overlap horizontally and align cleanly side by side.
     let sd_rect = harness.get_by_label("Open SquadDeck").rect();
@@ -770,7 +773,7 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     harness.get_by_label("Open SquadDeck").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::SquadDeck);
-    assert!(harness.query_by_label("+ New PR").is_some());
+    assert!(harness.query_by_label("+ New Mission").is_some());
 
     // 7. Top bar switcher lets you jump directly between sub-apps while preserving state.
     harness.get_by_label("Switch to PortsConfig").click();
@@ -819,30 +822,46 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
             .is_none()
     );
 
-    let deep_tpl_id = harness.state().data.templates[0].id;
-    let deep_step0_id = harness.state().data.templates[0].steps[0].id;
-    let bugfix_tpl_id = harness.state().data.templates[1].id;
-    let bugfix_step0_id = harness.state().data.templates[1].steps[0].id;
+    let deep_tpl_id = TPL_DEEP_PR_REVIEW;
+    let deep_step0_id = harness
+        .state()
+        .data
+        .templates
+        .iter()
+        .find(|t| t.id == deep_tpl_id)
+        .unwrap()
+        .steps[0]
+        .id;
+    let bugfix_tpl_id = TPL_BUGFIX_HUNTER;
+    let bugfix_step0_id = harness
+        .state()
+        .data
+        .templates
+        .iter()
+        .find(|t| t.id == bugfix_tpl_id)
+        .unwrap()
+        .steps[0]
+        .id;
 
-    // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this PR
+    // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this mission
     harness
         .get_by_label("Subagents v")
         .click();
     harness.run();
     harness
-        .get_by_label("Customize Diff Cartographer for this PR")
+        .get_by_label("Customize Diff Cartographer for this mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize Diff Cartographer for this PR")
+        .get_by_label("Customize Diff Cartographer for this mission")
         .click();
     harness.run();
     harness
-        .get_by_label("PR-Specific Instructions for Diff Cartographer")
+        .get_by_label("Mission-Specific Instructions for Diff Cartographer")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("PR-Specific Instructions for Diff Cartographer")
+        .get_by_label("Mission-Specific Instructions for Diff Cartographer")
         .click();
     harness.run();
     harness
@@ -851,7 +870,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
         .push(egui::Event::Text("Map all billing callers".to_string()));
     harness.run();
 
-    // Stored per-PR on the mission without mutating the shared squad template,
+    // Stored per-mission on the mission without mutating the shared squad template,
     // and the expanded panel stays compact (no vertical whitespace blowup when Reset button appears)
     {
         let m = harness
@@ -866,15 +885,22 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
             Some("Map all billing callers")
         );
         assert!(
-            !harness.state().data.templates[0].steps[0]
+            !harness
+                .state()
+                .data
+                .templates
+                .iter()
+                .find(|t| t.id == deep_tpl_id)
+                .unwrap()
+                .steps[0]
                 .objective
                 .contains("Map all billing callers")
         );
         let row0_rect = harness
-            .get_by_label("Customize Diff Cartographer for this PR")
+            .get_by_label("Customize Diff Cartographer for this mission")
             .rect();
         let row1_rect = harness
-            .get_by_label("Customize Security & Auth Auditor for this PR")
+            .get_by_label("Customize Security & Auth Auditor for this mission")
             .rect();
         let expanded_span = row1_rect.min.y - row0_rect.max.y;
         assert!(
@@ -883,7 +909,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
         );
     }
 
-    // 2. Switch to Bugfix & Regression Hunter on the SAME PR and customize its subagent independently
+    // 2. Switch to Bugfix & Regression Hunter on the SAME mission and customize its subagent independently
     harness
         .get_by_label("Select Template: Bugfix & Regression Hunter")
         .scroll_to_me();
@@ -894,19 +920,19 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
     harness.run();
 
     harness
-        .get_by_label("Customize Repro & Root Cause Tracer for this PR")
+        .get_by_label("Customize Repro & Root Cause Tracer for this mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize Repro & Root Cause Tracer for this PR")
+        .get_by_label("Customize Repro & Root Cause Tracer for this mission")
         .click();
     harness.run();
     harness
-        .get_by_label("PR-Specific Instructions for Repro & Root Cause Tracer")
+        .get_by_label("Mission-Specific Instructions for Repro & Root Cause Tracer")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("PR-Specific Instructions for Repro & Root Cause Tracer")
+        .get_by_label("Mission-Specific Instructions for Repro & Root Cause Tracer")
         .click();
     harness.run();
     harness
@@ -962,8 +988,8 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
         .expect("diff cartographer generic objective");
     let custom_pos = compiled
         .mission_md
-        .find("- **PR-Specific Instructions:** Map all billing callers")
-        .expect("diff cartographer PR-specific instructions");
+        .find("- **Mission-Specific Instructions:** Map all billing callers")
+        .expect("diff cartographer mission-specific instructions");
     assert!(obj_pos < custom_pos);
     assert!(
         !compiled
@@ -979,8 +1005,8 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
     let tmp = TempDir::new("agent_model_effort_ui");
     let mut harness = new_test_harness(&tmp);
 
-    // 1. Open My Templates, expand first agent (Diff Cartographer), enter plain-English Model Name & Effort
-    harness.get_by_label("Templates (5)").click();
+    // 1. Open My Templates, expand first agent (Codebase Planner), enter plain-English Model Name & Effort
+    harness.get_by_label("Templates (6)").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
 
@@ -1052,7 +1078,7 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
 
     harness.get_by_label("<- Back").click();
     harness.run();
-    harness.get_by_label("2. Checks").click();
+    harness.get_by_label("2. Plan").click();
     harness.run();
 
     harness
@@ -1066,13 +1092,13 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
         "expected inherited agent model & effort summary on PR subagent row"
     );
 
-    // 5. Customize Diff Cartographer's own PR copy of Model and Effort
+    // 5. Customize Codebase Planner's own mission copy of Model and Effort
     harness
-        .get_by_label("Customize Diff Cartographer for this PR")
+        .get_by_label("Customize Codebase Planner for this mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize Diff Cartographer for this PR")
+        .get_by_label("Customize Codebase Planner for this mission")
         .click();
     harness.run();
 
@@ -1151,13 +1177,13 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
             .contains("Act as the orchestrator using the model selected in this chat")
     );
 
-    // 7. Resetting reverts the PR copy back to the shared template agent's values
+    // 7. Resetting reverts the mission copy back to the shared template agent's values
     harness
-        .get_by_label("Clear PR customization for Diff Cartographer")
+        .get_by_label("Clear mission customization for Codebase Planner")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Clear PR customization for Diff Cartographer")
+        .get_by_label("Clear mission customization for Codebase Planner")
         .click();
     harness.run();
     {
@@ -1183,7 +1209,7 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     let mut harness = new_test_harness(&tmp);
 
     let initial_generic_templates = harness.state().data.templates.clone();
-    assert_eq!(initial_generic_templates.len(), 5);
+    assert_eq!(initial_generic_templates.len(), 6);
 
     // 1. Start a new PR review and pick a repo -> lands on Step 2
     start_normal_pr(&mut harness);
@@ -1195,11 +1221,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         MainView::Wizard(WizardStep::Step2Checks)
     );
 
-    // 2. Click "+ New PR Squad" directly in Step 2 -> creates PR-only squad without touching My Templates
-    harness.get_by_label("+ New PR Squad").click();
+    // 2. Click "+ New Mission Squad" directly in Step 2 -> creates mission-only squad without touching Templates
+    harness.get_by_label("+ New Mission Squad").click();
     harness.run();
     assert_eq!(harness.state().data.templates, initial_generic_templates);
-    assert!(harness.query_by_label("Templates (5)").is_some());
+    assert!(harness.query_by_label("Templates (6)").is_some());
     assert!(harness.state().wizard_state.pr_squad_editor_open);
     assert!(harness.query_by_label("Name").is_some());
 
@@ -1258,17 +1284,17 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
     assert!(
         harness
-            .query_by_label("PR Squad Orchestrator Directive")
+            .query_by_label("Mission Squad Orchestrator Directive")
             .is_some()
     );
     assert!(
         harness
-            .query_by_label("PR Squad Final Output Contract")
+            .query_by_label("Mission Squad Final Output Contract")
             .is_some()
     );
     harness.check_accessibility();
 
-    // 3. Switch to a shared generic template and click "Fork for PR" -> forks a 2nd PR-only squad
+    // 3. Switch to a shared generic template and click "Fork for Mission" -> forks a 2nd mission-only squad
     harness
         .get_by_label("Select Template: Deep PR Review Squad")
         .scroll_to_me();
@@ -1278,9 +1304,9 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         .click();
     harness.run();
 
-    harness.get_by_label("Fork for PR").scroll_to_me();
+    harness.get_by_label("Fork for Mission").scroll_to_me();
     harness.run();
-    harness.get_by_label("Fork for PR").click();
+    harness.get_by_label("Fork for Mission").click();
     harness.run();
 
     {
@@ -1297,7 +1323,7 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         assert_eq!(m.local_templates[0].steps[0].model_name, "Claude Opus 4.6");
         assert_eq!(
             m.local_templates[1].name,
-            "Deep PR Review Squad (PR Copy)"
+            "Deep PR Review Squad (Mission Copy)"
         );
         assert_eq!(m.template_id, Some(m.local_templates[1].id));
     }
@@ -1309,11 +1335,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
 
     // 4. Switch back to "Auth Rollout Squad" and verify Step 3 + compiled output
     harness
-        .get_by_label("Select PR Squad: Auth Rollout Squad")
+        .get_by_label("Select Mission Squad: Auth Rollout Squad")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Select PR Squad: Auth Rollout Squad")
+        .get_by_label("Select Mission Squad: Auth Rollout Squad")
         .click();
     harness.run();
 
@@ -1327,7 +1353,7 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step3Copy)
     );
-    assert!(harness.query_by_label("PR-Only").is_some());
+    assert!(harness.query_by_label("Mission-Only").is_some());
     let compiled = harness
         .state()
         .compiled_selected()
@@ -1337,8 +1363,8 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     assert!(compiled.mission_md.contains("`Claude Opus 4.6`"));
     harness.check_accessibility();
 
-    // 5. Return to Step 2 and verify auto-forking from "Customize subagents for this PR" via "+ Custom"
-    harness.get_by_label("2. Checks").click();
+    // 5. Return to Step 2 and verify auto-forking from "Customize subagents for this mission" via "+ Custom"
+    harness.get_by_label("2. Plan").click();
     harness.run();
     harness
         .get_by_label("Select Template: Bugfix & Regression Hunter")
@@ -1371,18 +1397,21 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
             .unwrap();
         assert_eq!(m.local_templates.len(), 3);
         let auto_forked = &m.local_templates[2];
-        assert_eq!(auto_forked.name, "Bugfix & Regression Hunter (PR Copy)");
-        assert_eq!(
-            auto_forked.steps.len(),
-            initial_generic_templates[1].steps.len() + 1
-        );
+        assert_eq!(auto_forked.name, "Bugfix & Regression Hunter (Mission Copy)");
+        let bugfix_base_steps = initial_generic_templates
+            .iter()
+            .find(|t| t.id == TPL_BUGFIX_HUNTER)
+            .unwrap()
+            .steps
+            .len();
+        assert_eq!(auto_forked.steps.len(), bugfix_base_steps + 1);
         assert_eq!(auto_forked.steps.last().unwrap().name, "Custom Agent");
     }
 
-    // 6. Delete the auto-forked PR-only squad via guarded Delete PR Squad -> Delete
-    harness.get_by_label("Delete PR Squad").scroll_to_me();
+    // 6. Delete the auto-forked mission-only squad via guarded Delete Mission Squad -> Delete
+    harness.get_by_label("Delete Mission Squad").scroll_to_me();
     harness.run();
-    harness.get_by_label("Delete PR Squad").click();
+    harness.get_by_label("Delete Mission Squad").click();
     harness.run();
     harness.get_by_label("Delete").scroll_to_me();
     harness.run();
@@ -1413,17 +1442,17 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         start_normal_pr(&mut harness);
         let new_id = harness.state().selected_mission_id.expect("new mission");
 
-        // Open inline PR rename from the sidebar PR actions menu
+        // Open inline mission rename from the sidebar mission actions menu
         harness
-            .get_by_label("PR actions: New PR")
+            .get_by_label("Mission actions: New Mission")
             .click();
         harness.run();
         harness.get_by_label("Rename").click();
         harness.run();
         assert_eq!(harness.state().left_rail_state.renaming_mission_id, Some(new_id));
         assert!(
-            harness.get_by_label("PR name").is_focused(),
-            "Opening sidebar PR rename should focus the PR name input"
+            harness.get_by_label("Mission name").is_focused(),
+            "Opening sidebar mission rename should focus the Mission name input"
         );
 
         // Escape cancels without changing the title
@@ -1445,7 +1474,7 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
 
         // Re-open via menu, enter a real name, and save
         harness
-            .get_by_label("PR actions: New PR")
+            .get_by_label("Mission actions: New Mission")
             .click();
         harness.run();
         harness.get_by_label("Rename").click();
@@ -1453,7 +1482,7 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         harness.state_mut().left_rail_state.rename_buf =
             "Payments Webhook Idempotency".to_string();
         harness.run();
-        harness.get_by_label("Save PR name").click();
+        harness.get_by_label("Save mission name").click();
         harness.run();
 
         assert_eq!(harness.state().left_rail_state.renaming_mission_id, None);
@@ -1468,10 +1497,10 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
         assert!(
             harness
                 .query_by_label(
-                    "PR Review: Payments Webhook Idempotency (No repo, Active)"
+                    "Mission: Payments Webhook Idempotency (No repo, Active)"
                 )
                 .is_some(),
-            "Sidebar card label should reflect the renamed PR"
+            "Sidebar card label should reflect the renamed mission"
         );
         let compiled = harness.state().compiled_selected().expect("compiled");
         assert!(
@@ -1534,29 +1563,29 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
         vec!["First check", "Second check", "Third check"]
     );
 
-    // Reorder: Move check 3 up -> [First, Third, Second], then Move check 1 down -> [Third, First, Second]
-    harness.get_by_label("Move check 3 up").scroll_to_me();
+    // Reorder: Move item 3 up -> [First, Third, Second], then Move item 1 down -> [Third, First, Second]
+    harness.get_by_label("Move item 3 up").scroll_to_me();
     harness.run();
-    harness.get_by_label("Move check 3 up").click();
+    harness.get_by_label("Move item 3 up").click();
     harness.run();
     assert_eq!(
         get_checks(&harness),
         vec!["First check", "Third check", "Second check"]
     );
 
-    harness.get_by_label("Move check 1 down").scroll_to_me();
+    harness.get_by_label("Move item 1 down").scroll_to_me();
     harness.run();
-    harness.get_by_label("Move check 1 down").click();
+    harness.get_by_label("Move item 1 down").click();
     harness.run();
     assert_eq!(
         get_checks(&harness),
         vec!["Third check", "First check", "Second check"]
     );
 
-    // Edit check 2: cancel via Escape first, then save real edit
-    harness.get_by_label("Edit check 2").scroll_to_me();
+    // Edit item 2: cancel via Escape first, then save real edit
+    harness.get_by_label("Edit item 2").scroll_to_me();
     harness.run();
-    harness.get_by_label("Edit check 2").click();
+    harness.get_by_label("Edit item 2").click();
     harness.run();
     assert_eq!(harness.state().wizard_state.editing_extra_check_idx, Some(1));
     assert_eq!(
@@ -1570,14 +1599,14 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     assert_eq!(harness.state().wizard_state.editing_extra_check_idx, None);
     assert_eq!(get_checks(&harness)[1], "First check");
 
-    harness.get_by_label("Edit check 2").click();
+    harness.get_by_label("Edit item 2").click();
     harness.run();
     harness.state_mut().wizard_state.editing_extra_check_buf =
         "**Updated first check** with `proof`".to_string();
     harness.run();
-    harness.get_by_label("Save check edit").scroll_to_me();
+    harness.get_by_label("Save item edit").scroll_to_me();
     harness.run();
-    harness.get_by_label("Save check edit").click();
+    harness.get_by_label("Save item edit").click();
     harness.run();
     assert_eq!(harness.state().wizard_state.editing_extra_check_idx, None);
     assert_eq!(
@@ -1599,14 +1628,14 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     let pos_second = compiled.mission_md.find("Second check").unwrap();
     assert!(pos_third < pos_updated && pos_updated < pos_second);
 
-    // Delete check 1 -> opens confirmation modal; Cancel keeps it; Delete removes it
-    harness.get_by_label("Remove check 1").scroll_to_me();
+    // Delete item 1 -> opens confirmation modal; Cancel keeps it; Delete removes it
+    harness.get_by_label("Remove item 1").scroll_to_me();
     harness.run();
-    harness.get_by_label("Remove check 1").click();
+    harness.get_by_label("Remove item 1").click();
     harness.run();
     assert!(
         harness.state().confirm_modal.is_open(),
-        "Deleting a PR check must open the confirmation modal"
+        "Deleting an item must open the confirmation modal"
     );
     assert_eq!(get_checks(&harness).len(), 3);
     assert!(harness.get_by_label("Cancel").is_focused());
@@ -1616,7 +1645,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     assert!(!harness.state().confirm_modal.is_open());
     assert_eq!(get_checks(&harness).len(), 3);
 
-    harness.get_by_label("Remove check 1").click();
+    harness.get_by_label("Remove item 1").click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
     harness.get_by_label("Delete").click();
@@ -1639,7 +1668,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     // 1. Sidebar PR delete (inside 3-dots PR actions menu) opens confirmation modal
     let initial_missions = harness.state().data.missions.len();
     assert_eq!(initial_missions, 3);
-    let pr_actions_label = "PR actions: Stripe webhook idempotency & replay guard";
+    let pr_actions_label = "Mission actions: Stripe webhook idempotency & replay guard";
     assert!(
         harness
             .query_by_label("Delete PR: Stripe webhook idempotency & replay guard")
@@ -1832,7 +1861,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     assert_eq!(harness.state().data.repos[0].custom_vars[0].key, "API");
 
     // 3. My Templates: Delete Agent opens confirmation modal
-    harness.get_by_label("Templates (5)").click();
+    harness.get_by_label("Templates (6)").click();
     harness.run();
     let initial_steps = harness.state().data.templates[0].steps.len();
     assert!(initial_steps >= 2);
@@ -1914,7 +1943,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         harness.event(egui::Event::Text("checkout-service".to_string()));
         harness.run();
 
-        harness.get_by_label("PR Title").click();
+        harness.get_by_label("Mission Title").click();
         harness.run();
         harness.event(egui::Event::Text("Idempotent Checkout Retry".to_string()));
         harness.run();
@@ -1927,9 +1956,9 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         assert_eq!(harness.state().data.repos, baseline_repos);
 
         // 2. Step 2: direct requirements & agents forms — zero saved templates, chips, or preset menus!
-        harness.get_by_label("Next: Checks ->").scroll_to_me();
+        harness.get_by_label("Next: Plan ->").scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: Checks ->").click();
+        harness.get_by_label("Next: Plan ->").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -1943,7 +1972,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         assert!(harness.query_by_label("+ Security Scan").is_none());
         assert!(harness.query_by_label("+ Preset v").is_none());
         assert!(
-            harness.get_by_label("Add Extra Check").is_focused(),
+            harness.get_by_label("Add Requirement or Check").is_focused(),
             "Fast Mode Step 2 should immediately focus the requirements input"
         );
 
@@ -2020,7 +2049,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         );
         assert!(harness.query_by_label("Fast").is_some());
         assert!(harness.query_by_label("1 agent").is_some());
-        assert!(harness.query_by_label("2 checks").is_some());
+        assert!(harness.query_by_label("2 requirements").is_some());
         assert!(harness.query_by_label("No template").is_none());
         assert!(harness.query_by_label("No repo").is_none());
 
@@ -2061,10 +2090,10 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         assert!(!compiled.mission_md.contains("Deep PR Review Squad"));
         assert!(!compiled.mission_md.contains("{{"));
 
-        // Sidebar card shows the Fast Mode PR cleanly
+        // Sidebar card shows the Fast Mode mission cleanly
         assert!(
             harness
-                .query_by_label("PR Review: Idempotent Checkout Retry (checkout-service, Active)")
+                .query_by_label("Mission: Idempotent Checkout Retry (checkout-service, Active)")
                 .is_some()
         );
         harness.check_accessibility();
@@ -2145,23 +2174,23 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         // 2. Verify accessible PR actions menu button & WAI-ARIA keyboard navigation
         // Focus the trigger button via Tab after clicking the PR card
         harness
-            .get_by_label("PR Review: Billing Retry Lock (acme-api-rust, Done)")
+            .get_by_label("Mission: Billing Retry Lock (acme-api-rust, Done)")
             .click();
         harness.run();
         harness.key_press(egui::Key::Tab);
         harness.run();
 
-        let trigger = harness.get_by_label("PR actions: Billing Retry Lock");
-        assert!(trigger.is_focused(), "Tab from selected PR card should focus PR actions menu trigger");
+        let trigger = harness.get_by_label("Mission actions: Billing Retry Lock");
+        assert!(trigger.is_focused(), "Tab from selected mission card should focus mission actions menu trigger");
         assert_eq!(
             trigger.accesskit_node().data().is_expanded(),
             Some(false),
-            "Closed PR actions trigger should expose expanded=false"
+            "Closed mission actions trigger should expose expanded=false"
         );
         assert_eq!(
             trigger.accesskit_node().has_popup(),
             Some(egui::accesskit::HasPopup::Menu),
-            "PR actions trigger should expose has_popup=Menu"
+            "Mission actions trigger should expose has_popup=Menu"
         );
         harness.check_accessibility();
 
@@ -2171,12 +2200,12 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         assert!(harness.state().left_rail_state.is_menu_open());
         assert_eq!(
             harness
-                .get_by_label("PR actions: Billing Retry Lock")
+                .get_by_label("Mission actions: Billing Retry Lock")
                 .accesskit_node()
                 .data()
                 .is_expanded(),
             Some(true),
-            "Open PR actions trigger should expose expanded=true"
+            "Open mission actions trigger should expose expanded=true"
         );
         assert!(
             harness
@@ -2219,9 +2248,9 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         assert!(!harness.state().left_rail_state.is_menu_open());
         assert!(
             harness
-                .get_by_label("PR actions: Billing Retry Lock")
+                .get_by_label("Mission actions: Billing Retry Lock")
                 .is_focused(),
-            "Escape from PR actions menu should restore focus to the menu trigger"
+            "Escape from mission actions menu should restore focus to the menu trigger"
         );
 
         // 3. Open menu with ArrowUp (focuses last item: Delete), move up to Duplicate, and activate via Enter
@@ -2293,7 +2322,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         harness.run();
 
         harness
-            .get_by_label("PR actions: Fast Auth Hotfix")
+            .get_by_label("Mission actions: Fast Auth Hotfix")
             .click();
         harness.run();
         harness
@@ -2397,30 +2426,30 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     harness.get_by_label(done_label.as_str()).click();
     harness.run_steps(3);
     assert_eq!(harness.state().selected_mission_id, None);
-    assert_eq!(harness.query_all_by_label("No active PRs").count(), 2);
+    assert_eq!(harness.query_all_by_label("No active missions").count(), 2);
     assert!(
         harness
-            .query_by_label("All PRs are done. Start a new one or view Done in the sidebar.")
+            .query_by_label("All missions are done. Start a new one or view Done in the sidebar.")
             .is_some()
     );
     harness.check_accessibility();
 
-    // 4. Restarting with zero active PRs stays on the empty page instead of reopening a Done PR
+    // 4. Restarting with zero active missions stays on the empty page instead of reopening a Done mission
     let mut reloaded = new_test_harness(&tmp);
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, None);
-    assert_eq!(reloaded.query_all_by_label("No active PRs").count(), 2);
+    assert_eq!(reloaded.query_all_by_label("No active missions").count(), 2);
 
-    // 5. Creating a PR while Done PRs exist and deleting that last Active PR also shows the
-    //    empty page instead of falling back to a Done PR inside the Active filter.
-    reloaded.get_all_by_label("+ New PR").next().unwrap().click();
+    // 5. Creating a mission while Done missions exist and deleting that last Active mission also shows the
+    //    empty page instead of falling back to a Done mission inside the Active filter.
+    reloaded.get_all_by_label("+ New Mission").next().unwrap().click();
     reloaded.run();
     reloaded.get_by_label("Normal Mode").click();
     reloaded.run();
     assert!(reloaded.state().selected_mission_id.is_some());
     assert_eq!(reloaded.state().sidebar_filter, SidebarFilter::Active);
 
-    reloaded.get_by_label("PR actions: New PR").click();
+    reloaded.get_by_label("Mission actions: New Mission").click();
     reloaded.run();
     reloaded
         .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Delete")
@@ -2430,20 +2459,20 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, None);
     assert_eq!(reloaded.state().sidebar_filter, SidebarFilter::Active);
-    assert_eq!(reloaded.query_all_by_label("No active PRs").count(), 2);
+    assert_eq!(reloaded.query_all_by_label("No active missions").count(), 2);
     assert!(reloaded.query_by_label("Show").is_none());
 
-    // 6. Opening a Done PR and switching to the empty Active tab clearly labels the banner as
-    //    "Currently open (Done)" separated from the "No active PRs" empty state.
+    // 6. Opening a Done mission and switching to the empty Active tab clearly labels the banner as
+    //    "Currently open (Done)" separated from the "No active missions" empty state.
     reloaded.get_by_label("Done 3").click();
     reloaded.run();
     reloaded
-        .get_by_label("PR Review: Stripe webhook idempotency & replay guard (acme-api-rust, Done)")
+        .get_by_label("Mission: Stripe webhook idempotency & replay guard (acme-api-rust, Done)")
         .click();
     reloaded.run();
     reloaded.get_by_label("Active 0").click();
     reloaded.run();
     assert!(reloaded.query_by_label("Currently open (Done)").is_some());
-    assert!(reloaded.query_by_label("No active PRs").is_some());
+    assert!(reloaded.query_by_label("No active missions").is_some());
     reloaded.check_accessibility();
 }

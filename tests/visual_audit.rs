@@ -77,8 +77,8 @@ fn render_all_views_screenshots() {
     harness.get_by_label("Switch to SquadDeck").click();
     harness.run_steps(2);
 
-    // 1. Step 1: Select Repo (+ New PR -> Normal Mode)
-    harness.get_by_label("+ New PR").click();
+    // 1. Step 1: Select Repo (+ New Mission -> Normal Mode)
+    harness.get_by_label("+ New Mission").click();
     harness.run_steps(2);
     harness.get_by_label("Normal Mode").click();
     harness.run_steps(2);
@@ -151,7 +151,7 @@ fn render_all_views_screenshots() {
     save_shot(&mut harness, &out_dir, "04_my_repos.png");
 
     // 5. Templates
-    harness.get_by_label("Templates (5)").click();
+    harness.get_by_label("Templates (6)").click();
     harness.remove_cursor();
     save_shot(&mut harness, &out_dir, "05_my_templates.png");
 
