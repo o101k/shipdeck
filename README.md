@@ -36,6 +36,11 @@ Use the bottom of the left sidebar (or header/empty-state links) anytime to open
 cargo run --release
 ```
 
+To clear all local ShipDeck dev data (`ShipDeck-dev`) and start completely fresh while developing:
+```bash
+cargo run -- --fresh
+```
+
 ### Build a Native macOS `.app` Bundle
 ```bash
 ./scripts/bundle-macos.sh

@@ -763,3 +763,86 @@ fn legacy_populated_stores_including_blueprints_load_cleanly() {
     assert_eq!(loaded.blueprints, populated.blueprints);
     assert_eq!(loaded.missions, populated.missions);
 }
+
+#[test]
+fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
+    let missing_dir = std::env::temp_dir().join(format!("shipdeck_missing_{}", Uuid::new_v4()));
+    let missing_manager = StorageManager::with_root(&missing_dir);
+    missing_manager
+        .clear_all_data()
+        .expect("clearing non-existent root must be a no-op");
+
+    let tmp = TempDir::new("clear_all_data");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let tpl = sample_build_and_ship_template();
+    let repo = sample_rust_repo(Some(tpl.id));
+    let mut populated = AppData {
+        repos: vec![repo.clone()],
+        templates: vec![tpl.clone()],
+        blueprints: vec![SubagentBlueprint {
+            id: Uuid::new_v4(),
+            name: "Dev Agent".to_string(),
+            slug: "dev-agent".to_string(),
+            ..Default::default()
+        }],
+        missions: vec![Mission {
+            id: Uuid::new_v4(),
+            title: "In-progress Mission".to_string(),
+            repo_id: Some(repo.id),
+            template_id: Some(tpl.id),
+            ..Default::default()
+        }],
+        ..AppData::default()
+    };
+    populated.settings.theme = ThemeMode::Light;
+    populated.stats.cleared_today = 4;
+    populated.stats.streak_days = 3;
+
+    manager
+        .save_all(&populated)
+        .expect("save populated stores");
+
+    let missions_dir = tmp.path.join("missions");
+    fs::create_dir_all(&missions_dir).expect("create missions dir");
+    fs::write(missions_dir.join("2026-12-06-mission.md"), "# Old Mission\n")
+        .expect("write mission file");
+
+    let backup_dir = manager
+        .create_daily_backup_if_needed(Date::new(2026, 12, 6).unwrap())
+        .expect("create backup")
+        .expect("expected backup dir");
+    assert!(backup_dir.exists());
+
+    fs::write(tmp.path.join("repos.toml.bak.12345"), "corrupt backup").expect("write bak");
+    fs::write(tmp.path.join(".missions.toml.abc.tmp"), "partial tmp").expect("write tmp");
+    fs::write(manager.missions_lock_path(), "pid=1\n").expect("write lock");
+
+    let unrelated = tmp.path.join("unrelated.txt");
+    fs::write(&unrelated, "keep me").expect("write unrelated file");
+
+    manager.clear_all_data().expect("clear all shipdeck data");
+
+    assert!(!manager.settings_path().exists());
+    assert!(!manager.stats_path().exists());
+    assert!(!manager.repos_path().exists());
+    assert!(!manager.templates_path().exists());
+    assert!(!manager.blueprints_path().exists());
+    assert!(!manager.missions_index_path().exists());
+    assert!(!manager.missions_lock_path().exists());
+    assert!(!missions_dir.exists());
+    assert!(!manager.backups_dir().exists());
+    assert!(!tmp.path.join("repos.toml.bak.12345").exists());
+    assert!(!tmp.path.join(".missions.toml.abc.tmp").exists());
+    assert_eq!(fs::read_to_string(&unrelated).expect("read unrelated"), "keep me");
+
+    let (fresh, warnings) = manager.load_or_seed().expect("reload after fresh clear");
+    assert!(warnings.is_empty());
+    assert_eq!(fresh, AppData::default());
+    assert_eq!(fresh.settings.theme, ThemeMode::Dark);
+    assert_eq!(fresh.stats.cleared_today, 0);
+    assert!(fresh.repos.is_empty());
+    assert!(fresh.templates.is_empty());
+    assert!(fresh.blueprints.is_empty());
+    assert!(fresh.missions.is_empty());
+}
