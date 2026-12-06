@@ -38,8 +38,6 @@ fn fx_step(
     badge: &str,
     wave: u8,
     stage_kind: StageKind,
-    model_hint: ModelHint,
-    can_edit_files: bool,
 ) -> SubagentStep {
     SubagentStep {
         id,
@@ -50,13 +48,13 @@ fn fx_step(
         accent_hex: "#7C5CFF".to_string(),
         wave,
         stage_kind,
-        model_hint,
+        model_hint: ModelHint::Balanced,
         model_name: String::new(),
         effort: String::new(),
         objective: format!("Perform {name} work in {{{{REPO_NAME}}}}."),
         output_contract: "Concise report with file:line proof.".to_string(),
         guardrails: "Verify directly in source.".to_string(),
-        can_edit_files,
+        can_edit_files: false,
         max_iterations: 1,
     }
 }
@@ -80,8 +78,6 @@ fn sample_fixture_app_data() -> AppData {
                     "PLAN",
                     1,
                     StageKind::Sequential,
-                    ModelHint::DeepReason,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(6, 2),
@@ -90,8 +86,6 @@ fn sample_fixture_app_data() -> AppData {
                     "IMPL",
                     2,
                     StageKind::Sequential,
-                    ModelHint::Balanced,
-                    true,
                 ),
                 fx_step(
                     fx_step_id(6, 3),
@@ -100,8 +94,6 @@ fn sample_fixture_app_data() -> AppData {
                     "GATE",
                     3,
                     StageKind::VerifierLoop,
-                    ModelHint::Balanced,
-                    false,
                 ),
             ],
             final_output_contract: "Implementation summary + verification ledger.".to_string(),
@@ -115,16 +107,19 @@ fn sample_fixture_app_data() -> AppData {
             category: "Review".to_string(),
             orchestrator_system_directive: "Audit changes in {{REPO_NAME}}.".to_string(),
             steps: vec![
-                fx_step(
-                    fx_step_id(1, 1),
-                    "Diff Cartographer",
-                    "Blast Radius Mapper",
-                    "DIFF",
-                    1,
-                    StageKind::Parallel,
-                    ModelHint::FastScout,
-                    false,
-                ),
+                SubagentStep {
+                    objective:
+                        "Auto-detect the current branch/diff in {{REPO_NAME}} and map the blast radius."
+                            .to_string(),
+                    ..fx_step(
+                        fx_step_id(1, 1),
+                        "Diff Cartographer",
+                        "Blast Radius Mapper",
+                        "DIFF",
+                        1,
+                        StageKind::Parallel,
+                    )
+                },
                 fx_step(
                     fx_step_id(1, 2),
                     "Security & Auth Auditor",
@@ -132,8 +127,6 @@ fn sample_fixture_app_data() -> AppData {
                     "SEC",
                     1,
                     StageKind::Parallel,
-                    ModelHint::DeepReason,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(1, 3),
@@ -142,8 +135,6 @@ fn sample_fixture_app_data() -> AppData {
                     "TEST",
                     1,
                     StageKind::Parallel,
-                    ModelHint::Balanced,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(1, 4),
@@ -152,8 +143,6 @@ fn sample_fixture_app_data() -> AppData {
                     "RISK",
                     2,
                     StageKind::Sequential,
-                    ModelHint::DeepReason,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(1, 5),
@@ -162,8 +151,6 @@ fn sample_fixture_app_data() -> AppData {
                     "GATE",
                     3,
                     StageKind::VerifierLoop,
-                    ModelHint::Balanced,
-                    false,
                 ),
             ],
             final_output_contract: "Executive ship verdict + findings table.".to_string(),
@@ -184,8 +171,6 @@ fn sample_fixture_app_data() -> AppData {
                     "REPRO",
                     1,
                     StageKind::Sequential,
-                    ModelHint::DeepReason,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(2, 2),
@@ -194,8 +179,6 @@ fn sample_fixture_app_data() -> AppData {
                     "PATCH",
                     2,
                     StageKind::Sequential,
-                    ModelHint::Balanced,
-                    true,
                 ),
                 fx_step(
                     fx_step_id(2, 3),
@@ -204,8 +187,6 @@ fn sample_fixture_app_data() -> AppData {
                     "VRFY",
                     3,
                     StageKind::VerifierLoop,
-                    ModelHint::Balanced,
-                    false,
                 ),
             ],
             final_output_contract: "Root cause + minimal fix + regression test proof.".to_string(),
@@ -226,8 +207,6 @@ fn sample_fixture_app_data() -> AppData {
                     "SPEC",
                     1,
                     StageKind::Parallel,
-                    ModelHint::DeepReason,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(3, 2),
@@ -236,8 +215,6 @@ fn sample_fixture_app_data() -> AppData {
                     "GATE",
                     2,
                     StageKind::VerifierLoop,
-                    ModelHint::Balanced,
-                    false,
                 ),
             ],
             final_output_contract: "Requirements matrix + checks.".to_string(),
@@ -258,8 +235,6 @@ fn sample_fixture_app_data() -> AppData {
                     "FAST",
                     1,
                     StageKind::Parallel,
-                    ModelHint::FastScout,
-                    false,
                 ),
             ],
             final_output_contract: "Concise sanity verdict.".to_string(),
@@ -280,8 +255,6 @@ fn sample_fixture_app_data() -> AppData {
                     "DB",
                     1,
                     StageKind::Parallel,
-                    ModelHint::DeepReason,
-                    false,
                 ),
                 fx_step(
                     fx_step_id(5, 2),
@@ -290,8 +263,6 @@ fn sample_fixture_app_data() -> AppData {
                     "GATE",
                     2,
                     StageKind::VerifierLoop,
-                    ModelHint::Balanced,
-                    false,
                 ),
             ],
             final_output_contract: "Architecture verdict.".to_string(),

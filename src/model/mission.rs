@@ -377,25 +377,14 @@ impl Mission {
     /// selects it as the active template, and returns its ID.
     pub fn add_new_local_template(&mut self, name: String, description: String) -> Uuid {
         let id = Uuid::new_v4();
-        let trimmed_name = name.trim();
-        let resolved_name = if trimmed_name.is_empty() {
-            let n = self.local_templates.len() + 1;
-            if n == 1 {
-                "Custom Squad".to_string()
-            } else {
-                format!("Custom Squad {n}")
-            }
-        } else {
-            trimmed_name.to_string()
-        };
-        let trimmed_desc = description.trim();
-        let resolved_desc = if trimmed_desc.is_empty() {
-            "Custom agent squad scoped to this mission.".to_string()
-        } else {
-            trimmed_desc.to_string()
-        };
+        let resolved_name = name.trim().to_string();
+        let resolved_desc = description.trim().to_string();
         let short_id = &id.to_string()[..5];
-        let slug_base = slugify_template_name(&resolved_name);
+        let slug_base = slugify_template_name(if resolved_name.is_empty() {
+            "mission-squad"
+        } else {
+            &resolved_name
+        });
         let tpl = OrchestrationTemplate {
             id,
             name: resolved_name,
