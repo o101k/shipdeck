@@ -11,13 +11,13 @@ From the **Apps** launcher (and top bar switcher), ShipDeck hosts:
 
 ## How SquadDeck Works — 3 Simple Steps
 
-Open **SquadDeck** inside ShipDeck and follow the calm 2-pane guided workflow (or pick **Fast Mode** for an inline, self-contained mission):
+Open **SquadDeck** inside ShipDeck (it starts cleanly with zero boilerplate sample repos, templates, or missions) and follow the calm 2-pane guided workflow (or pick **Fast Mode** for an inline, self-contained mission):
 
-1. **Step 1 — Pick Repo**: Click one of your repositories to jump straight to planning (or click `+ Add Repo` with just a name and optional plain-English verification notes).
-2. **Step 2 — Squad & Plan**: Pick an orchestration template (or create a mission-specific squad), optionally mute or customize individual subagents, tap extra focus areas (`+ Write Tests`, `+ Security Scan`, `+ Edge Cases`, etc.), and add any requirements or checks. Your agent auto-detects the active branch, repo context, and any changes directly from the workspace.
+1. **Step 1 — Pick Repo**: Click one of your saved repositories to jump straight to planning, click `+ Add Repo` with just a name and optional plain-English verification notes, or use **Manage Repos** to configure full repository defaults.
+2. **Step 2 — Squad & Plan**: Pick a **Reusable Template** (or click `+ New Reusable Template` to build one in **Templates**), create a **Mission-Only Squad** (`+ Custom Squad for This Mission` / `+ New Mission Squad`), customize or fork agents for the current mission (`Save as Template` promotes a mission squad anytime), tap focus chips (`+ Write Tests`, `+ Security Scan`, `+ Edge Cases`, etc.), and add requirements or checks. Your agent auto-detects the active branch, repo context, and any changes directly from the workspace.
 3. **Step 3 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short`, `Full`, or `.md File`), and click **Copy Prompt** to save the `.md` playbook and copy the prompt to your clipboard.
 
-Use the bottom of the left sidebar anytime to open **Repos** (repo settings, plain-English verification guidance, `AGENTS.md` export) or **Templates** (reorder waves, edit agent instructions, add preset or custom agents).
+Use the bottom of the left sidebar (or header/empty-state links) anytime to open **Repos** (repo settings, plain-English verification guidance, `AGENTS.md` export) or **Templates** (reorder waves, edit directives and agent instructions, add custom agents).
 
 ## Highlights
 

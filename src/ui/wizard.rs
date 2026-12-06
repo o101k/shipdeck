@@ -130,6 +130,11 @@ pub struct WizardActions {
     pub copy_file_path: bool,
     pub toggle_done: Option<Pos2>,
     pub start_next_pr: bool,
+    pub open_repos: bool,
+    pub open_templates: bool,
+    pub create_new_template: bool,
+    pub edit_template: Option<Uuid>,
+    pub save_local_as_template: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -144,6 +149,11 @@ impl WizardActions {
             copy_file_path: false,
             toggle_done: None,
             start_next_pr: false,
+            open_repos: false,
+            open_templates: false,
+            create_new_template: false,
+            edit_template: None,
+            save_local_as_template: None,
             request_delete: None,
         }
     }
@@ -174,7 +184,10 @@ pub fn render_wizard(
                 "Select a mission from the sidebar or start a new one.",
             )
         } else if data.missions.is_empty() {
-            ("No active missions", "Start a new mission to get going.")
+            (
+                "No active missions",
+                "Start a new mission directly in Fast Mode, or set up saved Repos and reusable Templates first.",
+            )
         } else {
             (
                 "No active missions",
@@ -195,16 +208,45 @@ pub fn render_wizard(
                 ui.label(RichText::new(message).size(12.5).color(tokens.text_muted));
                 ui.add_space(14.0);
                 let start_resp = ui.add(
-                    StyledButton::new(tokens, "+ New Mission", ButtonTone::Primary)
+                    StyledButton::new(tokens, "Start a Mission", ButtonTone::Primary)
                         .font_size(13.5)
                         .strong()
                         .corner_radius(9)
-                        .min_size(egui::vec2(140.0, 36.0)),
+                        .min_size(egui::vec2(150.0, 36.0)),
                 );
                 claim_form_entry_focus(ui, &start_resp);
                 if start_resp.clicked() {
                     actions.start_next_pr = true;
                 }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let avail = ui.available_width();
+                    let est_w = 240.0;
+                    if avail > est_w {
+                        ui.add_space((avail - est_w) * 0.5);
+                    }
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "Manage Repos", ButtonTone::Ghost)
+                                .font_size(11.5)
+                                .corner_radius(7),
+                        )
+                        .clicked()
+                    {
+                        actions.open_repos = true;
+                    }
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "Manage Templates", ButtonTone::Ghost)
+                                .font_size(11.5)
+                                .corner_radius(7),
+                        )
+                        .clicked()
+                    {
+                        actions.open_templates = true;
+                    }
+                });
                 ui.add_space(12.0);
             });
         });
@@ -533,16 +575,43 @@ fn render_step1_repo(
 
     section_card(ui, tokens, |ui| {
         ui.add_space(2.0);
-        ui.label(
-            RichText::new("Select Repo")
-                .size(18.0)
-                .family(super::theme::semibold_family())
-                .color(tokens.text_primary),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Select Repo")
+                    .size(18.0)
+                    .family(super::theme::semibold_family())
+                    .color(tokens.text_primary),
+            );
+            right_aligned_horizontal(ui, "wizard_step1_repo_hdr_actions", |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Manage Repos", ButtonTone::Ghost)
+                            .font_size(11.5)
+                            .corner_radius(7)
+                            .padding(egui::vec2(8.0, 4.0)),
+                    )
+                    .on_hover_text("Configure repo defaults, paths, and verification commands")
+                    .clicked()
+                {
+                    actions.open_repos = true;
+                }
+            });
+        });
         ui.add_space(12.0);
 
         let selected_repo_id = data.missions[m_idx].repo_id;
         let repos_snapshot = data.repos.clone();
+
+        if repos_snapshot.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No saved repos yet. Add one below (or use Manage Repos) — each saved repo can also set a default template.",
+                )
+                .size(12.5)
+                .color(tokens.text_secondary),
+            );
+            ui.add_space(10.0);
+        }
 
         // 2-column grid of clickable Repo Cards
         for (pair_idx, pair) in repos_snapshot.chunks(2).enumerate() {
@@ -550,6 +619,11 @@ fn render_step1_repo(
                 for (col_idx, repo) in pair.iter().enumerate() {
                     let ui = &mut cols[col_idx];
                     let is_selected = selected_repo_id == Some(repo.id);
+                    let repo_display_name = if repo.name.trim().is_empty() {
+                        "Untitled Repo"
+                    } else {
+                        repo.name.trim()
+                    };
                     let card_resp = interactive_card(
                         ui,
                         tokens,
@@ -558,11 +632,11 @@ fn render_step1_repo(
                             .corner_radius(10)
                             .inner_margin(Margin::same(12))
                             .selected_stroke_width(1.6),
-                        &format!("Select Repo: {}", repo.name),
+                        &format!("Select Repo: {repo_display_name}"),
                         |ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&repo.name)
+                                    RichText::new(repo_display_name)
                                         .size(14.0)
                                         .strong()
                                         .color(tokens.text_primary),
@@ -1003,7 +1077,8 @@ fn render_step2_checks(
         );
         ui.add_space(10.0);
 
-        // 1. Squad + "+ New Mission Squad" action
+        // 1. Squad selector + clear distinction between Reusable Templates and Mission-Only Squads
+        let has_any_squad = !templates_snapshot.is_empty() || !mission.local_templates.is_empty();
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Squad")
@@ -1012,20 +1087,35 @@ fn render_step2_checks(
                     .color(tokens.text_secondary),
             );
             right_aligned_horizontal(ui, "wizard_step2_tpl_header_actions", |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if ui
                     .add(
-                        StyledButton::new(
-                            tokens,
-                            "+ New Mission Squad",
-                            ButtonTone::SoftAccent(tokens.accent_mint),
-                        )
-                        .font_size(11.5)
-                        .strong()
-                        .corner_radius(7)
-                        .padding(egui::vec2(9.0, 4.0)),
+                        StyledButton::new(tokens, "Manage Templates", ButtonTone::Ghost)
+                            .font_size(11.5)
+                            .corner_radius(7)
+                            .padding(egui::vec2(8.0, 4.0)),
                     )
-                    .on_hover_text("New squad for this mission only")
+                    .on_hover_text("Create or edit reusable templates shared across missions")
                     .clicked()
+                {
+                    actions.open_templates = true;
+                }
+
+                if has_any_squad
+                    && ui
+                        .add(
+                            StyledButton::new(
+                                tokens,
+                                "+ New Mission Squad",
+                                ButtonTone::SoftAccent(tokens.accent_mint),
+                            )
+                            .font_size(11.5)
+                            .strong()
+                            .corner_radius(7)
+                            .padding(egui::vec2(9.0, 4.0)),
+                        )
+                        .on_hover_text("Create a one-off squad scoped to this mission only")
+                        .clicked()
                 {
                     mission.add_new_local_template(String::new(), String::new());
                     state.reset_step2_editors();
@@ -1039,12 +1129,96 @@ fn render_step2_checks(
         });
         ui.add_space(6.0);
 
+        if !has_any_squad {
+            Frame::new()
+                .fill(tokens.bg_input)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new("No squad selected yet")
+                            .size(13.5)
+                            .strong()
+                            .color(tokens.text_primary),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Create a Reusable Template to share agents across future missions and repos, or add a Mission-Only Squad just for this mission.",
+                        )
+                        .size(12.0)
+                        .color(tokens.text_secondary),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                        let new_tpl_resp = ui.add(
+                            StyledButton::new(
+                                tokens,
+                                "+ New Reusable Template",
+                                ButtonTone::Primary,
+                            )
+                            .font_size(12.0)
+                            .strong()
+                            .corner_radius(7)
+                            .padding(egui::vec2(10.0, 5.0)),
+                        );
+                        claim_form_entry_focus(ui, &new_tpl_resp);
+                        if new_tpl_resp.clicked() {
+                            actions.create_new_template = true;
+                        }
+
+                        if ui
+                            .add(
+                                StyledButton::new(
+                                    tokens,
+                                    "+ Custom Squad for This Mission",
+                                    ButtonTone::SoftAccent(tokens.accent_mint),
+                                )
+                                .font_size(12.0)
+                                .strong()
+                                .corner_radius(7)
+                                .padding(egui::vec2(10.0, 5.0)),
+                            )
+                            .clicked()
+                        {
+                            mission.add_new_local_template(String::new(), String::new());
+                            state.reset_step2_editors();
+                            state.customize_subagents_open = false;
+                            state.pr_squad_editor_open = true;
+                            request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_NAME);
+                            actions.dirty = true;
+                            actions.toast =
+                                Some(("Created mission squad".to_string(), tokens.accent_mint));
+                        }
+                    });
+                });
+            ui.add_space(4.0);
+        }
+
+        if !templates_snapshot.is_empty() {
+            ui.label(
+                RichText::new("Reusable Templates (shared across missions)")
+                    .size(11.5)
+                    .strong()
+                    .color(tokens.text_secondary),
+            );
+            ui.add_space(4.0);
+        }
+
         for (pair_idx, pair) in templates_snapshot.chunks(2).enumerate() {
             ui.columns(2, |cols| {
                 for (col_idx, tpl) in pair.iter().enumerate() {
                     let ui = &mut cols[col_idx];
                     let is_selected = mission.template_id == Some(tpl.id);
                     let has_custom = mission.has_template_customization_for(tpl);
+                    let tpl_name = if tpl.name.trim().is_empty() {
+                        "Untitled Template"
+                    } else {
+                        tpl.name.trim()
+                    };
                     let card_resp = interactive_card(
                         ui,
                         tokens,
@@ -1052,12 +1226,12 @@ fn render_step2_checks(
                             .selected(is_selected)
                             .corner_radius(10)
                             .inner_margin(Margin::symmetric(11, 8)),
-                        &format!("Select Template: {}", tpl.name),
+                        &format!("Select Template: {tpl_name}"),
                         |ui| {
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&tpl.name)
+                                        RichText::new(tpl_name)
                                             .size(13.0)
                                             .strong()
                                             .color(tokens.text_primary),
@@ -1084,16 +1258,18 @@ fn render_step2_checks(
                                     },
                                 );
                             });
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&tpl.description)
-                                        .size(11.0)
-                                        .color(tokens.text_muted),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
+                            if !tpl.description.trim().is_empty() {
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&tpl.description)
+                                            .size(11.0)
+                                            .color(tokens.text_muted),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            }
                         },
                     );
                     if pair_idx == 0 && col_idx == 0 {
@@ -1114,7 +1290,7 @@ fn render_step2_checks(
         if !mission.local_templates.is_empty() {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Mission Squads")
+                RichText::new("Mission Squads (This Mission Only)")
                     .size(11.5)
                     .strong()
                     .color(tokens.accent_mint),
@@ -1125,7 +1301,7 @@ fn render_step2_checks(
                 .iter()
                 .map(|t| (t.id, t.name.clone(), t.description.clone(), t.steps.len()))
                 .collect();
-            for pair in local_cards.chunks(2) {
+            for (pair_idx, pair) in local_cards.chunks(2).enumerate() {
                 ui.columns(2, |cols| {
                     for (col_idx, (id, name, desc, step_count)) in pair.iter().enumerate() {
                         let ui = &mut cols[col_idx];
@@ -1185,6 +1361,9 @@ fn render_step2_checks(
                                 }
                             },
                         );
+                        if templates_snapshot.is_empty() && pair_idx == 0 && col_idx == 0 {
+                            claim_form_entry_focus(ui, &card_resp);
+                        }
                         if card_resp.clicked() && mission.template_id != Some(*id) {
                             mission.template_id = Some(*id);
                             state.reset_step2_editors();
@@ -1255,6 +1434,23 @@ fn render_step2_checks(
                 }
 
                 right_aligned_horizontal(ui, ("wizard_pr_squad_bar_actions", local_id), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .add(
+                            StyledButton::new(
+                                tokens,
+                                "Save as Template",
+                                ButtonTone::SoftAccent(tokens.accent_primary),
+                            )
+                            .font_size(11.0)
+                            .corner_radius(6)
+                            .padding(egui::vec2(8.0, 4.0)),
+                        )
+                        .on_hover_text("Promote this mission squad into a reusable template")
+                        .clicked()
+                    {
+                        actions.save_local_as_template = Some(local_id);
+                    }
                     if ui
                         .add(
                             StyledButton::new(tokens, "Duplicate", ButtonTone::Secondary)
@@ -1415,7 +1611,8 @@ fn render_step2_checks(
                                 &StepListConfig {
                                     id_prefix: PR_SQUAD_STEP_ID_PREFIX,
                                     focus_slot_agent_name: FOCUS_SLOT_PR_SQUAD_AGENT_NAME,
-                                    empty_message: "No agents yet.",
+                                    empty_message:
+                                        "No agents in this mission squad yet. Click + Add Agent below.",
                                 },
                             );
                             if step_outcome.dirty {
@@ -1572,10 +1769,10 @@ fn render_step2_checks(
                 .count();
             let step_custom_count = mission.customized_step_count(tpl);
             let toggle_text = match (muted_count, step_custom_count) {
-                (0, 0) => format!("Subagents {arrow}"),
-                (m, 0) => format!("Subagents ({m} off) {arrow}"),
-                (0, c) => format!("Subagents ({c} edited) {arrow}"),
-                (m, c) => format!("Subagents ({m} off, {c} edited) {arrow}"),
+                (0, 0) => format!("Customize for This Mission {arrow}"),
+                (m, 0) => format!("Customize for This Mission ({m} off) {arrow}"),
+                (0, c) => format!("Customize for This Mission ({c} edited) {arrow}"),
+                (m, c) => format!("Customize for This Mission ({m} off, {c} edited) {arrow}"),
             };
 
             let mut fork_squad_now = false;
@@ -1601,6 +1798,19 @@ fn render_step2_checks(
                 }
 
                 right_aligned_horizontal(ui, ("wizard_generic_tpl_actions", tpl.id), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "Edit Template", ButtonTone::Secondary)
+                                .font_size(11.0)
+                                .corner_radius(6)
+                                .padding(egui::vec2(8.0, 4.0)),
+                        )
+                        .on_hover_text("Edit this shared template in Templates")
+                        .clicked()
+                    {
+                        actions.edit_template = Some(tpl.id);
+                    }
                     if ui
                         .add(
                             StyledButton::new(
@@ -1616,6 +1826,21 @@ fn render_step2_checks(
                         .clicked()
                     {
                         fork_squad_now = true;
+                    }
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "Clear Squad", ButtonTone::Ghost)
+                                .font_size(11.0)
+                                .corner_radius(6)
+                                .padding(egui::vec2(7.0, 4.0)),
+                        )
+                        .on_hover_text("Detach template from this mission")
+                        .clicked()
+                    {
+                        mission.template_id = None;
+                        state.customize_subagents_open = false;
+                        state.expanded_step_note = None;
+                        actions.dirty = true;
                     }
                 });
             });
@@ -1633,6 +1858,16 @@ fn render_step2_checks(
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
+                            if tpl.steps.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "This template has no agents yet. Use Edit Template to add reusable agents, or add an agent for this mission below.",
+                                    )
+                                    .size(12.0)
+                                    .color(tokens.text_secondary),
+                                );
+                                ui.add_space(4.0);
+                            }
                             for (step_idx, step) in tpl.steps.iter().enumerate() {
                                 let is_muted = mission.disabled_step_ids.contains(&step.id);
                                 let has_step_custom =
@@ -1983,6 +2218,13 @@ fn render_step2_checks(
                                 ) {
                                     fork_with_step = Some(added);
                                 }
+                                ui.label(
+                                    RichText::new(
+                                        "Adding an agent clones this template into a mission-only squad.",
+                                    )
+                                    .size(11.0)
+                                    .color(tokens.text_muted),
+                                );
                             });
                         });
                 },
@@ -2031,13 +2273,10 @@ fn render_step2_checks(
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
-            for (chip_idx, chip) in chips_catalog.iter().enumerate() {
+            for chip in chips_catalog {
                 let active = mission.active_chip_ids.contains(&chip.id);
                 let chip_resp = pill_chip(ui, tokens, &chip.label, active, tokens.accent_primary)
                     .on_hover_text(&chip.prompt_injection);
-                if templates_snapshot.is_empty() && chip_idx == 0 {
-                    claim_form_entry_focus(ui, &chip_resp);
-                }
                 if chip_resp.clicked() {
                     if active {
                         mission.active_chip_ids.retain(|id| id != &chip.id);
@@ -2137,7 +2376,7 @@ fn render_step2_fast_checks(
 
         ui.add_space(12.0);
 
-        // 2. Define Agents directly inside this PR (always open — zero preset links)
+        // 2. Define Agents directly inside this mission (always open — zero template links)
         if state.expanded_local_step_id.is_some()
             && state.editing_extra_check_idx.is_none()
             && consume_escape_in_workspace(ui)
@@ -2146,34 +2385,12 @@ fn render_step2_fast_checks(
             restore_focus_id(ui.ctx(), step_edit_btn_id(PR_SQUAD_STEP_ID_PREFIX, exp_id));
         }
 
-        let mut add_fast_agent_now = false;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Agents")
-                    .size(12.5)
-                    .strong()
-                    .color(tokens.text_secondary),
-            );
-            right_aligned_horizontal(ui, ("wizard_fast_agents_hdr_actions", local_id), |ui| {
-                if ui
-                    .add(
-                        StyledButton::new(
-                            tokens,
-                            "+ Add Agent",
-                            ButtonTone::SoftAccent(tokens.accent_mint),
-                        )
-                        .font_size(11.5)
-                        .strong()
-                        .corner_radius(7)
-                        .padding(egui::vec2(9.0, 4.0)),
-                    )
-                    .on_hover_text("Add agent for this mission")
-                    .clicked()
-                {
-                    add_fast_agent_now = true;
-                }
-            });
-        });
+        ui.label(
+            RichText::new("Agents (This Mission Only)")
+                .size(12.5)
+                .strong()
+                .color(tokens.text_secondary),
+        );
         ui.add_space(6.0);
 
         Frame::new()
@@ -2208,7 +2425,7 @@ fn render_step2_fast_checks(
                     &StepListConfig {
                         id_prefix: PR_SQUAD_STEP_ID_PREFIX,
                         focus_slot_agent_name: FOCUS_SLOT_PR_SQUAD_AGENT_NAME,
-                        empty_message: "No agents yet.",
+                        empty_message: "No agents yet. Click + Add Agent below to add an agent for this mission.",
                     },
                 );
                 if step_outcome.dirty {
@@ -2233,17 +2450,6 @@ fn render_step2_fast_checks(
                     actions.toast = Some(toast);
                 }
 
-                if add_fast_agent_now {
-                    let next_wave =
-                        local_tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;
-                    let new_step = make_fast_step(next_wave);
-                    state.expanded_local_step_id = Some(new_step.id);
-                    state.local_step_advanced_open = false;
-                    request_focus_slot(ui.ctx(), FOCUS_SLOT_PR_SQUAD_AGENT_NAME);
-                    local_tpl.steps.push(new_step);
-                    actions.dirty = true;
-                }
-
                 ui.add_space(6.0);
                 let dir_arrow = if state.local_squad_directive_open {
                     "^"
@@ -2251,15 +2457,15 @@ fn render_step2_fast_checks(
                     "v"
                 };
                 ui.horizontal(|ui| {
-                    if !local_tpl.steps.is_empty()
-                        && ui
-                            .add(
-                                StyledButton::new(tokens, "+ Add Agent", ButtonTone::Secondary)
-                                    .font_size(11.5)
-                                    .corner_radius(6)
-                                    .padding(egui::vec2(8.0, 4.0)),
-                            )
-                            .clicked()
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, "+ Add Agent", ButtonTone::Secondary)
+                                .font_size(11.5)
+                                .corner_radius(6)
+                                .padding(egui::vec2(8.0, 4.0)),
+                        )
+                        .on_hover_text("Add agent for this mission")
+                        .clicked()
                     {
                         let next_wave =
                             local_tpl.steps.iter().map(|s| s.wave).max().unwrap_or(0) + 1;

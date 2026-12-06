@@ -6,12 +6,416 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use uuid::Uuid;
 
 use shipdeck::app::MainView;
-use shipdeck::model::{AutonomyLevel, MissionMode, MissionStatus, OutputTab, ThemeMode};
-use shipdeck::presets::templates::{TPL_BUGFIX_HUNTER, TPL_DEEP_PR_REVIEW};
-use shipdeck::storage::StorageManager;
+use shipdeck::model::{
+    AutonomyLevel, DispatchStyle, Mission, MissionMode, MissionStatus, ModelHint,
+    OrchestrationTemplate, OutputTab, RepoCommands, RepoProfile, RepoVar, StageKind,
+    SubagentStep, ThemeMode,
+};
+use shipdeck::storage::{AppData, StorageManager};
 use shipdeck::ui::left_rail::SidebarFilter;
 use shipdeck::ui::wizard::WizardStep;
 use shipdeck::{ActiveApp, ShipDeckApp};
+
+const REPO_ACME_API_RUST: Uuid = Uuid::from_u128(0x0000_0002_0000_4000_8000_0000_0000_0001);
+const REPO_PULSE_WEB_APP: Uuid = Uuid::from_u128(0x0000_0002_0000_4000_8000_0000_0000_0002);
+const REPO_INFRA_K8S_GITOPS: Uuid = Uuid::from_u128(0x0000_0002_0000_4000_8000_0000_0000_0003);
+
+const TPL_DEEP_PR_REVIEW: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0001);
+const TPL_BUGFIX_HUNTER: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0002);
+const TPL_FEATURE_VERIFICATION: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0003);
+const TPL_QUICK_SANITY: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0004);
+const TPL_REFACTOR_GUARD: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0005);
+const TPL_BUILD_AND_SHIP: Uuid = Uuid::from_u128(0x0000_0003_0000_4000_8000_0000_0000_0006);
+
+fn fx_step_id(tpl_idx: u128, step_idx: u128) -> Uuid {
+    Uuid::from_u128(0x0000_0004_0000_4000_8000_0000_0000_0000 | (tpl_idx << 8) | step_idx)
+}
+
+fn fx_step(
+    id: Uuid,
+    name: &str,
+    role: &str,
+    badge: &str,
+    wave: u8,
+    stage_kind: StageKind,
+    model_hint: ModelHint,
+    can_edit_files: bool,
+) -> SubagentStep {
+    SubagentStep {
+        id,
+        blueprint_id: None,
+        name: name.to_string(),
+        role: role.to_string(),
+        badge_code: badge.to_string(),
+        accent_hex: "#7C5CFF".to_string(),
+        wave,
+        stage_kind,
+        model_hint,
+        model_name: String::new(),
+        effort: String::new(),
+        objective: format!("Perform {name} work in {{{{REPO_NAME}}}}."),
+        output_contract: "Concise report with file:line proof.".to_string(),
+        guardrails: "Verify directly in source.".to_string(),
+        can_edit_files,
+        max_iterations: 1,
+    }
+}
+
+fn sample_fixture_app_data() -> AppData {
+    let now = jiff::Timestamp::now();
+    let templates = vec![
+        OrchestrationTemplate {
+            id: TPL_BUILD_AND_SHIP,
+            name: "Plan, Build & Verify".to_string(),
+            slug: "plan-build-verify".to_string(),
+            description: "Codebase planner -> implementer -> verifier gate.".to_string(),
+            category: "Build".to_string(),
+            orchestrator_system_directive: "Plan, build, and verify work in {{REPO_NAME}}."
+                .to_string(),
+            steps: vec![
+                fx_step(
+                    fx_step_id(6, 1),
+                    "Codebase Planner",
+                    "Architecture & Task Planner",
+                    "PLAN",
+                    1,
+                    StageKind::Sequential,
+                    ModelHint::DeepReason,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(6, 2),
+                    "Feature Implementer",
+                    "Focused Code & Test Implementer",
+                    "IMPL",
+                    2,
+                    StageKind::Sequential,
+                    ModelHint::Balanced,
+                    true,
+                ),
+                fx_step(
+                    fx_step_id(6, 3),
+                    "Final Gate Verifier",
+                    "Build & Test Gatekeeper",
+                    "GATE",
+                    3,
+                    StageKind::VerifierLoop,
+                    ModelHint::Balanced,
+                    false,
+                ),
+            ],
+            final_output_contract: "Implementation summary + verification ledger.".to_string(),
+            is_sample: false,
+        },
+        OrchestrationTemplate {
+            id: TPL_DEEP_PR_REVIEW,
+            name: "Deep PR Review Squad".to_string(),
+            slug: "deep-pr-review".to_string(),
+            description: "Diff cartography, security audit, tests, risk lead -> gate.".to_string(),
+            category: "Review".to_string(),
+            orchestrator_system_directive: "Audit changes in {{REPO_NAME}}.".to_string(),
+            steps: vec![
+                fx_step(
+                    fx_step_id(1, 1),
+                    "Diff Cartographer",
+                    "Blast Radius Mapper",
+                    "DIFF",
+                    1,
+                    StageKind::Parallel,
+                    ModelHint::FastScout,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(1, 2),
+                    "Security & Auth Auditor",
+                    "Security Guard",
+                    "SEC",
+                    1,
+                    StageKind::Parallel,
+                    ModelHint::DeepReason,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(1, 3),
+                    "Test-Gap Scout",
+                    "Regression Coverage",
+                    "TEST",
+                    1,
+                    StageKind::Parallel,
+                    ModelHint::Balanced,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(1, 4),
+                    "Risk & Synthesis Lead",
+                    "Synthesis Lead",
+                    "RISK",
+                    2,
+                    StageKind::Sequential,
+                    ModelHint::DeepReason,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(1, 5),
+                    "Final Gate Verifier",
+                    "Verification Gate",
+                    "GATE",
+                    3,
+                    StageKind::VerifierLoop,
+                    ModelHint::Balanced,
+                    false,
+                ),
+            ],
+            final_output_contract: "Executive ship verdict + findings table.".to_string(),
+            is_sample: false,
+        },
+        OrchestrationTemplate {
+            id: TPL_BUGFIX_HUNTER,
+            name: "Bugfix & Regression Hunter".to_string(),
+            slug: "bugfix-hunter".to_string(),
+            description: "Repro tracer -> minimal patch + regression test -> verifier.".to_string(),
+            category: "Bugfix".to_string(),
+            orchestrator_system_directive: "Fix root cause cleanly in {{REPO_NAME}}.".to_string(),
+            steps: vec![
+                fx_step(
+                    fx_step_id(2, 1),
+                    "Repro & Root Cause Tracer",
+                    "Failure Localization",
+                    "REPRO",
+                    1,
+                    StageKind::Sequential,
+                    ModelHint::DeepReason,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(2, 2),
+                    "Minimal Patch & Regression Test Author",
+                    "Scoped Fix & Test",
+                    "PATCH",
+                    2,
+                    StageKind::Sequential,
+                    ModelHint::Balanced,
+                    true,
+                ),
+                fx_step(
+                    fx_step_id(2, 3),
+                    "Regression Verifier Loop",
+                    "Gate Verifier",
+                    "VRFY",
+                    3,
+                    StageKind::VerifierLoop,
+                    ModelHint::Balanced,
+                    false,
+                ),
+            ],
+            final_output_contract: "Root cause + minimal fix + regression test proof.".to_string(),
+            is_sample: false,
+        },
+        OrchestrationTemplate {
+            id: TPL_FEATURE_VERIFICATION,
+            name: "Feature Verification Loop".to_string(),
+            slug: "feature-verification".to_string(),
+            description: "Spec audit + integration tests -> verifier loop.".to_string(),
+            category: "Verification".to_string(),
+            orchestrator_system_directive: "Verify feature in {{REPO_NAME}}.".to_string(),
+            steps: vec![
+                fx_step(
+                    fx_step_id(3, 1),
+                    "Spec & Edge-Case Auditor",
+                    "Requirements Checker",
+                    "SPEC",
+                    1,
+                    StageKind::Parallel,
+                    ModelHint::DeepReason,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(3, 2),
+                    "Integration Verifier Loop",
+                    "Verification Gate",
+                    "GATE",
+                    2,
+                    StageKind::VerifierLoop,
+                    ModelHint::Balanced,
+                    false,
+                ),
+            ],
+            final_output_contract: "Requirements matrix + checks.".to_string(),
+            is_sample: false,
+        },
+        OrchestrationTemplate {
+            id: TPL_QUICK_SANITY,
+            name: "Quick 2-Min Sanity Check".to_string(),
+            slug: "quick-sanity".to_string(),
+            description: "Fast scout + lint & test check.".to_string(),
+            category: "Quick".to_string(),
+            orchestrator_system_directive: "Quick sanity pass in {{REPO_NAME}}.".to_string(),
+            steps: vec![
+                fx_step(
+                    fx_step_id(4, 1),
+                    "Fast Diff Scout",
+                    "Blocker Check",
+                    "FAST",
+                    1,
+                    StageKind::Parallel,
+                    ModelHint::FastScout,
+                    false,
+                ),
+            ],
+            final_output_contract: "Concise sanity verdict.".to_string(),
+            is_sample: false,
+        },
+        OrchestrationTemplate {
+            id: TPL_REFACTOR_GUARD,
+            name: "Refactor & Architecture Guard".to_string(),
+            slug: "refactor-architecture-guard".to_string(),
+            description: "Boundary & coupling check + perf/API audit.".to_string(),
+            category: "Architecture".to_string(),
+            orchestrator_system_directive: "Guard architecture in {{REPO_NAME}}.".to_string(),
+            steps: vec![
+                fx_step(
+                    fx_step_id(5, 1),
+                    "Boundary & Coupling Check",
+                    "Architecture Guard",
+                    "DB",
+                    1,
+                    StageKind::Parallel,
+                    ModelHint::DeepReason,
+                    false,
+                ),
+                fx_step(
+                    fx_step_id(5, 2),
+                    "Gate Verifier",
+                    "Build & Test Gatekeeper",
+                    "GATE",
+                    2,
+                    StageKind::VerifierLoop,
+                    ModelHint::Balanced,
+                    false,
+                ),
+            ],
+            final_output_contract: "Architecture verdict.".to_string(),
+            is_sample: false,
+        },
+    ];
+
+    let repos = vec![
+        RepoProfile {
+            id: REPO_ACME_API_RUST,
+            name: "acme-api-rust".to_string(),
+            slug: "acme-api-rust".to_string(),
+            remote_url: "https://github.com/org/acme-api-rust".to_string(),
+            tech_stack: vec![
+                "Rust".into(),
+                "Axum".into(),
+                "SQLx".into(),
+                "Postgres".into(),
+                "Tokio".into(),
+            ],
+            conventions: "Use typed domain errors with thiserror; never unwrap() in handlers."
+                .to_string(),
+            architecture_notes: "Hexagonal service layout under crates/.".to_string(),
+            sensitive_paths: vec![
+                "crates/api/src/routes/webhooks/".into(),
+                "crates/api/src/auth/".into(),
+                "migrations/".into(),
+            ],
+            verification_notes:
+                "Run the workspace test suite, linter, and build/type checks; verify webhook & migration changes carefully."
+                    .to_string(),
+            commands: RepoCommands::default(),
+            custom_vars: vec![
+                RepoVar {
+                    key: "SERVICE_PORT".to_string(),
+                    value: "8080".to_string(),
+                },
+                RepoVar {
+                    key: "DB_ENGINE".to_string(),
+                    value: "PostgreSQL 16".to_string(),
+                },
+            ],
+            default_template_id: Some(TPL_DEEP_PR_REVIEW),
+            ..Default::default()
+        },
+        RepoProfile {
+            id: REPO_PULSE_WEB_APP,
+            name: "pulse-web-app".to_string(),
+            slug: "pulse-web-app".to_string(),
+            tech_stack: vec!["TypeScript".into(), "React 19".into(), "Next.js".into()],
+            verification_notes: "Run unit tests, typecheck, and lint.".to_string(),
+            default_template_id: Some(TPL_BUILD_AND_SHIP),
+            ..Default::default()
+        },
+        RepoProfile {
+            id: REPO_INFRA_K8S_GITOPS,
+            name: "infra-k8s-gitops".to_string(),
+            slug: "infra-k8s-gitops".to_string(),
+            tech_stack: vec!["Kubernetes".into(), "Helm".into(), "Kustomize".into()],
+            verification_notes: "Validate Helm templates and Kubernetes manifests.".to_string(),
+            default_template_id: Some(TPL_REFACTOR_GUARD),
+            ..Default::default()
+        },
+    ];
+
+    let missions = vec![
+        Mission {
+            id: Uuid::from_u128(0x0000_0005_0000_4000_8000_0000_0000_0001),
+            title: "Stripe webhook idempotency & replay guard".to_string(),
+            repo_id: Some(REPO_ACME_API_RUST),
+            template_id: Some(TPL_DEEP_PR_REVIEW),
+            status: MissionStatus::Dispatched,
+            active_chip_ids: vec![
+                "security-scan".into(),
+                "edge-cases".into(),
+                "write-tests".into(),
+            ],
+            extra_checks: vec![
+                "Verify duplicate Stripe event_id returns 200 OK without double-crediting ledger."
+                    .to_string(),
+            ],
+            dispatch_style: DispatchStyle::StrictVerifier,
+            autonomy: AutonomyLevel::Strict,
+            mode: MissionMode::Normal,
+            created_at: now,
+            dispatched_at: Some(now),
+            ..Default::default()
+        },
+        Mission {
+            id: Uuid::from_u128(0x0000_0005_0000_4000_8000_0000_0000_0002),
+            title: "Accessible auth modal & keyboard focus trap".to_string(),
+            repo_id: Some(REPO_PULSE_WEB_APP),
+            template_id: Some(TPL_BUILD_AND_SHIP),
+            status: MissionStatus::Queued,
+            active_chip_ids: vec!["ui-ux-check".into(), "write-tests".into()],
+            dispatch_style: DispatchStyle::Concise,
+            autonomy: AutonomyLevel::Guided,
+            mode: MissionMode::Normal,
+            created_at: now,
+            ..Default::default()
+        },
+        Mission {
+            id: Uuid::from_u128(0x0000_0005_0000_4000_8000_0000_0000_0003),
+            title: "Staging-to-prod ingress rate-limit & PDB rollout".to_string(),
+            repo_id: Some(REPO_INFRA_K8S_GITOPS),
+            template_id: Some(TPL_REFACTOR_GUARD),
+            status: MissionStatus::Reviewing,
+            active_chip_ids: vec!["rollback-plan".into(), "migration-safety".into()],
+            dispatch_style: DispatchStyle::AutoFixAndVerify,
+            autonomy: AutonomyLevel::Guided,
+            mode: MissionMode::Normal,
+            created_at: now,
+            dispatched_at: Some(now),
+            ..Default::default()
+        },
+    ];
+
+    AppData {
+        repos,
+        templates,
+        missions,
+        ..AppData::default()
+    }
+}
 
 struct TempDir {
     path: PathBuf,
@@ -45,8 +449,28 @@ fn new_home_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
         )
 }
 
+fn new_clean_test_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
+    let storage = StorageManager::with_root(&tmp.path);
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::SquadDeck;
+    Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(
+            |ui, app| {
+                app.render_in_ui(ui);
+            },
+            app,
+        )
+}
+
 fn new_test_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
     let storage = StorageManager::with_root(&tmp.path);
+    if !storage.settings_path().exists() && !storage.missions_index_path().exists() {
+        storage
+            .save_all(&sample_fixture_app_data())
+            .expect("seed ui test fixture data");
+    }
     let mut app = ShipDeckApp::new(storage);
     app.active_app = ActiveApp::SquadDeck;
     Harness::builder()
@@ -161,11 +585,11 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
 
     // Expand subagent customization and turn one agent Off
     harness
-        .get_by_label("Subagents v")
+        .get_by_label("Customize for This Mission v")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Subagents v")
+        .get_by_label("Customize for This Mission v")
         .click();
     harness.run();
     harness
@@ -845,7 +1269,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this mission
     harness
-        .get_by_label("Subagents v")
+        .get_by_label("Customize for This Mission v")
         .click();
     harness.run();
     harness
@@ -1082,7 +1506,7 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
     harness.run();
 
     harness
-        .get_by_label("Subagents v")
+        .get_by_label("Customize for This Mission v")
         .click();
     harness.run();
     assert!(
@@ -1243,9 +1667,9 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
 
     // Add a custom agent directly inside the PR-only squad and configure its name & model
-    harness.get_by_label("+ Custom").scroll_to_me();
+    harness.get_by_label("+ Add Agent").scroll_to_me();
     harness.run();
-    harness.get_by_label("+ Custom").click();
+    harness.get_by_label("+ Add Agent").click();
     harness.run();
     assert!(harness.query_by_label("Agent").is_some());
 
@@ -1375,16 +1799,16 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         .click();
     harness.run();
     harness
-        .get_by_label("Subagents v")
+        .get_by_label("Customize for This Mission v")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Subagents v")
+        .get_by_label("Customize for This Mission v")
         .click();
     harness.run();
-    harness.get_by_label("+ Custom").scroll_to_me();
+    harness.get_by_label("+ Add Agent").scroll_to_me();
     harness.run();
-    harness.get_by_label("+ Custom").click();
+    harness.get_by_label("+ Add Agent").click();
     harness.run();
 
     {
@@ -1405,7 +1829,7 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
             .steps
             .len();
         assert_eq!(auto_forked.steps.len(), bugfix_base_steps + 1);
-        assert_eq!(auto_forked.steps.last().unwrap().name, "Custom Agent");
+        assert_eq!(auto_forked.steps.last().unwrap().name, "");
     }
 
     // 6. Delete the auto-forked mission-only squad via guarded Delete Mission Squad -> Delete
@@ -1971,6 +2395,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         );
         assert!(harness.query_by_label("+ Security Scan").is_none());
         assert!(harness.query_by_label("+ Preset v").is_none());
+        assert!(harness.query_by_label("+ Saved Agent v").is_none());
         assert!(
             harness.get_by_label("Add Requirement or Check").is_focused(),
             "Fast Mode Step 2 should immediately focus the requirements input"
@@ -2475,4 +2900,214 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     assert!(reloaded.query_by_label("Currently open (Done)").is_some());
     assert!(reloaded.query_by_label("No active missions").is_some());
     reloaded.check_accessibility();
+}
+
+#[test]
+fn clean_slate_startup_has_zero_boilerplate_and_allows_deleting_to_zero() {
+    let tmp = TempDir::new("clean_slate_zero");
+    let mut harness = new_clean_test_harness(&tmp);
+    harness.run();
+
+    assert!(harness.state().data.repos.is_empty());
+    assert!(harness.state().data.templates.is_empty());
+    assert!(harness.state().data.blueprints.is_empty());
+    assert!(harness.state().data.missions.is_empty());
+
+    assert!(harness.query_by_label("Repos (0)").is_some());
+    assert!(harness.query_by_label("Templates (0)").is_some());
+    assert!(harness.query_by_label("Start a Mission").is_some());
+    assert!(harness.query_by_label("Manage Repos").is_some());
+    assert!(harness.query_by_label("Manage Templates").is_some());
+    assert!(harness.query_by_label("Restore Samples").is_none());
+    harness.check_accessibility();
+
+    // Manage Repos -> clean empty state -> + Add Repo -> Delete down to 0
+    harness.get_by_label("Manage Repos").click();
+    harness.run();
+    assert_eq!(harness.state().main_view, MainView::Repos);
+    assert!(harness.query_by_label("No saved repos yet").is_some());
+    assert!(harness.query_by_label("Restore Samples").is_none());
+
+    harness.get_by_label("+ Add Repo").click();
+    harness.run();
+    assert_eq!(harness.state().data.repos.len(), 1);
+    assert!(harness.get_by_label("Name").is_focused());
+    harness.event(egui::Event::Text("clean-repo".to_string()));
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].name, "clean-repo");
+
+    harness.get_by_label("Advanced & AGENTS.md v").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Advanced & AGENTS.md v").click();
+    harness.run();
+    harness.get_by_label("Delete Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Repo").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(harness.state().data.repos.is_empty());
+    assert!(harness.query_by_label("No saved repos yet").is_some());
+
+    // Templates -> clean empty state -> + New Template -> Directive & Output + + Add Agent -> Delete down to 0
+    harness.get_by_label("Templates (0)").click();
+    harness.run();
+    assert_eq!(harness.state().main_view, MainView::Templates);
+    assert!(harness.query_by_label("No reusable templates yet").is_some());
+    assert!(harness.query_by_label("+ Preset v").is_none());
+
+    harness.get_by_label("+ New Template").click();
+    harness.run();
+    assert_eq!(harness.state().data.templates.len(), 1);
+    assert!(harness.get_by_label("Name").is_focused());
+    harness.event(egui::Event::Text("Clean Squad".to_string()));
+    harness.run();
+
+    harness.get_by_label("Directive & Output v").click();
+    harness.run();
+    assert!(harness.query_by_label("Template Orchestrator Directive").is_some());
+    assert!(harness.query_by_label("Template Final Output Contract").is_some());
+
+    assert!(harness.query_by_label("+ Preset v").is_none());
+    assert!(harness.query_by_label("+ Saved Agent v").is_none());
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    assert_eq!(harness.state().data.templates[0].steps.len(), 1);
+    assert_eq!(harness.state().data.templates[0].steps[0].name, "");
+    harness.event(egui::Event::Text("Reviewer".to_string()));
+    harness.run();
+    assert_eq!(harness.state().data.templates[0].steps[0].name, "Reviewer");
+
+    harness.get_by_label("Delete Template").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Delete Template").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(harness.state().data.templates.is_empty());
+    assert!(harness.query_by_label("No reusable templates yet").is_some());
+    harness.check_accessibility();
+}
+
+#[test]
+fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() {
+    let tmp = TempDir::new("clean_slate_step2_nav");
+    let mut harness = new_clean_test_harness(&tmp);
+    harness.run();
+
+    // Start Normal Mode mission on clean slate -> Step 2 shows clear choice
+    harness.get_by_label("Start a Mission").click();
+    harness.run();
+    harness.get_by_label("Normal Mode").click();
+    harness.run();
+    let mission_id = harness.state().selected_mission_id.expect("created mission");
+    assert!(harness.query_by_label("Manage Repos").is_some());
+
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(harness.query_by_label("No squad selected yet").is_some());
+    assert!(harness.query_by_label("+ New Reusable Template").is_some());
+    assert!(harness.query_by_label("+ Custom Squad for This Mission").is_some());
+    harness.check_accessibility();
+
+    // + New Reusable Template -> opens Templates, focuses Name, <- Back returns directly to Step 2
+    harness.get_by_label("+ New Reusable Template").click();
+    harness.run();
+    assert_eq!(harness.state().main_view, MainView::Templates);
+    assert_eq!(harness.state().data.templates.len(), 1);
+    assert!(harness.get_by_label("Name").is_focused());
+    harness.event(egui::Event::Text("Feature Squad".to_string()));
+    harness.run();
+
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    harness.event(egui::Event::Text("Implementer".to_string()));
+    harness.run();
+
+    harness.get_by_label("<- Back").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks),
+        "Returning from Templates after Step 2 template creation must restore Step 2"
+    );
+    assert!(harness.query_by_label("Select Template: Feature Squad").is_some());
+
+    // Edit Template -> round-trips back to Step 2
+    harness.get_by_label("Edit Template").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Edit Template").click();
+    harness.run();
+    assert_eq!(harness.state().main_view, MainView::Templates);
+    harness.get_by_label("<- Back").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    // Clear Squad -> detaches reusable template cleanly
+    harness.get_by_label("Clear Squad").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Clear Squad").click();
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap()
+            .template_id,
+        None
+    );
+
+    // Create Mission-Only Squad -> configure -> promote via "Save as Template"
+    harness.get_by_label("+ New Mission Squad").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ New Mission Squad").click();
+    harness.run();
+    harness.get_by_label("Name").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Name").click();
+    harness.run();
+    harness.event(egui::Event::Text("Hotfix Crew".to_string()));
+    harness.run();
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    harness.event(egui::Event::Text("Fixer".to_string()));
+    harness.run();
+    assert!(harness.query_by_label("Templates (1)").is_some());
+
+    harness.get_by_label("Save as Template").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Save as Template").click();
+    harness.run();
+    assert!(harness.query_by_label("Templates (2)").is_some());
+    assert_eq!(harness.state().data.templates.len(), 2);
+    assert_eq!(harness.state().data.templates[1].name, "Hotfix Crew");
+    assert_eq!(harness.state().data.templates[1].steps[0].name, "Fixer");
+    let m = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap();
+    assert!(m.local_templates.is_empty());
+    assert_eq!(m.template_id, Some(harness.state().data.templates[1].id));
+    harness.check_accessibility();
 }

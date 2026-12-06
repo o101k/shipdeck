@@ -102,13 +102,13 @@ pub fn make_fast_step(wave: u8) -> SubagentStep {
     }
 }
 
-/// Builds a starter custom `SubagentStep`.
+/// Builds a blank custom `SubagentStep` (zero pre-defined boilerplate).
 pub fn make_custom_step(wave: u8) -> SubagentStep {
     SubagentStep {
         id: Uuid::new_v4(),
         blueprint_id: None,
-        name: "Custom Agent".to_string(),
-        role: "Specialist Agent".to_string(),
+        name: String::new(),
+        role: String::new(),
         badge_code: "AGNT".to_string(),
         accent_hex: "#7C5CFF".to_string(),
         wave: wave.clamp(1, 9),
@@ -116,9 +116,9 @@ pub fn make_custom_step(wave: u8) -> SubagentStep {
         model_hint: ModelHint::Balanced,
         model_name: String::new(),
         effort: String::new(),
-        objective: "Complete the assigned task in {{REPO_NAME}} and verify the results.".to_string(),
-        output_contract: "Concise summary of changes or findings with file:line proof.".to_string(),
-        guardrails: "Verify directly in source.".to_string(),
+        objective: String::new(),
+        output_contract: String::new(),
+        guardrails: String::new(),
         can_edit_files: false,
         max_iterations: 1,
     }
@@ -737,7 +737,7 @@ pub fn render_squad_steps_list(
     outcome
 }
 
-/// Renders `+ Preset v` and `+ Custom` buttons.
+/// Renders `+ Add Agent` (and legacy `+ Saved Agent v` when `blueprints` is non-empty).
 /// Returns `Some((new_step, optional_toast))` when the user adds an agent.
 pub fn render_add_agent_buttons(
     ui: &mut Ui,
@@ -747,35 +747,37 @@ pub fn render_add_agent_buttons(
 ) -> Option<(SubagentStep, Option<String>)> {
     let mut added: Option<(SubagentStep, Option<String>)> = None;
 
-    let menu_resp = ui
-        .menu_button(
-            RichText::new("+ Preset v")
-                .size(12.0)
-                .strong()
-                .color(tokens.accent_primary),
-            |ui| {
-                for bp in blueprints {
-                    let label = format!("[{}] {} — {}", bp.badge_code, bp.name, bp.role);
-                    if ui.button(label).clicked() {
-                        let new_step = make_step_from_blueprint(bp, next_wave);
-                        added = Some((new_step, Some(format!("Added {}", bp.name))));
-                        ui.close();
-                    }
-                }
-            },
-        )
-        .response;
-    enhance_standard_focus(ui, &menu_resp, 6, tokens);
-
     if ui
         .add(
-            StyledButton::new(tokens, "+ Custom", ButtonTone::Secondary)
+            StyledButton::new(tokens, "+ Add Agent", ButtonTone::Secondary)
                 .font_size(12.0)
                 .corner_radius(7),
         )
         .clicked()
     {
         added = Some((make_custom_step(next_wave), None));
+    }
+
+    if !blueprints.is_empty() {
+        let menu_resp = ui
+            .menu_button(
+                RichText::new("+ Saved Agent v")
+                    .size(12.0)
+                    .strong()
+                    .color(tokens.accent_primary),
+                |ui| {
+                    for bp in blueprints {
+                        let label = format!("[{}] {} — {}", bp.badge_code, bp.name, bp.role);
+                        if ui.button(label).clicked() {
+                            let new_step = make_step_from_blueprint(bp, next_wave);
+                            added = Some((new_step, Some(format!("Added {}", bp.name))));
+                            ui.close();
+                        }
+                    }
+                },
+            )
+            .response;
+        enhance_standard_focus(ui, &menu_resp, 6, tokens);
     }
 
     added
