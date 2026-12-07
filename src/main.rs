@@ -84,7 +84,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "ShipDeck",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(ShipDeckApp::new(storage)))),
+        Box::new(move |cc| {
+            let menu_bar = shipdeck::menu_bar::create_platform_menu_bar(cc.egui_ctx.clone());
+            Ok(Box::new(
+                ShipDeckApp::new(storage).with_focus_menu_bar(menu_bar),
+            ))
+        }),
     )
 }
 

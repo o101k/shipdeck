@@ -25,6 +25,7 @@ pub struct TopBarActions {
     pub reset_sprint: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_top_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -32,6 +33,7 @@ pub fn render_top_bar(
     theme_mode: ThemeMode,
     sprint_remaining_secs: u64,
     sprint_running: bool,
+    sprint_session_active: bool,
     sprint_minutes: u16,
 ) -> TopBarActions {
     let mut actions = TopBarActions {
@@ -305,7 +307,9 @@ pub fn render_top_bar(
                                     actions.cycle_sprint_duration = true;
                                 }
 
-                                if (sprint_running || sprint_remaining_secs != total_secs)
+                                if (sprint_running
+                                    || sprint_session_active
+                                    || sprint_remaining_secs != total_secs)
                                     && ui
                                         .add(
                                             StyledButton::new(tokens, "Reset", ButtonTone::Ghost)
