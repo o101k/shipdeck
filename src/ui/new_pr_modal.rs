@@ -120,7 +120,7 @@ pub fn render_new_pr_modal(
             ui.set_width(440.0);
 
             ui.label(
-                RichText::new("New PR")
+                RichText::new("New Mission")
                     .size(16.0)
                     .family(semibold_family())
                     .color(tokens.text_primary),
@@ -154,9 +154,11 @@ pub fn render_new_pr_modal(
                             ui.add_space(5.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Saved repos & templates.")
-                                        .size(12.0)
-                                        .color(tokens.text_secondary),
+                                    RichText::new(
+                                        "Reuse saved repos & templates, or customize per mission.",
+                                    )
+                                    .size(12.0)
+                                    .color(tokens.text_secondary),
                                 )
                                 .wrap()
                                 .selectable(false),
@@ -199,9 +201,11 @@ pub fn render_new_pr_modal(
                             ui.add_space(5.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Inline context, checks & agents.")
-                                        .size(12.0)
-                                        .color(tokens.text_secondary),
+                                    RichText::new(
+                                        "One-off mission: type repo context, requirements & agents inline.",
+                                    )
+                                    .size(12.0)
+                                    .color(tokens.text_secondary),
                                 )
                                 .wrap()
                                 .selectable(false),

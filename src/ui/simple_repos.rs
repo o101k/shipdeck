@@ -5,7 +5,6 @@ use uuid::Uuid;
 
 use crate::compiler::render_agents_md;
 use crate::model::{RepoProfile, RepoVar};
-use crate::presets;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -20,8 +19,21 @@ use super::widgets::{
     right_aligned_horizontal, section_card,
 };
 
-const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
+pub const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
 const FOCUS_SLOT_DELETE_REPO: &str = "repos_delete_btn";
+
+/// Builds a blank starter `RepoProfile` with zero sample boilerplate.
+pub fn make_blank_repo() -> RepoProfile {
+    let id = Uuid::new_v4();
+    RepoProfile {
+        id,
+        name: String::new(),
+        slug: format!("new-repo-{}", &id.to_string()[..5]),
+        default_base_branch: String::new(),
+        default_template_id: None,
+        ..Default::default()
+    }
+}
 
 #[derive(Default)]
 pub struct SimpleReposState {
@@ -65,6 +77,8 @@ pub struct SimpleReposActions {
     pub burst: Option<(Pos2, Vec<Color32>)>,
     pub copy_text: Option<String>,
     pub back_to_pr: bool,
+    pub open_templates: bool,
+    pub create_template_for_repo: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -76,6 +90,8 @@ impl SimpleReposActions {
             burst: None,
             copy_text: None,
             back_to_pr: false,
+            open_templates: false,
+            create_template_for_repo: None,
             request_delete: None,
         }
     }
@@ -106,7 +122,7 @@ pub fn render_simple_repos(
         state.clear_inline_editors();
     }
 
-    // Header: Repos + + Add Repo + <- Back
+    // Header: Repos + (+ Add Repo when non-empty) + <- Back
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Repos")
@@ -117,25 +133,20 @@ pub fn render_simple_repos(
         right_aligned_horizontal(ui, "repos_header_actions", |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
 
-            if ui
-                .add(
-                    StyledButton::new(tokens, "+ Add Repo", ButtonTone::Primary)
-                        .font_size(12.0)
-                        .strong()
-                        .corner_radius(8)
-                        .min_size(egui::vec2(100.0, 32.0)),
-                )
-                .clicked()
+            if !data.repos.is_empty()
+                && ui
+                    .add(
+                        StyledButton::new(tokens, "+ Add Repo", ButtonTone::Primary)
+                            .font_size(12.0)
+                            .strong()
+                            .corner_radius(8)
+                            .min_size(egui::vec2(100.0, 32.0)),
+                    )
+                    .clicked()
             {
-                let id = Uuid::new_v4();
-                data.repos.push(RepoProfile {
-                    id,
-                    name: "new-repo".to_string(),
-                    slug: format!("new-repo-{}", &id.to_string()[..5]),
-                    default_base_branch: String::new(),
-                    default_template_id: data.templates.first().map(|t| t.id),
-                    ..Default::default()
-                });
+                let repo = make_blank_repo();
+                let id = repo.id;
+                data.repos.push(repo);
                 state.selected_repo_id = Some(id);
                 state.clear_inline_editors();
                 request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
@@ -159,15 +170,63 @@ pub fn render_simple_repos(
 
     ui.add_space(10.0);
 
+    if data.repos.is_empty() {
+        section_card(ui, tokens, |ui| {
+            ui.add_space(18.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("No saved repos yet")
+                        .size(16.0)
+                        .strong()
+                        .color(tokens.text_primary),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Save repository defaults (paths, verification commands, guidelines) to reuse across missions.\nYou can also run a Fast Mode mission without saving any repo first.",
+                    )
+                    .size(12.5)
+                    .color(tokens.text_secondary),
+                );
+                ui.add_space(14.0);
+                let add_resp = ui.add(
+                    StyledButton::new(tokens, "+ Add Repo", ButtonTone::Primary)
+                        .font_size(13.0)
+                        .strong()
+                        .corner_radius(9)
+                        .min_size(egui::vec2(132.0, 36.0)),
+                );
+                claim_form_entry_focus(ui, &add_resp);
+                if add_resp.clicked() {
+                    let repo = make_blank_repo();
+                    let id = repo.id;
+                    data.repos.push(repo);
+                    state.selected_repo_id = Some(id);
+                    state.clear_inline_editors();
+                    request_focus_slot(ui.ctx(), FOCUS_SLOT_REPO_NAME);
+                    actions.dirty = true;
+                    actions.toast = Some(("Repo added".to_string(), tokens.accent_mint));
+                }
+            });
+            ui.add_space(18.0);
+        });
+        return actions;
+    }
+
     // Clean pill strip of your repos
     section_card(ui, tokens, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 7.0);
             for repo in &data.repos {
                 let active = state.selected_repo_id == Some(repo.id);
+                let pill_name = if repo.name.trim().is_empty() {
+                    "Untitled Repo"
+                } else {
+                    repo.name.trim()
+                };
                 if ui
                     .add(
-                        StyledButton::new(tokens, &repo.name, ButtonTone::Secondary)
+                        StyledButton::new(tokens, pill_name, ButtonTone::Secondary)
                             .font_size(12.5)
                             .strong()
                             .selected(active)
@@ -187,8 +246,6 @@ pub fn render_simple_repos(
     let Some(sel_id) = state.selected_repo_id else {
         return actions;
     };
-    let can_delete_repo = data.repos.len() > 1;
-    let mut restore_samples_now = false;
     let templates_snapshot = data.templates.clone();
     let Some(repo_idx) = data.repos.iter().position(|r| r.id == sel_id) else {
         return actions;
@@ -230,6 +287,7 @@ pub fn render_simple_repos(
                     let name_resp = cols[0]
                         .add(
                             egui::TextEdit::singleline(&mut repo.name)
+                                .hint_text("e.g. my-service")
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(10, 7)),
                         )
@@ -241,17 +299,58 @@ pub fn render_simple_repos(
                         actions.dirty = true;
                     }
 
-                    let tpl_lbl = cols[1].label(
-                        RichText::new("Template")
-                            .size(12.0)
-                            .strong()
-                            .color(tokens.text_secondary),
-                    );
+                    let mut tpl_lbl_id = None;
+                    cols[1].horizontal(|ui| {
+                        let lbl = ui.label(
+                            RichText::new("Template")
+                                .size(12.0)
+                                .strong()
+                                .color(tokens.text_secondary),
+                        );
+                        tpl_lbl_id = Some(lbl.id);
+                        right_aligned_horizontal(ui, "repos_tpl_shortcut", |ui| {
+                            if templates_snapshot.is_empty() {
+                                if ui
+                                    .add(
+                                        StyledButton::new(
+                                            tokens,
+                                            "+ New Template",
+                                            ButtonTone::Ghost,
+                                        )
+                                        .font_size(11.0)
+                                        .padding(egui::vec2(6.0, 2.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.create_template_for_repo = Some(sel_id);
+                                }
+                            } else if ui
+                                .add(
+                                    StyledButton::new(
+                                        tokens,
+                                        "Manage Templates",
+                                        ButtonTone::Ghost,
+                                    )
+                                    .font_size(11.0)
+                                    .padding(egui::vec2(6.0, 2.0)),
+                                )
+                                .clicked()
+                            {
+                                actions.open_templates = true;
+                            }
+                        });
+                    });
                     cols[1].add_space(3.0);
                     let tpl_name = repo
                         .default_template_id
                         .and_then(|id| templates_snapshot.iter().find(|t| t.id == id))
-                        .map(|t| t.name.as_str())
+                        .map(|t| {
+                            if t.name.trim().is_empty() {
+                                "Untitled Template"
+                            } else {
+                                t.name.trim()
+                            }
+                        })
                         .unwrap_or("None");
                     let combo_resp = egui::ComboBox::from_id_salt("simple_repo_default_tpl")
                         .selected_text(tpl_name)
@@ -264,11 +363,16 @@ pub fn render_simple_repos(
                                 actions.dirty = true;
                             }
                             for t in &templates_snapshot {
+                                let label = if t.name.trim().is_empty() {
+                                    "Untitled Template"
+                                } else {
+                                    t.name.trim()
+                                };
                                 if ui
                                     .selectable_value(
                                         &mut repo.default_template_id,
                                         Some(t.id),
-                                        &t.name,
+                                        label,
                                     )
                                     .changed()
                                 {
@@ -276,8 +380,12 @@ pub fn render_simple_repos(
                                 }
                             }
                         })
-                        .response
-                        .labelled_by(tpl_lbl.id);
+                        .response;
+                    let combo_resp = if let Some(lbl_id) = tpl_lbl_id {
+                        combo_resp.labelled_by(lbl_id)
+                    } else {
+                        combo_resp
+                    };
                     enhance_standard_focus(&cols[1], &combo_resp, 6, tokens);
                 });
 
@@ -1280,10 +1388,15 @@ pub fn render_simple_repos(
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // Copy AGENTS.md, Save AGENTS.md..., Restore Samples, Guarded Delete Repo
+                    // Copy AGENTS.md, Save AGENTS.md..., Delete Repo
                     let tpl = repo
                         .default_template_id
                         .and_then(|id| templates_snapshot.iter().find(|t| t.id == id));
+                    let display_name = if repo.name.trim().is_empty() {
+                        "Untitled Repo"
+                    } else {
+                        repo.name.trim()
+                    };
 
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
@@ -1297,7 +1410,7 @@ pub fn render_simple_repos(
                             let md = render_agents_md(repo, tpl);
                             actions.copy_text = Some(md);
                             actions.toast = Some((
-                                format!("Copied AGENTS.md for {}", repo.name),
+                                format!("Copied AGENTS.md for {display_name}"),
                                 tokens.accent_mint,
                             ));
                             actions.burst = Some((
@@ -1346,38 +1459,24 @@ pub fn render_simple_repos(
                             }
                         }
 
-                        if ui
-                            .add(
-                                StyledButton::new(tokens, "Restore Samples", ButtonTone::Secondary)
-                                    .font_size(12.0)
-                                    .corner_radius(7),
-                            )
-                            .clicked()
-                        {
-                            restore_samples_now = true;
-                        }
-
                         right_aligned_horizontal(ui, "repos_delete_actions", |ui| {
-                            let del_resp = ui
-                                .add_enabled(
-                                    can_delete_repo,
-                                    StyledButton::new(
-                                        tokens,
-                                        "Delete Repo",
-                                        ButtonTone::SoftAccent(tokens.accent_coral),
-                                    )
-                                    .font_size(11.5)
-                                    .corner_radius(7),
+                            let del_resp = ui.add(
+                                StyledButton::new(
+                                    tokens,
+                                    "Delete Repo",
+                                    ButtonTone::SoftAccent(tokens.accent_coral),
                                 )
-                                .on_disabled_hover_text("Keep at least one repo.");
+                                .font_size(11.5)
+                                .corner_radius(7),
+                            );
                             claim_focus_slot(ui, &del_resp, FOCUS_SLOT_DELETE_REPO);
                             if del_resp.clicked() {
                                 actions.request_delete = Some(
                                     DeleteRequest::new(
                                         DeleteTarget::Repo { repo_id: sel_id },
                                         "Delete repo?",
-                                        &repo.name,
-                                        "Linked PRs keep their checks.",
+                                        display_name,
+                                        "Linked missions keep their requirements.",
                                     )
                                     .with_restore_focus(del_resp.id)
                                     .with_restore_focus_slot(FOCUS_SLOT_DELETE_REPO),
@@ -1390,12 +1489,6 @@ pub fn render_simple_repos(
             });
             });
         });
-
-    if restore_samples_now {
-        presets::merge_sample_presets(data);
-        actions.dirty = true;
-        actions.toast = Some(("Samples restored".to_string(), tokens.accent_sky));
-    }
 
     actions
 }

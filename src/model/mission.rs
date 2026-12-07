@@ -210,7 +210,7 @@ impl Mission {
         self.local_templates.push(OrchestrationTemplate {
             id,
             name: String::new(),
-            slug: format!("fast-pr-{short_id}"),
+            slug: format!("fast-mission-{short_id}"),
             description: String::new(),
             category: "Fast Mode".to_string(),
             orchestrator_system_directive: String::new(),
@@ -342,7 +342,7 @@ impl Mission {
             copy
         });
 
-        let base_label = self.display_label(shared_templates, "New PR Review");
+        let base_label = self.display_label(shared_templates, "New Mission");
         let title = format!("{base_label} (Copy)");
 
         Self {
@@ -377,36 +377,23 @@ impl Mission {
     /// selects it as the active template, and returns its ID.
     pub fn add_new_local_template(&mut self, name: String, description: String) -> Uuid {
         let id = Uuid::new_v4();
-        let trimmed_name = name.trim();
-        let resolved_name = if trimmed_name.is_empty() {
-            let n = self.local_templates.len() + 1;
-            if n == 1 {
-                "PR Custom Squad".to_string()
-            } else {
-                format!("PR Custom Squad {n}")
-            }
-        } else {
-            trimmed_name.to_string()
-        };
-        let trimmed_desc = description.trim();
-        let resolved_desc = if trimmed_desc.is_empty() {
-            "Custom review squad scoped to this PR only.".to_string()
-        } else {
-            trimmed_desc.to_string()
-        };
+        let resolved_name = name.trim().to_string();
+        let resolved_desc = description.trim().to_string();
         let short_id = &id.to_string()[..5];
-        let slug_base = slugify_template_name(&resolved_name);
+        let slug_base = slugify_template_name(if resolved_name.is_empty() {
+            "mission-squad"
+        } else {
+            &resolved_name
+        });
         let tpl = OrchestrationTemplate {
             id,
             name: resolved_name,
             slug: format!("{slug_base}-{short_id}"),
             description: resolved_desc,
-            category: "PR-Only".to_string(),
-            orchestrator_system_directive:
-                "Review the current changes in {{REPO_NAME}} carefully.".to_string(),
+            category: "Mission-Only".to_string(),
+            orchestrator_system_directive: String::new(),
             steps: Vec::new(),
-            final_output_contract:
-                "Deliver a concise summary, blockers, and verification results.".to_string(),
+            final_output_contract: String::new(),
             is_sample: false,
         };
         self.local_templates.push(tpl);
@@ -426,7 +413,7 @@ impl Mission {
         forked.name = if is_already_local {
             format!("{} (Copy)", source.name.trim())
         } else {
-            format!("{} (PR Copy)", source.name.trim())
+            format!("{} (Mission Copy)", source.name.trim())
         };
         let short_id = &new_id.to_string()[..4];
         let base_slug = if source.slug.trim().is_empty() {
@@ -434,8 +421,8 @@ impl Mission {
         } else {
             source.slug.trim().to_string()
         };
-        forked.slug = format!("{base_slug}-pr-{short_id}");
-        forked.category = "PR-Only".to_string();
+        forked.slug = format!("{base_slug}-local-{short_id}");
+        forked.category = "Mission-Only".to_string();
         forked.is_sample = false;
 
         let existing_custom = self.template_customizations.get(&source.id).cloned();
@@ -690,7 +677,7 @@ impl Mission {
             && let Some(r) = self.inline_repo.as_ref()
             && !r.name.trim().is_empty()
         {
-            return format!("{} Review", r.name.trim());
+            return format!("{} Mission", r.name.trim());
         }
         if !self.pr_ref.trim().is_empty() {
             return format!("PR {}", self.pr_ref.trim());
@@ -727,7 +714,7 @@ fn slugify_template_name(input: &str) -> String {
         out.pop();
     }
     if out.is_empty() {
-        "pr-squad".to_string()
+        "custom-squad".to_string()
     } else {
         out
     }

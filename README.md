@@ -1,39 +1,44 @@
 # ShipDeck
 
-**ShipDeck** is a 100% pure-Rust, calm, native desktop developer workbench (`eframe`/`egui` 0.37) built to help you review PRs and clear local dev bottlenecks fast.
+**ShipDeck** is a 100% pure-Rust, calm, native desktop developer workbench (`eframe`/`egui` 0.37) built to help you ship engineering work, run AI agent squads, and clear local dev bottlenecks fast.
 
 ## Built-in Apps
 
 From the **Apps** launcher (and top bar switcher), ShipDeck hosts:
 
-- **SquadDeck** — A guided 3-step (plus inline Fast Mode) PR review & AI agent squad prompt compiler that writes tailored `.md` playbooks and copies ready-to-paste prompts without wasting time typing PR numbers, branch names, or paths your coding agent already discovers from the workspace.
+- **SquadDeck** — A guided 3-step (plus inline Fast Mode) AI agent squad & mission prompt compiler for building features, fixing bugs, refactoring, investigating issues, and reviewing PRs. It writes tailored `.md` playbooks and copies ready-to-paste prompts without wasting time re-typing branch names, repo conventions, or paths your coding agent already discovers from the workspace.
 - **PortsConfig** — Inspect and terminate local processes listening on any TCP port with one click or common port chips.
 
 ## How SquadDeck Works — 3 Simple Steps
 
-Open **SquadDeck** inside ShipDeck and follow the calm 2-pane guided workflow (or pick **Fast Mode** for an inline, self-contained PR):
+Open **SquadDeck** inside ShipDeck (it starts cleanly with zero boilerplate sample repos, templates, or missions) and follow the calm 2-pane guided workflow (or pick **Fast Mode** for an inline, self-contained mission):
 
-1. **Step 1 — Pick Repo**: Click one of your repositories to jump straight to checks (or click `+ Add a New Repo` with just a name and optional plain-English verification notes).
-2. **Step 2 — What to Check**: Pick a review template, optionally mute individual subagents, tap extra focus areas (`+ Security Scan`, `+ Write Tests`, `+ Edge Cases`, etc.), and add any specific checks. Your agent auto-detects the branch, base branch, diff, and PR directly from the workspace.
-3. **Step 3 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short Copy-Paste`, `Full Prompt`, or `Full .md File`), and click **Copy Prompt for My Agent** to save the `.md` playbook and copy the prompt to your clipboard.
+1. **Step 1 — Pick Repo**: Click one of your saved repositories to jump straight to planning, click `+ Add Repo` with just a name and optional plain-English verification notes, or use **Manage Repos** to configure full repository defaults.
+2. **Step 2 — Squad & Plan**: Pick a **Reusable Template** (or click `+ New Reusable Template` to build one in **Templates**), create a **Mission-Only Squad** (`+ Custom Squad for This Mission` / `+ New Mission Squad`), customize or fork agents for the current mission (`Save as Template` promotes a mission squad anytime), tap focus chips (`+ Write Tests`, `+ Security Scan`, `+ Edge Cases`, etc.), and add requirements or checks. Your agent auto-detects the active branch, repo context, and any changes directly from the workspace.
+3. **Step 3 — Copy & Send**: Choose how much freedom the agent gets (`Autonomous`, `Guided`, `Strict`), preview the prompt (`Short`, `Full`, or `.md File`), and click **Copy Prompt** to save the `.md` playbook and copy the prompt to your clipboard.
 
-Use the bottom of the left sidebar anytime to open **My Repos** (repo settings, plain-English verification guidance, `AGENTS.md` export) or **My Templates** (reorder waves, edit agent instructions, add preset or custom agents).
+Use the bottom of the left sidebar (or header/empty-state links) anytime to open **Repos** (repo settings, plain-English verification guidance, `AGENTS.md` export) or **Templates** (reorder waves, edit directives and agent instructions, add custom agents).
 
 ## Highlights
 
-- **Calm 2-Pane Layout**: Minimal 48px top bar (Daily Momentum pill, Focus Sprint timer, Dark/Light toggle), clean 250px PR list sidebar (`Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
+- **Calm 2-Pane Layout**: Minimal 48px top bar (Daily Momentum pill, Focus Sprint timer, Dark/Light toggle), clean 250px mission list sidebar (`Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
 - **Smart Prompt Compiler**:
-  - **Short Copy-Paste (Recommended)**: Writes a deterministic `YYYY-MM-DD-<repo>-<slug>.md` playbook and copies a crisp 1-liner pointing your CLI agent (Claude Code, Codex, Cursor, Windsurf) to it.
-  - **Full Prompt**: Self-contained prompt for web/desktop chats with zero local file dependencies.
-  - **Full .md File**: Inspect the complete compiled markdown playbook directly.
+  - **Short (Recommended)**: Writes a deterministic `YYYY-MM-DD-<repo>-<slug>.md` playbook and copies a crisp 1-liner pointing your CLI agent (Claude Code, Codex, Cursor, Windsurf) to it.
+  - **Full**: Self-contained prompt for web/desktop chats with zero local file dependencies.
+  - **.md File**: Inspect the complete compiled markdown playbook directly.
 - **Plain-English Repo Setup**: No mandatory shell-command forms — write what to verify in plain English (or leave blank so your agent auto-detects tests, lint, and typechecks).
-- **Keyboard-First Power Tools**: Press `Cmd+K` / `Ctrl+K` anytime to open the fuzzy Command Palette and jump to any PR, repo, template, or action.
+- **Keyboard-First Power Tools**: Press `Cmd+K` / `Ctrl+K` anytime to open the fuzzy Command Palette and jump to any mission, repo, template, or action.
 
 ## Quickstart
 
 ### Run Directly (macOS / Linux / Windows)
 ```bash
 cargo run --release
+```
+
+To clear all local ShipDeck dev data (`ShipDeck-dev`) and start completely fresh while developing:
+```bash
+cargo run -- --fresh
 ```
 
 ### Build a Native macOS `.app` Bundle
@@ -48,10 +53,10 @@ On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector
 | Action | macOS | Linux / Windows |
 | --- | --- | --- |
 | Command Palette | `Cmd+K` | `Ctrl+K` |
-| New PR Review (Step 1) | `Cmd+N` | `Ctrl+N` |
+| New Mission (Step 1) | `Cmd+N` | `Ctrl+N` |
 | Copy Prompt & Write `.md` | `Cmd+Enter` | `Ctrl+Enter` |
 | Copy Full Prompt | `Shift+Cmd+Enter` | `Shift+Ctrl+Enter` |
-| Mark PR Done / Reopen | `Cmd+D` | `Ctrl+D` |
+| Mark Mission Done / Reopen | `Cmd+D` | `Ctrl+D` |
 
 ## Persistence & Output Paths
 
@@ -61,7 +66,7 @@ All state is stored atomically in versioned TOML files (`settings.toml`, `stats.
 - **Windows**: `%LOCALAPPDATA%\o101k\ShipDeck\data\` (debug: `...\ShipDeck-dev\data\`)
 - **Custom Data Directory**: Pass `--data-dir <PATH>` / `-d <PATH>` or set `SHIPDECK_DATA_DIR` (CLI takes precedence; `SQUADDECK_DATA_DIR` is supported as a legacy fallback when `SHIPDECK_DATA_DIR` is unset).
 - **Legacy Data Migration**: On first launch without existing ShipDeck stores, ShipDeck non-destructively copies existing stores, `missions/`, and `backups/` from the legacy `SquadDeck` / `SquadDeck-dev` data directory if present.
-- **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>.md`
+- **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<task-or-title-slug>.md`
 - **Automatic Daily Backups**: `<data_dir>/backups/YYYY-MM-DD/` (snapshots existing TOML stores once per day on load, retaining the latest 10 dated backups).
 - **Concurrency Safety**: Only modified TOML files are rewritten on save, and `missions.toml` / `stats.toml` updates coordinate via `<data_dir>/.missions.lock` while merging external mission reports before saving.
 

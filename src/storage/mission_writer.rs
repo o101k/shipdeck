@@ -82,7 +82,7 @@ pub fn mission_filename(
         } else if !mission.active_chip_ids.is_empty() {
             (mission.active_chip_ids.join("-"), true)
         } else {
-            ("review".to_string(), true)
+            ("mission".to_string(), true)
         };
 
     let target_part = {
@@ -108,7 +108,7 @@ pub fn mission_filename(
             }
         }
         if stem.is_empty() {
-            format!("review-{short_id}")
+            format!("mission-{short_id}")
         } else {
             format!("{stem}-{short_id}")
         }

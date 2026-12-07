@@ -33,7 +33,8 @@ pub enum PaletteAction {
     ToggleSprint,
     CycleWorkspaceFocus,
     ExportAgentsMd,
-    RestoreSamplePresets,
+    NewRepo,
+    NewTemplate,
     GoToRepos,
     GoToTemplates,
     SelectMission(Uuid),
@@ -236,7 +237,7 @@ pub fn render_command_palette(
             // Search input + clickable ESC button
             ui.horizontal(|ui| {
                 let edit = egui::TextEdit::singleline(&mut state.query)
-                    .hint_text("Search PRs, repos, templates, actions...")
+                    .hint_text("Search missions, repos, templates, actions...")
                     .desired_width(515.0)
                     .margin(Margin::symmetric(10, 8))
                     .lock_focus(true);
@@ -308,7 +309,7 @@ pub fn render_command_palette(
                         prepared.content_ui.horizontal(|ui| {
                             let cat_color = match entry.category {
                                 "APP" | "ACTION" => tokens.accent_primary,
-                                "PR" => tokens.accent_sky,
+                                "MISSION" => tokens.accent_sky,
                                 "REPO" => tokens.accent_mint,
                                 "TEMPLATE" => tokens.accent_amber,
                                 _ => tokens.text_secondary,
@@ -491,7 +492,7 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         PaletteEntry {
             category: "APP",
             title: "SquadDeck".to_string(),
-            subtitle: "PRs".to_string(),
+            subtitle: "Missions".to_string(),
             action: PaletteAction::GoToSquadDeck,
         },
         PaletteEntry {
@@ -502,13 +503,13 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
-            title: "New PR".to_string(),
+            title: "New Mission".to_string(),
             subtitle: shortcut_label("N"),
             action: PaletteAction::NewPrReview,
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Duplicate PR".to_string(),
+            title: "Duplicate Mission".to_string(),
             subtitle: String::new(),
             action: PaletteAction::DuplicateCurrentPr,
         },
@@ -526,7 +527,7 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Toggle PR Done".to_string(),
+            title: "Toggle Mission Done".to_string(),
             subtitle: shortcut_label("D"),
             action: PaletteAction::MarkMissionDone,
         },
@@ -562,9 +563,15 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Restore Samples".to_string(),
-            subtitle: String::new(),
-            action: PaletteAction::RestoreSamplePresets,
+            title: "New Repo".to_string(),
+            subtitle: "Save a repo profile".to_string(),
+            action: PaletteAction::NewRepo,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "New Template".to_string(),
+            subtitle: "Create a reusable squad template".to_string(),
+            action: PaletteAction::NewTemplate,
         },
         PaletteEntry {
             category: "VIEW",
@@ -581,9 +588,9 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     ];
 
     for m in &data.missions {
-        let title = m.display_label(&data.templates, "New PR");
+        let title = m.display_label(&data.templates, "New Mission");
         out.push(PaletteEntry {
-            category: "PR",
+            category: "MISSION",
             title,
             subtitle: if m.status == MissionStatus::Done {
                 "Done".to_string()
@@ -595,18 +602,28 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     }
 
     for r in &data.repos {
+        let name = if r.name.trim().is_empty() {
+            "Untitled Repo"
+        } else {
+            r.name.trim()
+        };
         out.push(PaletteEntry {
             category: "REPO",
-            title: format!("Repo: {}", r.name),
+            title: format!("Repo: {name}"),
             subtitle: r.slug.clone(),
             action: PaletteAction::SwitchRepo(r.id),
         });
     }
 
     for t in &data.templates {
+        let name = if t.name.trim().is_empty() {
+            "Untitled Template"
+        } else {
+            t.name.trim()
+        };
         out.push(PaletteEntry {
             category: "TEMPLATE",
-            title: format!("Template: {}", t.name),
+            title: format!("Template: {name}"),
             subtitle: format!("{} agents", t.steps.len()),
             action: PaletteAction::SwitchTemplate(t.id),
         });

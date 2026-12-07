@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -234,6 +235,17 @@ impl StorageManager {
         env_override: Option<PathBuf>,
         is_debug: bool,
     ) -> Result<Self, String> {
+        Self::resolve_default_with_migration(cli_override, env_override, is_debug, true)
+    }
+
+    /// Resolves the storage root with optional legacy `SquadDeck` migration.
+    /// Dev `--fresh` runs disable legacy migration so wiped dev stores start empty.
+    pub fn resolve_default_with_migration(
+        cli_override: Option<PathBuf>,
+        env_override: Option<PathBuf>,
+        is_debug: bool,
+        migrate_legacy: bool,
+    ) -> Result<Self, String> {
         if let Some(dir) = cli_override {
             return Ok(Self::with_root(dir));
         }
@@ -244,8 +256,9 @@ impl StorageManager {
         let dirs = ProjectDirs::from("dev", "o101k", app_name)
             .ok_or_else(|| "Unable to resolve platform config/data directory".to_string())?;
         let root_dir = dirs.data_local_dir().to_path_buf();
-        if let Some(legacy_dirs) =
-            ProjectDirs::from("dev", "o101k", legacy_app_name_for_mode(is_debug))
+        if migrate_legacy
+            && let Some(legacy_dirs) =
+                ProjectDirs::from("dev", "o101k", legacy_app_name_for_mode(is_debug))
         {
             let _ = migrate_legacy_data_dir_if_needed(legacy_dirs.data_local_dir(), &root_dir);
         }
@@ -538,6 +551,64 @@ impl StorageManager {
     /// Atomically writes only `missions.toml`.
     pub fn save_missions(&self, missions: &[Mission]) -> Result<(), String> {
         toml_store::write_toml_atomic(&self.missions_index_path(), &VecWrap { items: missions })
+    }
+
+    /// Removes all persisted ShipDeck TOML stores, mission briefs, backups, lockfiles,
+    /// and corrupt/temp artifacts inside `root_dir`, leaving unrelated files untouched.
+    pub fn clear_all_data(&self) -> Result<(), String> {
+        if !self.root_dir.exists() {
+            return Ok(());
+        }
+
+        for path in self.store_paths() {
+            remove_file_if_exists(&path)?;
+        }
+        remove_file_if_exists(&self.missions_lock_path())?;
+        remove_dir_if_exists(&self.root_dir.join("missions"))?;
+        remove_dir_if_exists(&self.backups_dir())?;
+
+        let entries = fs::read_dir(&self.root_dir)
+            .map_err(|e| format!("Failed to scan {}: {e}", self.root_dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                format!("Failed to inspect entry in {}: {e}", self.root_dir.display())
+            })?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if is_store_artifact_name(&name) {
+                remove_file_if_exists(&entry.path())?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn is_store_artifact_name(name: &str) -> bool {
+    STORE_FILENAMES.iter().any(|store| {
+        name.strip_prefix(store)
+            .is_some_and(|rest| rest.starts_with(".bak."))
+            || name
+                .strip_prefix('.')
+                .and_then(|rest| rest.strip_prefix(store))
+                .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"))
+    })
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed to remove {}: {err}", path.display())),
+    }
+}
+
+fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed to remove directory {}: {err}", path.display())),
     }
 }
 

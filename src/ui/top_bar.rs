@@ -216,7 +216,7 @@ pub fn render_top_bar(
                         );
 
                         let momentum_label =
-                            format!("Daily PR review goal: {cleared_today} of {goal_display}");
+                            format!("Daily mission goal: {cleared_today} of {goal_display}");
                         let momentum_resp = interactive_card(
                             ui,
                             tokens,

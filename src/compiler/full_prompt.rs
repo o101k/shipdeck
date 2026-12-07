@@ -19,7 +19,7 @@ pub fn render_full_prompt(
 
     let style_preamble = match mission.dispatch_style {
         DispatchStyle::Concise => {
-            "OPERATING MODE: CONCISE — Deliver a tight, scannable verdict with zero filler."
+            "OPERATING MODE: CONCISE — Deliver a tight, scannable summary of results and findings with zero filler."
         }
         DispatchStyle::StrictVerifier => {
             "OPERATING MODE: STRICT VERIFIER — Never claim a check passed without executing it and citing exact output + file:line anchors."

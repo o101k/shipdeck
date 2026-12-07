@@ -7,11 +7,22 @@ use shipdeck::storage::{
 };
 use shipdeck::ui::icon::{build_app_icon, export_icon_ppm};
 
-fn default_storage(cli_override: Option<PathBuf>) -> StorageManager {
-    StorageManager::resolve_default(cli_override, env_data_dir(), cfg!(debug_assertions))
-        .unwrap_or_else(|_| {
-            StorageManager::with_root(std::env::temp_dir().join(default_app_name()))
-        })
+fn default_storage(cli_override: Option<PathBuf>, migrate_legacy: bool) -> StorageManager {
+    StorageManager::resolve_default_with_migration(
+        cli_override,
+        env_data_dir(),
+        cfg!(debug_assertions),
+        migrate_legacy,
+    )
+    .unwrap_or_else(|_| {
+        StorageManager::with_root(std::env::temp_dir().join(default_app_name()))
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GuiLaunchOptions {
+    data_dir: Option<PathBuf>,
+    fresh: bool,
 }
 
 fn main() -> eframe::Result<()> {
@@ -37,8 +48,8 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let data_dir_override = match parse_gui_data_dir(&args) {
-        Ok(dir) => dir,
+    let launch_opts = match parse_gui_options(&args, cfg!(debug_assertions)) {
+        Ok(opts) => opts,
         Err(err) => {
             eprintln!("Error: {err}");
             print_gui_usage();
@@ -46,12 +57,19 @@ fn main() -> eframe::Result<()> {
         }
     };
 
-    let storage = default_storage(data_dir_override);
+    let storage = default_storage(launch_opts.data_dir, !launch_opts.fresh);
+    if cfg!(debug_assertions) && launch_opts.fresh {
+        if let Err(err) = storage.clear_all_data() {
+            eprintln!("Failed to clear ShipDeck dev data: {err}");
+            process::exit(1);
+        }
+        eprintln!("Cleared ShipDeck dev data at {}", storage.root_dir().display());
+    }
 
     let window_title = if cfg!(debug_assertions) {
-        "ShipDeck (Dev) — PR Squads & Dev Tools"
+        "ShipDeck (Dev) — Agent Squads & Dev Tools"
     } else {
-        "ShipDeck — PR Squads & Dev Tools"
+        "ShipDeck — Agent Squads & Dev Tools"
     };
 
     let native_options = eframe::NativeOptions {
@@ -70,8 +88,9 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-fn parse_gui_data_dir(args: &[String]) -> Result<Option<PathBuf>, String> {
+fn parse_gui_options(args: &[String], is_debug: bool) -> Result<GuiLaunchOptions, String> {
     let mut data_dir: Option<PathBuf> = None;
+    let mut fresh = false;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -90,24 +109,87 @@ fn parse_gui_data_dir(args: &[String]) -> Result<Option<PathBuf>, String> {
             }
             data_dir = Some(PathBuf::from(val));
             i += 1;
+        } else if arg == "--fresh" {
+            if !is_debug {
+                return Err(
+                    "--fresh is only supported in dev/debug builds (run with `cargo run -- --fresh`)"
+                        .to_string(),
+                );
+            }
+            fresh = true;
+            i += 1;
         } else {
             // Ignore unknown platform flags (e.g. macOS Finder `-psn_...` launch args).
             i += 1;
         }
     }
-    Ok(data_dir)
+    Ok(GuiLaunchOptions { data_dir, fresh })
 }
 
 fn print_gui_usage() {
+    let fresh_line = if cfg!(debug_assertions) {
+        "\x20     --fresh             Clear all local ShipDeck dev data and start fresh (dev builds only)\n"
+    } else {
+        ""
+    };
     eprintln!(
         "Usage: shipdeck [options]\n\
          \n\
          Options:\n\
          \x20 -d, --data-dir <PATH>   Override ShipDeck data directory\n\
+         {fresh_line}\
          \x20 -h, --help              Show this help message\n\
          \n\
          Environment:\n\
          \x20 {DATA_DIR_ENV_VAR}       Default data directory override (lower precedence than --data-dir)\n\
          \x20 {LEGACY_DATA_DIR_ENV_VAR}     Legacy fallback if {DATA_DIR_ENV_VAR} is unset"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(raw: &[&str]) -> Vec<String> {
+        raw.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_gui_options_accepts_fresh_in_debug_and_rejects_in_release() {
+        assert_eq!(
+            parse_gui_options(&args(&["--fresh"]), true).unwrap(),
+            GuiLaunchOptions {
+                data_dir: None,
+                fresh: true,
+            }
+        );
+
+        let release_err = parse_gui_options(&args(&["--fresh"]), false)
+            .expect_err("--fresh must be refused in release builds");
+        assert!(release_err.contains("--fresh"));
+        assert!(release_err.contains("dev/debug"));
+    }
+
+    #[test]
+    fn parse_gui_options_combines_fresh_data_dir_and_platform_args() {
+        assert_eq!(
+            parse_gui_options(&args(&["-d", "/tmp/shipdeck", "--fresh"]), true).unwrap(),
+            GuiLaunchOptions {
+                data_dir: Some(PathBuf::from("/tmp/shipdeck")),
+                fresh: true,
+            }
+        );
+        assert_eq!(
+            parse_gui_options(
+                &args(&["-psn_0_12345", "--data-dir=/tmp/other", "--fresh"]),
+                true,
+            )
+            .unwrap(),
+            GuiLaunchOptions {
+                data_dir: Some(PathBuf::from("/tmp/other")),
+                fresh: true,
+            }
+        );
+        assert!(parse_gui_options(&args(&["--data-dir"]), true).is_err());
+    }
 }

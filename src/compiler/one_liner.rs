@@ -38,23 +38,16 @@ pub fn render_one_liner(
     } else if !title.is_empty() {
         title.to_string()
     } else {
-        "the current branch/PR changes".to_string()
+        "this task".to_string()
     };
 
     let auto_detect_hint = if pr_ref.is_empty() && branch.is_empty() {
-        " Auto-detect the active branch, diff, and PR from this workspace."
+        " Auto-detect the active branch, repository context, and any relevant changes from this workspace."
     } else {
         ""
     };
 
-    let squad_name = template
-        .map(|t| t.name.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(if mission.is_fast_mode() {
-            "Custom Review Plan"
-        } else {
-            "Default Review Squad"
-        });
+    let squad_name = template.map(|t| t.name.trim()).filter(|s| !s.is_empty());
 
     let mut extras = Vec::new();
     if let Some(wt) = &mission.worktree_path {
@@ -65,7 +58,7 @@ pub fn render_one_liner(
         extras.push(format!("Focus: {}", chip_names.join(", ")));
     }
     if !mission.extra_checks.is_empty() {
-        extras.push(format!("Extra checks: {}", mission.extra_checks.len()));
+        extras.push(format!("Requirements: {}", mission.extra_checks.len()));
     }
     if let Some(tpl) = template {
         let custom_steps = mission.customized_step_count(tpl);
@@ -94,7 +87,7 @@ pub fn render_one_liner(
                 }
             };
             format!(
-                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on real issues and verification.{orchestrator_rule} {}",
+                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on high-impact execution and verification.{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -104,7 +97,7 @@ pub fn render_one_liner(
         AutonomyLevel::Guided => {
             let style_directive = match mission.dispatch_style {
                 DispatchStyle::Concise => {
-                    "Keep output crisp and high-signal (TL;DR + ranked blockers + gate table)."
+                    "Keep output crisp and high-signal (TL;DR + key results/findings + verification summary)."
                 }
                 DispatchStyle::StrictVerifier => {
                     "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
@@ -113,19 +106,19 @@ pub fn render_one_liner(
                     "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
                 }
             };
+            let squad_clause = squad_name.map(|n| format!(" ({n})")).unwrap_or_default();
             format!(
-                "Read {} as a playbook for {} in {} ({}).{auto_detect_hint} Follow repo context & checks, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
+                "Read {} as a playbook for {} in {}{squad_clause}.{auto_detect_hint} Follow repo context & requirements, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
-                squad_name,
                 style_directive
             )
         }
         AutonomyLevel::Strict => {
             let style_directive = match mission.dispatch_style {
                 DispatchStyle::Concise => {
-                    "Keep output crisp and high-signal (TL;DR + ranked blockers + gate table)."
+                    "Keep output crisp and high-signal (TL;DR + key results/findings + verification summary)."
                 }
                 DispatchStyle::StrictVerifier => {
                     "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
@@ -134,10 +127,11 @@ pub fn render_one_liner(
                     "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
                 }
             };
+            let plan_label = squad_name.unwrap_or("mission plan");
             format!(
                 "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
-                squad_name,
+                plan_label,
                 target_desc,
                 repo_label,
                 style_directive

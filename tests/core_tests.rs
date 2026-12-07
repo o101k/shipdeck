@@ -6,14 +6,14 @@ use uuid::Uuid;
 
 use shipdeck::compiler::{compile_mission, render_agents_md};
 use shipdeck::model::{
-    AutonomyLevel, DispatchStyle, Mission, MissionStatus, RepoProfile, RepoVar, ThemeMode,
+    AutonomyLevel, DispatchStyle, Mission, MissionMode, MissionStatus, ModelHint,
+    OrchestrationTemplate, RepoCommands, RepoProfile, RepoVar, StageKind, SubagentBlueprint,
+    SubagentStep, ThemeMode,
 };
-use shipdeck::presets::{
-    focus_chips_catalog, seed_initial_data, repos::REPO_ACME_API_RUST,
-    templates::TPL_DEEP_PR_REVIEW,
-};
+use shipdeck::presets::{focus_chips_catalog, seed_initial_data};
+use shipdeck::storage::mission_writer::mission_filename;
 use shipdeck::storage::{
-    StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
+    AppData, StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
     migrate_legacy_data_dir_if_needed,
 };
 use shipdeck::storage::toml_store::{load_toml_safe, write_toml_atomic};
@@ -35,6 +35,111 @@ impl Drop for TempDir {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
+fn sample_step(name: &str, role: &str, badge: &str, wave: u8, stage_kind: StageKind) -> SubagentStep {
+    SubagentStep {
+        id: Uuid::new_v4(),
+        blueprint_id: None,
+        name: name.to_string(),
+        role: role.to_string(),
+        badge_code: badge.to_string(),
+        accent_hex: "#7C5CFF".to_string(),
+        wave,
+        stage_kind,
+        model_hint: ModelHint::Balanced,
+        model_name: String::new(),
+        effort: String::new(),
+        objective: format!("Execute {name} responsibilities in {{{{REPO_NAME}}}}."),
+        output_contract: "Concise report with file:line citations.".to_string(),
+        guardrails: "Verify directly in source.".to_string(),
+        can_edit_files: false,
+        max_iterations: 1,
+    }
+}
+
+fn sample_rust_repo(default_template_id: Option<Uuid>) -> RepoProfile {
+    RepoProfile {
+        id: Uuid::new_v4(),
+        name: "acme-api-rust".to_string(),
+        slug: "acme-api-rust".to_string(),
+        local_path: None,
+        remote_url: "https://github.com/org/acme-api-rust".to_string(),
+        default_base_branch: String::new(),
+        tech_stack: vec!["Rust".into(), "Axum".into(), "SQLx".into()],
+        conventions: "Use typed domain errors with thiserror; never unwrap() in handlers."
+            .to_string(),
+        architecture_notes: "Hexagonal service layout in crates/.".to_string(),
+        sensitive_paths: vec!["crates/api/src/auth/".into(), "migrations/".into()],
+        verification_notes:
+            "Run the workspace test suite, linter, and build/type checks; verify webhook & migration changes carefully."
+                .to_string(),
+        commands: RepoCommands::default(),
+        custom_vars: vec![
+            RepoVar {
+                key: "SERVICE_PORT".to_string(),
+                value: "8080".to_string(),
+            },
+            RepoVar {
+                key: "DB_ENGINE".to_string(),
+                value: "PostgreSQL 16".to_string(),
+            },
+        ],
+        default_template_id,
+        is_sample: false,
+    }
+}
+
+fn sample_web_repo(default_template_id: Option<Uuid>) -> RepoProfile {
+    RepoProfile {
+        id: Uuid::new_v4(),
+        name: "pulse-web-app".to_string(),
+        slug: "pulse-web-app".to_string(),
+        tech_stack: vec!["TypeScript".into(), "React".into()],
+        conventions: "Strict TypeScript; accessible focus management.".to_string(),
+        verification_notes: "Run unit tests, typecheck, and lint.".to_string(),
+        default_template_id,
+        ..Default::default()
+    }
+}
+
+fn sample_deep_review_template() -> OrchestrationTemplate {
+    OrchestrationTemplate {
+        id: Uuid::new_v4(),
+        name: "Deep PR Review Squad".to_string(),
+        slug: "deep-pr-review".to_string(),
+        description: "Multi-wave review squad.".to_string(),
+        category: "Review".to_string(),
+        orchestrator_system_directive:
+            "Inspect {{REPO_NAME}} carefully against {{VERIFICATION_GUIDANCE}}.".to_string(),
+        steps: vec![
+            sample_step("Diff Cartographer", "Scope Mapper", "DIFF", 1, StageKind::Parallel),
+            sample_step("Security & Auth Auditor", "Auth Guard", "SEC", 1, StageKind::Parallel),
+            sample_step("Test-Gap Scout", "Coverage Scout", "TEST", 1, StageKind::Parallel),
+            sample_step("Risk & Synthesis Lead", "Risk Lead", "RISK", 2, StageKind::Sequential),
+            sample_step("Final Gate Verifier", "Verification Gate", "GATE", 3, StageKind::VerifierLoop),
+        ],
+        final_output_contract: "Summary, findings, and PASS/FAIL gate.".to_string(),
+        is_sample: false,
+    }
+}
+
+fn sample_build_and_ship_template() -> OrchestrationTemplate {
+    OrchestrationTemplate {
+        id: Uuid::new_v4(),
+        name: "Plan, Build & Verify".to_string(),
+        slug: "plan-build-verify".to_string(),
+        description: "Plan -> implement -> verify gate.".to_string(),
+        category: "Build".to_string(),
+        orchestrator_system_directive: "Plan, build, and verify work in {{REPO_NAME}}.".to_string(),
+        steps: vec![
+            sample_step("Codebase Planner", "Architecture Planner", "PLAN", 1, StageKind::Sequential),
+            sample_step("Feature Implementer", "Code & Test Implementer", "IMPL", 2, StageKind::Sequential),
+            sample_step("Final Gate Verifier", "Verification Gate", "GATE", 3, StageKind::VerifierLoop),
+        ],
+        final_output_contract: "Summary of changes and gate output.".to_string(),
+        is_sample: false,
+    }
+}
+
 #[test]
 fn toml_round_trip_and_corrupt_backup_recovery() {
     let tmp = TempDir::new("storage");
@@ -42,10 +147,11 @@ fn toml_round_trip_and_corrupt_backup_recovery() {
 
     let (seeded, warnings) = manager.load_or_seed().expect("initial seed");
     assert!(warnings.is_empty());
-    assert_eq!(seeded.repos.len(), 3);
-    assert_eq!(seeded.templates.len(), 5);
-    assert_eq!(seeded.blueprints.len(), 8);
-    assert_eq!(seeded.missions.len(), 3);
+    assert_eq!(seeded, seed_initial_data());
+    assert!(seeded.repos.is_empty());
+    assert!(seeded.templates.is_empty());
+    assert!(seeded.blueprints.is_empty());
+    assert!(seeded.missions.is_empty());
 
     // Reload from disk and verify exact equality.
     let (reloaded, warnings2) = manager.load_or_seed().expect("reload");
@@ -57,7 +163,7 @@ fn toml_round_trip_and_corrupt_backup_recovery() {
     let (recovered, warnings3) = manager.load_or_seed().expect("recover corrupt file");
     assert_eq!(warnings3.len(), 1);
     assert!(warnings3[0].contains("Corrupt TOML"));
-    assert_eq!(recovered.repos.len(), 3); // fell back to sample repos safely
+    assert!(recovered.repos.is_empty()); // fell back to clean-slate default safely
 
     let has_backup = fs::read_dir(&tmp.path)
         .expect("read dir")
@@ -77,7 +183,7 @@ fn toml_round_trip_and_corrupt_backup_recovery() {
     assert!(none_warn.is_none());
 
     let custom_path = tmp.path.join("custom_repo.toml");
-    let repo = seeded.repos[0].clone();
+    let repo = sample_rust_repo(None);
     write_toml_atomic(&custom_path, &repo).expect("atomic write");
     let (loaded_repo, warn_repo) = load_toml_safe::<RepoProfile>(&custom_path).expect("load repo");
     assert!(warn_repo.is_none());
@@ -86,24 +192,12 @@ fn toml_round_trip_and_corrupt_backup_recovery() {
 #[test]
 fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     let tmp = TempDir::new("compiler");
-    let data = seed_initial_data();
-    let mut repo = data
-        .repos
-        .iter()
-        .find(|r| r.id == REPO_ACME_API_RUST)
-        .unwrap()
-        .clone();
+    let mut template = sample_deep_review_template();
+    let mut repo = sample_rust_repo(Some(template.id));
     repo.custom_vars.push(RepoVar {
         key: "CUSTOM_GATE".to_string(),
         value: "cargo sqlx prepare --check".to_string(),
     });
-
-    let mut template = data
-        .templates
-        .iter()
-        .find(|t| t.id == TPL_DEEP_PR_REVIEW)
-        .unwrap()
-        .clone();
     // Include custom variable in template objective to verify {{CUSTOM_VAR}} substitution
     template.steps[4].objective.push_str(" Also run {{CUSTOM_GATE}}.");
 
@@ -168,14 +262,18 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     assert!(!compiled.mission_md.contains("#### Security & Auth Auditor"));
     assert!(compiled.mission_md.contains("(1 muted)"));
 
-    // Extra checks injected into PR Mission Brief AND Final Gate Verifier wave (Guided default)
-    assert!(compiled.mission_md.contains("PR-Specific Checks"));
+    // Extra checks injected into Mission Brief AND Final Gate Verifier wave (Guided default)
+    assert!(compiled.mission_md.contains("Requirements & Checks"));
     assert!(
         compiled
             .mission_md
             .contains("Verify Stripe signature check precedes JSON decode.")
     );
-    assert!(compiled.mission_md.contains("PR Checks to Verify"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("Requirements & Checks to Verify")
+    );
     assert!(!compiled.mission_md.contains("(Mandatory)"));
 
     // Full prompt respects dispatch style
@@ -506,4 +604,245 @@ fn legacy_squaddeck_data_dir_migrates_non_destructively_to_shipdeck() {
         .load_or_seed()
         .expect("reload ShipDeck store");
     assert_eq!(reloaded_target.settings.theme, ThemeMode::Light);
+}
+
+#[test]
+fn general_work_mission_compiles_without_pr_review_assumptions() {
+    let tmp = TempDir::new("general_work_mission");
+    let build_tpl = sample_build_and_ship_template();
+    let repo = sample_web_repo(Some(build_tpl.id));
+    let catalog = focus_chips_catalog();
+    let now: Timestamp = "2026-12-06T00:00:00Z".parse().unwrap();
+
+    // 1. Standard feature/implementation mission with empty pr_ref & branch
+    let build_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Add OAuth PKCE login flow".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(build_tpl.id),
+        extra_checks: vec!["Verify PKCE code challenge uses S256.".to_string()],
+        ..Default::default()
+    };
+    let compiled = compile_mission(
+        &build_mission,
+        Some(&repo),
+        Some(&build_tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+
+    assert!(compiled.mission_md.contains("## Mission Brief"));
+    assert!(compiled.mission_md.contains("### Requirements & Checks"));
+    assert!(compiled.mission_md.contains("Plan, Build & Verify"));
+    assert!(
+        compiled
+            .one_liner
+            .contains("Auto-detect the active branch, repository context")
+    );
+    let forbidden_phrases = [
+        "PR Mission Brief",
+        "PR-Specific",
+        "Custom Review Plan",
+        "Default Review Squad",
+        "Review the current changes",
+        "Auto-detect the current branch, base branch, git diff, and any linked PR",
+    ];
+    for forbidden in forbidden_phrases {
+        assert!(
+            !compiled.mission_md.contains(forbidden)
+                && !compiled.one_liner.contains(forbidden)
+                && !compiled.full_prompt.contains(forbidden),
+            "compiled prompt should not assume PR review ({forbidden})"
+        );
+    }
+
+    // 2. Normal Mode custom local squad (empty directive) & Fast Mode (no template)
+    let mut normal_local_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Refactor worker queue".to_string(),
+        repo_id: Some(repo.id),
+        extra_checks: vec!["Use a bounded mpsc channel.".to_string()],
+        ..Default::default()
+    };
+    normal_local_mission.add_new_local_template(String::new(), String::new());
+    let templates = vec![build_tpl];
+    let normal_local_tpl = normal_local_mission.resolve_template(&templates);
+    let normal_local_compiled = compile_mission(
+        &normal_local_mission,
+        Some(&repo),
+        normal_local_tpl,
+        &catalog,
+        &tmp.path,
+        now,
+    );
+
+    let mut fast_mission = Mission {
+        id: Uuid::new_v4(),
+        mode: MissionMode::Fast,
+        extra_checks: vec!["Migrate worker queue to bounded channel.".to_string()],
+        ..Default::default()
+    };
+    fast_mission.ensure_fast_local_template_idx();
+    let fast_tpl = fast_mission.resolve_template(&templates);
+    let fast_compiled = compile_mission(&fast_mission, None, fast_tpl, &catalog, &tmp.path, now);
+
+    for (label, c) in [
+        ("normal_local", &normal_local_compiled),
+        ("fast_mode", &fast_compiled),
+    ] {
+        for forbidden in forbidden_phrases {
+            assert!(
+                !c.mission_md.contains(forbidden)
+                    && !c.one_liner.contains(forbidden)
+                    && !c.full_prompt.contains(forbidden),
+                "{label} compiled prompt should not assume PR review ({forbidden})"
+            );
+        }
+    }
+
+    // 3. Empty mission filename uses "-mission-" rather than "-review-"
+    let empty_mission = Mission::default();
+    let filename = mission_filename(&empty_mission, None, now);
+    assert!(
+        filename.contains("-mission-"),
+        "expected '-mission-' in empty mission filename, got {filename}"
+    );
+    assert!(!filename.contains("-review-"));
+}
+
+#[test]
+fn legacy_populated_stores_including_blueprints_load_cleanly() {
+    let tmp = TempDir::new("legacy_populated_stores");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let tpl = sample_build_and_ship_template();
+    let repo = sample_rust_repo(Some(tpl.id));
+    let bp = SubagentBlueprint {
+        id: Uuid::new_v4(),
+        name: "Legacy Saved Agent".to_string(),
+        slug: "legacy-saved-agent".to_string(),
+        role: "Verifier".to_string(),
+        badge_code: "VRF".to_string(),
+        accent_hex: "#22D399".to_string(),
+        default_stage_kind: StageKind::VerifierLoop,
+        default_model_hint: ModelHint::Balanced,
+        objective: "Check verification suite.".to_string(),
+        output_contract: "PASS/FAIL ledger.".to_string(),
+        guardrails: "Report exact results.".to_string(),
+        can_edit_files: false,
+        tags: vec!["legacy".to_string()],
+        is_sample: true,
+    };
+    let mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Legacy Existing Mission".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(tpl.id),
+        ..Default::default()
+    };
+    let populated = AppData {
+        repos: vec![repo.clone()],
+        templates: vec![tpl.clone()],
+        blueprints: vec![bp.clone()],
+        missions: vec![mission.clone()],
+        ..AppData::default()
+    };
+
+    manager
+        .save_all(&populated)
+        .expect("save legacy populated stores");
+
+    let (loaded, warnings) = manager.load_or_seed().expect("load legacy stores");
+    assert!(
+        warnings.is_empty(),
+        "Existing user data including blueprints.toml must load without warnings: {warnings:?}"
+    );
+    assert_eq!(loaded.repos, populated.repos);
+    assert_eq!(loaded.templates, populated.templates);
+    assert_eq!(loaded.blueprints, populated.blueprints);
+    assert_eq!(loaded.missions, populated.missions);
+}
+
+#[test]
+fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
+    let missing_dir = std::env::temp_dir().join(format!("shipdeck_missing_{}", Uuid::new_v4()));
+    let missing_manager = StorageManager::with_root(&missing_dir);
+    missing_manager
+        .clear_all_data()
+        .expect("clearing non-existent root must be a no-op");
+
+    let tmp = TempDir::new("clear_all_data");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let tpl = sample_build_and_ship_template();
+    let repo = sample_rust_repo(Some(tpl.id));
+    let mut populated = AppData {
+        repos: vec![repo.clone()],
+        templates: vec![tpl.clone()],
+        blueprints: vec![SubagentBlueprint {
+            id: Uuid::new_v4(),
+            name: "Dev Agent".to_string(),
+            slug: "dev-agent".to_string(),
+            ..Default::default()
+        }],
+        missions: vec![Mission {
+            id: Uuid::new_v4(),
+            title: "In-progress Mission".to_string(),
+            repo_id: Some(repo.id),
+            template_id: Some(tpl.id),
+            ..Default::default()
+        }],
+        ..AppData::default()
+    };
+    populated.settings.theme = ThemeMode::Light;
+    populated.stats.cleared_today = 4;
+    populated.stats.streak_days = 3;
+
+    manager
+        .save_all(&populated)
+        .expect("save populated stores");
+
+    let missions_dir = tmp.path.join("missions");
+    fs::create_dir_all(&missions_dir).expect("create missions dir");
+    fs::write(missions_dir.join("2026-12-06-mission.md"), "# Old Mission\n")
+        .expect("write mission file");
+
+    let backup_dir = manager
+        .create_daily_backup_if_needed(Date::new(2026, 12, 6).unwrap())
+        .expect("create backup")
+        .expect("expected backup dir");
+    assert!(backup_dir.exists());
+
+    fs::write(tmp.path.join("repos.toml.bak.12345"), "corrupt backup").expect("write bak");
+    fs::write(tmp.path.join(".missions.toml.abc.tmp"), "partial tmp").expect("write tmp");
+    fs::write(manager.missions_lock_path(), "pid=1\n").expect("write lock");
+
+    let unrelated = tmp.path.join("unrelated.txt");
+    fs::write(&unrelated, "keep me").expect("write unrelated file");
+
+    manager.clear_all_data().expect("clear all shipdeck data");
+
+    assert!(!manager.settings_path().exists());
+    assert!(!manager.stats_path().exists());
+    assert!(!manager.repos_path().exists());
+    assert!(!manager.templates_path().exists());
+    assert!(!manager.blueprints_path().exists());
+    assert!(!manager.missions_index_path().exists());
+    assert!(!manager.missions_lock_path().exists());
+    assert!(!missions_dir.exists());
+    assert!(!manager.backups_dir().exists());
+    assert!(!tmp.path.join("repos.toml.bak.12345").exists());
+    assert!(!tmp.path.join(".missions.toml.abc.tmp").exists());
+    assert_eq!(fs::read_to_string(&unrelated).expect("read unrelated"), "keep me");
+
+    let (fresh, warnings) = manager.load_or_seed().expect("reload after fresh clear");
+    assert!(warnings.is_empty());
+    assert_eq!(fresh, AppData::default());
+    assert_eq!(fresh.settings.theme, ThemeMode::Dark);
+    assert_eq!(fresh.stats.cleared_today, 0);
+    assert!(fresh.repos.is_empty());
+    assert!(fresh.templates.is_empty());
+    assert!(fresh.blueprints.is_empty());
+    assert!(fresh.missions.is_empty());
 }

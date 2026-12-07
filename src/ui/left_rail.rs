@@ -158,13 +158,13 @@ pub fn render_left_rail(
             // 1. Primary CTA Button: + New PR
             let new_pr_resp = ui
                 .add(
-                    StyledButton::new(tokens, "+ New PR", ButtonTone::Primary)
+                    StyledButton::new(tokens, "+ New Mission", ButtonTone::Primary)
                         .font_size(13.0)
                         .strong()
                         .corner_radius(9)
                         .min_size(egui::vec2(ui.available_width(), 36.0)),
                 )
-                .on_hover_text(format!("New PR ({})", shortcut_label("N")));
+                .on_hover_text(format!("New Mission ({})", shortcut_label("N")));
             claim_focus_slot(ui, &new_pr_resp, FOCUS_SLOT_NEW_PR_BTN);
             if new_pr_resp.clicked() {
                 actions.new_pr_review = true;
@@ -172,9 +172,9 @@ pub fn render_left_rail(
 
             ui.add_space(12.0);
 
-            // 2. PRs header + compact filter chips (Active, Done, All)
+            // 2. Missions header + compact filter chips (Active, Done, All)
             ui.label(
-                RichText::new("PRs")
+                RichText::new("Missions")
                     .size(11.0)
                     .strong()
                     .color(tokens.text_muted),
@@ -311,7 +311,7 @@ pub fn render_left_rail(
                             });
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
-                                    sel_mission.display_label(templates, "New PR");
+                                    sel_mission.display_label(templates, "New Mission");
                                 let is_open_done = sel_mission.status == MissionStatus::Done;
                                 let open_group = if is_open_done { "Done" } else { "Active" };
                                 let s_color = if is_open_done {
@@ -417,7 +417,7 @@ pub fn render_left_rail(
                                     0.85,
                                 );
                                 let pin_acc_label =
-                                    format!("Current PR (hidden by filter): {title_text}");
+                                    format!("Current mission (hidden by filter): {title_text}");
                                 pin_resp.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::Role::Button,
@@ -465,9 +465,9 @@ pub fn render_left_rail(
 
                             if filtered.is_empty() {
                                 let empty_msg = match filter {
-                                    SidebarFilter::Active => "No active PRs",
-                                    SidebarFilter::Done => "No done PRs",
-                                    SidebarFilter::All => "No PRs",
+                                    SidebarFilter::Active => "No active missions",
+                                    SidebarFilter::Done => "No done missions",
+                                    SidebarFilter::All => "No missions",
                                 };
                                 ui.add_space(20.0);
                                 ui.vertical_centered(|ui| {
@@ -491,7 +491,7 @@ pub fn render_left_rail(
                                 } else {
                                     tokens.accent_sky
                                 };
-                                let title_text = mission.display_label(templates, "New PR");
+                                let title_text = mission.display_label(templates, "New Mission");
                                 let is_fast = mission.is_fast_mode();
                                 let inline_repo_name = if is_fast {
                                     mission
@@ -555,7 +555,7 @@ pub fn render_left_rail(
                                         let edit_resp = ui.add(
                                             egui::TextEdit::singleline(&mut state.rename_buf)
                                                 .id_salt(("left_rail_pr_rename", mission.id))
-                                                .hint_text("PR name...")
+                                                .hint_text("Mission name...")
                                                 .desired_width(f32::INFINITY)
                                                 .margin(Margin::symmetric(6, 3)),
                                         );
@@ -563,7 +563,7 @@ pub fn render_left_rail(
                                             egui::WidgetInfo::labeled(
                                                 egui::Role::TextInput,
                                                 ui.is_enabled(),
-                                                "PR name",
+                                                "Mission name",
                                             )
                                         });
                                         enhance_standard_focus(ui, &edit_resp, 5, tokens);
@@ -597,7 +597,7 @@ pub fn render_left_rail(
                                                         .font_size(10.5)
                                                         .corner_radius(6)
                                                         .padding(egui::vec2(7.0, 2.0))
-                                                        .accessible_label("Cancel PR rename"),
+                                                        .accessible_label("Cancel mission rename"),
                                                     )
                                                     .clicked()
                                                 {
@@ -617,7 +617,7 @@ pub fn render_left_rail(
                                                         .selected(true)
                                                         .corner_radius(6)
                                                         .padding(egui::vec2(8.0, 2.0))
-                                                        .accessible_label("Save PR name"),
+                                                        .accessible_label("Save mission name"),
                                                     )
                                                     .clicked()
                                                 {
@@ -928,7 +928,7 @@ pub fn render_left_rail(
                                 }
 
                                 let card_acc_label =
-                                    format!("PR Review: {title_text} ({repo_name}, {status_text})");
+                                    format!("Mission: {title_text} ({repo_name}, {status_text})");
                                 card_resp.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::Role::Button,
@@ -1152,7 +1152,7 @@ fn pr_actions_menu_trigger(
     let (_, rect) = ui.allocate_space(desired);
     let resp = ui.interact(rect, id, Sense::click());
     let enabled = ui.is_enabled();
-    let acc_label = format!("PR actions: {title_text}");
+    let acc_label = format!("Mission actions: {title_text}");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &acc_label));
     ui.ctx().accesskit_node_builder(resp.id, |builder| {
         builder.set_expanded(is_open);
@@ -1218,7 +1218,7 @@ fn pr_actions_menu_trigger(
             );
         });
     }
-    resp.on_hover_text("PR actions")
+    resp.on_hover_text("Mission actions")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1361,7 +1361,7 @@ fn render_pr_actions_menu_popup(
 
     ctx.accesskit_node_builder(menu_area_id, |builder| {
         builder.set_role(egui::accesskit::Role::Menu);
-        builder.set_label(format!("PR actions menu: {menu_title}"));
+        builder.set_label(format!("Mission actions menu: {menu_title}"));
     });
 
     if edit_clicked {
@@ -1396,9 +1396,9 @@ fn render_pr_actions_menu_popup(
         actions.request_delete = Some(
             DeleteRequest::new(
                 DeleteTarget::Mission { mission_id },
-                "Delete PR?",
+                "Delete mission?",
                 menu_title,
-                "Permanently removes this PR and its checks.",
+                "Permanently removes this mission and its requirements.",
             )
             .with_restore_focus(trigger_id),
         );
