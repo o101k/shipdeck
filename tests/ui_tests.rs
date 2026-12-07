@@ -694,8 +694,20 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
             .status,
         MissionStatus::Done
     );
-    assert_eq!(harness.state().data.stats.cleared_today, 1);
-    assert_eq!(harness.state().data.stats.streak_days, 1);
+    assert_eq!(
+        harness.state().feedback.latest_toast_message(),
+        Some("Done")
+    );
+    assert!(
+        harness
+            .query_by_label("Daily mission goal: 1 of 5")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_label("Daily mission goal: 0 of 5")
+            .is_none()
+    );
 
     // 4. Visit My Repos & verify streamlined form (no Default Base Branch / Local Folder in main form)
     harness.get_by_label("Repos (3)").click();
@@ -2962,7 +2974,10 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
             .unwrap();
         assert_eq!(m0.status, MissionStatus::Done);
         assert!(m0.completed_at.is_some());
-        assert_eq!(harness.state().data.stats.cleared_today, 1);
+        assert_eq!(
+            harness.state().feedback.latest_toast_message(),
+            Some("Done")
+        );
         assert_eq!(
             harness.state().selected_mission_id,
             Some(id1),
@@ -2998,7 +3013,10 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
             .unwrap();
         assert_eq!(m2.status, MissionStatus::Done);
         assert!(m2.completed_at.is_some());
-        assert_eq!(harness.state().data.stats.cleared_today, 2);
+        assert_eq!(
+            harness.state().feedback.latest_toast_message(),
+            Some("Done")
+        );
         assert_eq!(
             harness.state().selected_mission_id,
             Some(id1),
@@ -3060,11 +3078,10 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
         (id0, id1, id2)
     };
 
-    // 4. Reload from disk and verify statuses and daily stats persisted
+    // 4. Reload from disk and verify statuses persisted
     let mut reloaded = new_test_harness(&tmp);
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, Some(id0));
-    assert_eq!(reloaded.state().data.stats.cleared_today, 2);
 
     let p0 = reloaded
         .state()
