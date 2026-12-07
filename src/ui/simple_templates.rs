@@ -5,6 +5,7 @@ use crate::model::{OrchestrationTemplate, SubagentBlueprint};
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::icon::UiIcon;
 use super::motion::{DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade};
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::squad_editor::{
@@ -14,8 +15,8 @@ use super::squad_editor::{
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
-    consume_escape_in_workspace, enhance_standard_focus, request_focus_slot, restore_focus_id,
-    right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_standard_focus, optional_field_label, request_focus_slot,
+    restore_focus_id, right_aligned_horizontal, section_card,
 };
 
 const TPL_STEP_ID_PREFIX: &str = "tpl_step";
@@ -167,7 +168,8 @@ pub fn render_simple_templates(
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.0)
                         .corner_radius(8)
                         .min_size(egui::vec2(84.0, 32.0)),
@@ -307,12 +309,8 @@ pub fn render_simple_templates(
                             actions.dirty = true;
                         }
 
-                        let desc_lbl = cols[1].label(
-                            RichText::new("Description")
-                                .size(12.0)
-                                .strong()
-                                .color(tokens.text_secondary),
-                        );
+                        let desc_lbl =
+                            optional_field_label(&mut cols[1], tokens, "Description", 12.0, true);
                         cols[1].add_space(3.0);
                         let desc_resp = cols[1]
                             .add(
@@ -329,15 +327,11 @@ pub fn render_simple_templates(
                     });
 
                     ui.add_space(8.0);
-                    let dir_arrow = if state.directive_open { "^" } else { "v" };
                     if ui
                         .add(
-                            StyledButton::new(
-                                tokens,
-                                format!("Directive & Output {dir_arrow}"),
-                                ButtonTone::Ghost,
-                            )
-                            .font_size(11.0)
+                            StyledButton::new(tokens, "Directive & Output", ButtonTone::Ghost)
+                                .disclosure_chevron(state.directive_open)
+                                .font_size(11.0)
                             .selected(state.directive_open)
                             .corner_radius(6)
                             .padding(egui::vec2(7.0, 3.0)),
@@ -353,12 +347,7 @@ pub fn render_simple_templates(
                         state.directive_open,
                         |ui| {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Directive")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.text_secondary),
-                            );
+                            optional_field_label(ui, tokens, "Directive", 11.5, true);
                             ui.add_space(3.0);
                             if rich_text_editor(
                                 ui,
@@ -377,12 +366,7 @@ pub fn render_simple_templates(
                             }
 
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Output")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.text_secondary),
-                            );
+                            optional_field_label(ui, tokens, "Output", 11.5, true);
                             ui.add_space(3.0);
                             if rich_text_editor(
                                 ui,

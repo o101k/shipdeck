@@ -328,9 +328,9 @@ fn render_all_views_screenshots() {
     save_shot(&mut harness, &out_dir, "02_step2_what_to_check.png");
 
     // 3. Step 3: Prompt (after clicking Copy Prompt so toast + confetti show!)
-    harness.get_by_label("Next: Prompt ->").scroll_to_me();
+    harness.get_by_label("Next: Prompt").scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     let copy_label = format!(
         "Copy Prompt  ({})",

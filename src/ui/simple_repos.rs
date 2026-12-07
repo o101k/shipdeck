@@ -8,6 +8,7 @@ use crate::model::{RepoProfile, RepoVar};
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade,
 };
@@ -15,8 +16,8 @@ use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
-    consume_escape_in_workspace, enhance_standard_focus, pill_chip, request_focus_slot,
-    right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_standard_focus, optional_field_label, optional_tag,
+    pill_chip, request_focus_slot, right_aligned_horizontal, section_card,
 };
 
 pub const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
@@ -156,7 +157,8 @@ pub fn render_simple_repos(
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.0)
                         .corner_radius(8)
                         .min_size(egui::vec2(84.0, 32.0)),
@@ -301,12 +303,14 @@ pub fn render_simple_repos(
 
                     let mut tpl_lbl_id = None;
                     cols[1].horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         let lbl = ui.label(
                             RichText::new("Template")
                                 .size(12.0)
                                 .strong()
                                 .color(tokens.text_secondary),
                         );
+                        optional_tag(ui, tokens);
                         tpl_lbl_id = Some(lbl.id);
                         right_aligned_horizontal(ui, "repos_tpl_shortcut", |ui| {
                             if templates_snapshot.is_empty() {
@@ -392,12 +396,7 @@ pub fn render_simple_repos(
                 ui.add_space(12.0);
 
                 // Row 2: Verification + 1-click chips
-                ui.label(
-                    RichText::new("Verification")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
+                optional_field_label(ui, tokens, "Verification", 12.0, true);
                 ui.add_space(4.0);
                 if rich_text_editor(
                     ui,
@@ -449,12 +448,7 @@ pub fn render_simple_repos(
                 ui.add_space(12.0);
 
                 // Row 3: Guidelines
-                ui.label(
-                    RichText::new("Guidelines")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
+                optional_field_label(ui, tokens, "Guidelines", 12.0, true);
                 ui.add_space(4.0);
                 if rich_text_editor(
                     ui,
@@ -474,15 +468,11 @@ pub fn render_simple_repos(
                 ui.add_space(8.0);
 
                 // Collapsible Advanced & AGENTS.md (collapsed by default)
-                let arrow = if state.advanced_open { "^" } else { "v" };
                 if ui
                     .add(
-                        StyledButton::new(
-                            tokens,
-                            format!("Advanced & AGENTS.md {arrow}"),
-                            ButtonTone::Ghost,
-                        )
-                        .font_size(12.0)
+                        StyledButton::new(tokens, "Advanced & AGENTS.md", ButtonTone::Ghost)
+                            .disclosure_chevron(state.advanced_open)
+                            .font_size(12.0)
                         .strong()
                         .selected(state.advanced_open)
                         .corner_radius(6)
@@ -501,11 +491,8 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Local Folder
-                    let folder_lbl = ui.label(
-                        RichText::new("Local Folder")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    let folder_lbl =
+                        optional_field_label(ui, tokens, "Local Folder", 11.5, false);
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
                         let mut path_str = repo
@@ -550,11 +537,8 @@ pub fn render_simple_repos(
 
                     // Remote URL & Slug
                     ui.columns(2, |cols| {
-                        let url_lbl = cols[0].label(
-                            RichText::new("Remote URL")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        );
+                        let url_lbl =
+                            optional_field_label(&mut cols[0], tokens, "Remote URL", 11.5, false);
                         let url_resp = cols[0]
                             .add(
                                 egui::TextEdit::singleline(&mut repo.remote_url)
@@ -566,11 +550,8 @@ pub fn render_simple_repos(
                             actions.dirty = true;
                         }
 
-                        let slug_lbl = cols[1].label(
-                            RichText::new("Slug")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        );
+                        let slug_lbl =
+                            optional_field_label(&mut cols[1], tokens, "Slug", 11.5, false);
                         let slug_resp = cols[1]
                             .add(
                                 egui::TextEdit::singleline(&mut repo.slug)
@@ -593,11 +574,8 @@ pub fn render_simple_repos(
                         state.editing_tag_idx = None;
                         state.editing_tag_buf.clear();
                     }
-                    let tags_lbl = ui.label(
-                        RichText::new("Tech Stack Tags")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    let tags_lbl =
+                        optional_field_label(ui, tokens, "Tech Stack Tags", 11.5, false);
                     ui.add_space(4.0);
                     let tag_count = repo.tech_stack.len();
                     let mut move_tag_left = None;
@@ -686,12 +664,12 @@ pub fn render_simple_repos(
                                                 && ui
                                                     .add_enabled(
                                                         idx > 0,
-                                                        StyledButton::new(
+                                                        StyledButton::icon(
                                                             tokens,
-                                                            "←",
+                                                            UiIcon::arrow_left(),
                                                             ButtonTone::Ghost,
                                                         )
-                                                        .font_size(10.0)
+                                                        .icon_size(11.0)
                                                         .text_color(tokens.text_muted)
                                                         .corner_radius(6)
                                                         .min_size(egui::vec2(16.0, 18.0))
@@ -727,12 +705,12 @@ pub fn render_simple_repos(
                                                 && ui
                                                     .add_enabled(
                                                         idx + 1 < tag_count,
-                                                        StyledButton::new(
+                                                        StyledButton::icon(
                                                             tokens,
-                                                            "→",
+                                                            UiIcon::arrow_right(),
                                                             ButtonTone::Ghost,
                                                         )
-                                                        .font_size(10.0)
+                                                        .icon_size(11.0)
                                                         .text_color(tokens.text_muted)
                                                         .corner_radius(6)
                                                         .min_size(egui::vec2(16.0, 18.0))
@@ -847,11 +825,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Architecture Notes
-                    ui.label(
-                        RichText::new("Architecture Notes")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    optional_field_label(ui, tokens, "Architecture Notes", 11.5, false);
                     ui.add_space(3.0);
                     if rich_text_editor(
                         ui,
@@ -879,11 +853,8 @@ pub fn render_simple_repos(
                         state.editing_path_idx = None;
                         state.editing_path_buf.clear();
                     }
-                    let paths_lbl = ui.label(
-                        RichText::new("Sensitive Paths")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    let paths_lbl =
+                        optional_field_label(ui, tokens, "Sensitive Paths", 11.5, false);
                     let path_count = repo.sensitive_paths.len();
                     let mut move_path_up = None;
                     let mut move_path_down = None;
@@ -952,16 +923,20 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx > 0,
-                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(20.0, 20.0))
-                                                    .padding(egui::vec2(4.0, 1.0))
-                                                    .accessible_label(format!(
-                                                        "Move sensitive path {} up",
-                                                        idx + 1
-                                                    )),
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_up(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(20.0, 20.0))
+                                                .padding(egui::vec2(4.0, 1.0))
+                                                .accessible_label(format!(
+                                                    "Move sensitive path {} up",
+                                                    idx + 1
+                                                )),
                                             )
                                             .on_hover_text("Move path up")
                                             .clicked()
@@ -971,9 +946,13 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx + 1 < path_count,
-                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_down(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
                                                     .corner_radius(6)
                                                     .min_size(egui::vec2(20.0, 20.0))
                                                     .padding(egui::vec2(4.0, 1.0))
@@ -1121,11 +1100,7 @@ pub fn render_simple_repos(
                         state.editing_var_key.clear();
                         state.editing_var_value.clear();
                     }
-                    ui.label(
-                        RichText::new("Custom {{VARS}}")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    optional_field_label(ui, tokens, "Custom {{VARS}}", 11.5, false);
                     let var_count = repo.custom_vars.len();
                     let mut move_var_up = None;
                     let mut move_var_down = None;
@@ -1214,16 +1189,20 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx > 0,
-                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(20.0, 20.0))
-                                                    .padding(egui::vec2(4.0, 1.0))
-                                                    .accessible_label(format!(
-                                                        "Move variable {} up",
-                                                        v.key
-                                                    )),
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_up(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(20.0, 20.0))
+                                                .padding(egui::vec2(4.0, 1.0))
+                                                .accessible_label(format!(
+                                                    "Move variable {} up",
+                                                    v.key
+                                                )),
                                             )
                                             .on_hover_text("Move variable up")
                                             .clicked()
@@ -1233,9 +1212,13 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx + 1 < var_count,
-                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_down(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
                                                     .corner_radius(6)
                                                     .min_size(egui::vec2(20.0, 20.0))
                                                     .padding(egui::vec2(4.0, 1.0))

@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 eframe = "0.37"
 egui = "0.37"
+egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 directories = "6"

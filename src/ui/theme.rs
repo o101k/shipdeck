@@ -220,6 +220,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
 
 pub fn apply_theme_tokens(ctx: &egui::Context, mode: ThemeMode, t: &ThemeTokens) {
     ensure_fonts_installed(ctx);
+    super::icon::ensure_svg_loaders_installed(ctx);
     let egui_theme = match mode {
         ThemeMode::Dark => Theme::Dark,
         ThemeMode::Light => Theme::Light,

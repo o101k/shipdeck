@@ -345,7 +345,7 @@ fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
         None
     );
 
-    // Initial seed writes the 6 TOML store files (without creating a backup before they exist).
+    // Initial seed writes the 5 TOML store files (without creating a backup before they exist).
     let (_seeded, warnings) = manager.load_or_seed().expect("initial seed");
     assert!(warnings.is_empty());
 
@@ -358,7 +358,7 @@ fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
         .expect("day1 backup")
         .expect("expected day1 snapshot path");
     assert!(snap1.join("settings.toml").exists());
-    assert!(snap1.join("stats.toml").exists());
+    assert!(!snap1.join("stats.toml").exists());
     assert!(snap1.join("repos.toml").exists());
     assert!(snap1.join("templates.toml").exists());
     assert!(snap1.join("blueprints.toml").exists());
@@ -440,6 +440,73 @@ mcp_port = 7457
 }
 
 #[test]
+fn legacy_stats_toml_on_disk_is_ignored_cleanly_without_warnings_or_backup() {
+    let tmp = TempDir::new("legacy_stats_compat");
+    let manager = StorageManager::with_root(&tmp.path);
+
+    let settings_toml = r#"
+schema_version = 1
+
+[data]
+theme = "Light"
+"#;
+    fs::write(manager.settings_path(), settings_toml).expect("write settings.toml");
+
+    let legacy_stats_toml = r#"
+schema_version = 1
+
+[data]
+cleared_today = 3
+daily_goal = 5
+streak_days = 4
+total_cleared_all_time = 21
+last_active_date = "2026-12-06"
+"#;
+    let legacy_stats_path = tmp.path.join("stats.toml");
+    fs::write(&legacy_stats_path, legacy_stats_toml).expect("write legacy stats.toml");
+
+    let (loaded, warnings) = manager
+        .load_or_seed()
+        .expect("load stores with legacy stats");
+    assert!(
+        warnings.is_empty(),
+        "Legacy stats.toml on disk must be ignored cleanly without warnings, got: {warnings:?}"
+    );
+    assert_eq!(loaded.settings.theme, ThemeMode::Light);
+
+    let has_bak = fs::read_dir(&tmp.path)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".bak."));
+    assert!(
+        !has_bak,
+        "Legacy stats.toml should not trigger a backup/reset"
+    );
+
+    // Even corrupt/unparseable legacy stats.toml on disk must be ignored without warnings or .bak files.
+    fs::write(&legacy_stats_path, "not = [valid").expect("write corrupt legacy stats.toml");
+    let (reloaded, reload_warnings) = manager
+        .load_or_seed()
+        .expect("load stores with corrupt legacy stats");
+    assert!(
+        reload_warnings.is_empty(),
+        "Corrupt legacy stats.toml must not emit warnings, got: {reload_warnings:?}"
+    );
+    assert_eq!(reloaded.settings.theme, ThemeMode::Light);
+
+    let has_bak_after = fs::read_dir(&tmp.path)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".bak."));
+    assert!(
+        !has_bak_after,
+        "Corrupt legacy stats.toml should not trigger a backup/reset"
+    );
+
+    manager.save_all(&reloaded).expect("save all current stores");
+}
+
+#[test]
 fn legacy_chrono_timestamps_and_dates_in_toml_load_cleanly() {
     let tmp = TempDir::new("legacy_chrono_compat");
     let manager = StorageManager::with_root(&tmp.path);
@@ -454,7 +521,7 @@ streak_days = 3
 total_cleared_all_time = 10
 last_active_date = "2026-11-24"
 "#;
-    fs::write(manager.stats_path(), legacy_stats_toml).expect("write legacy stats.toml");
+    fs::write(tmp.path.join("stats.toml"), legacy_stats_toml).expect("write legacy stats.toml");
 
     let legacy_missions_toml = r#"
 schema_version = 1
@@ -477,23 +544,13 @@ summary = "Looks good"
     fs::write(manager.missions_index_path(), legacy_missions_toml)
         .expect("write legacy missions.toml");
 
-    let (mut loaded, warnings) = manager
+    let (loaded, warnings) = manager
         .load_or_seed()
         .expect("load legacy chrono stores");
     assert!(
         warnings.is_empty(),
         "Legacy chrono timestamps/dates must load cleanly without warnings, got: {warnings:?}"
     );
-
-    assert_eq!(
-        loaded.stats.last_active_date,
-        Some(Date::new(2026, 11, 24).unwrap())
-    );
-    loaded
-        .stats
-        .record_completion(Date::new(2026, 11, 25).unwrap());
-    assert_eq!(loaded.stats.streak_days, 4);
-    assert_eq!(loaded.stats.cleared_today, 1);
 
     assert_eq!(loaded.missions.len(), 1);
     let m = &loaded.missions[0];
@@ -796,12 +853,14 @@ fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
         ..AppData::default()
     };
     populated.settings.theme = ThemeMode::Light;
-    populated.stats.cleared_today = 4;
-    populated.stats.streak_days = 3;
 
     manager
         .save_all(&populated)
         .expect("save populated stores");
+
+    let legacy_stats_path = tmp.path.join("stats.toml");
+    fs::write(&legacy_stats_path, "schema_version = 1\n[data]\ndaily_goal = 5\n")
+        .expect("write legacy stats.toml");
 
     let missions_dir = tmp.path.join("missions");
     fs::create_dir_all(&missions_dir).expect("create missions dir");
@@ -815,7 +874,11 @@ fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
     assert!(backup_dir.exists());
 
     fs::write(tmp.path.join("repos.toml.bak.12345"), "corrupt backup").expect("write bak");
+    fs::write(tmp.path.join("stats.toml.bak.12345"), "legacy stats backup")
+        .expect("write legacy stats bak");
     fs::write(tmp.path.join(".missions.toml.abc.tmp"), "partial tmp").expect("write tmp");
+    fs::write(tmp.path.join(".stats.toml.abc.tmp"), "legacy stats tmp")
+        .expect("write legacy stats tmp");
     fs::write(manager.missions_lock_path(), "pid=1\n").expect("write lock");
 
     let unrelated = tmp.path.join("unrelated.txt");
@@ -824,7 +887,7 @@ fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
     manager.clear_all_data().expect("clear all shipdeck data");
 
     assert!(!manager.settings_path().exists());
-    assert!(!manager.stats_path().exists());
+    assert!(!legacy_stats_path.exists());
     assert!(!manager.repos_path().exists());
     assert!(!manager.templates_path().exists());
     assert!(!manager.blueprints_path().exists());
@@ -833,14 +896,16 @@ fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
     assert!(!missions_dir.exists());
     assert!(!manager.backups_dir().exists());
     assert!(!tmp.path.join("repos.toml.bak.12345").exists());
+    assert!(!tmp.path.join("stats.toml.bak.12345").exists());
     assert!(!tmp.path.join(".missions.toml.abc.tmp").exists());
+    assert!(!tmp.path.join(".stats.toml.abc.tmp").exists());
     assert_eq!(fs::read_to_string(&unrelated).expect("read unrelated"), "keep me");
 
     let (fresh, warnings) = manager.load_or_seed().expect("reload after fresh clear");
     assert!(warnings.is_empty());
     assert_eq!(fresh, AppData::default());
     assert_eq!(fresh.settings.theme, ThemeMode::Dark);
-    assert_eq!(fresh.stats.cleared_today, 0);
+    assert!(!legacy_stats_path.exists());
     assert!(fresh.repos.is_empty());
     assert!(fresh.templates.is_empty());
     assert!(fresh.blueprints.is_empty());

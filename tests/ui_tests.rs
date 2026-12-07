@@ -18,6 +18,7 @@ use shipdeck::model::{
     SubagentStep, ThemeMode,
 };
 use shipdeck::storage::{AppData, StorageManager};
+use shipdeck::ui::icon::{ARROW_SVG_URI, CHEVRON_SVG_URI, UiIcon, ensure_svg_loaders_installed};
 use shipdeck::ui::left_rail::SidebarFilter;
 use shipdeck::ui::wizard::WizardStep;
 use shipdeck::{ActiveApp, ShipDeckApp};
@@ -589,11 +590,11 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
 
     // Expand subagent customization and turn one agent Off
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     harness
@@ -609,10 +610,10 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         .click();
     harness.run();
 
-    let next_gen = harness.get_by_label("Next: Prompt ->");
+    let next_gen = harness.get_by_label("Next: Prompt");
     next_gen.scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -700,8 +701,20 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
             .status,
         MissionStatus::Done
     );
-    assert_eq!(harness.state().data.stats.cleared_today, 1);
-    assert_eq!(harness.state().data.stats.streak_days, 1);
+    assert_eq!(
+        harness.state().feedback.latest_toast_message(),
+        Some("Done")
+    );
+    assert!(
+        harness
+            .query_by_label("Daily mission goal: 1 of 5")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_label("Daily mission goal: 0 of 5")
+            .is_none()
+    );
 
     // 4. Visit My Repos & verify streamlined form (no Default Base Branch / Local Folder in main form)
     harness.get_by_label("Repos (3)").click();
@@ -718,7 +731,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
             .contains("UI/E2E smoke")
     );
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -731,7 +744,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     assert_eq!(harness.state().main_view, MainView::Templates);
     assert!(harness.query_by_label("Agents").is_some());
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -779,9 +792,9 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     // Save the repo and verify guidance persists
     harness.state_mut().wizard_state.new_repo_name = "rich-notes-api".to_string();
     harness.run();
-    harness.get_by_label("Save & Next ->").scroll_to_me();
+    harness.get_by_label("Save & Next").scroll_to_me();
     harness.run();
-    harness.get_by_label("Save & Next ->").click();
+    harness.get_by_label("Save & Next").click();
     harness.run();
     assert!(
         harness
@@ -798,7 +811,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     assert!(harness.query_by_label("Verification Guidance").is_some());
     assert!(harness.query_by_label("Project Guidelines").is_some());
     harness
-        .get_by_label("Advanced & AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md")
         .click();
     harness.run();
     assert!(
@@ -816,7 +829,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
         .click();
     harness.run();
     assert!(harness.query_by_label("Agent Objective").is_some());
-    harness.get_by_label("Advanced v").click();
+    harness.get_by_label("Advanced").click();
     harness.run();
     assert!(
         harness.query_all_by_label("Output Contract").count() >= 2,
@@ -984,9 +997,9 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             "Hidden-PR banner must not appear when a non-PR view is shown in the panel"
         );
 
-        // Returning via "<- Back" shows PR #2 in the panel again, deselects My Templates,
+        // Returning via "Back" shows PR #2 in the panel again, deselects My Templates,
         // and now pins the hidden-selected PR indicator since filter is Done.
-        harness.get_by_label("<- Back").click();
+        harness.get_by_label("Back").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -1193,7 +1206,7 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     assert!(harness.get_by_label("Port").is_focused());
 
     // 6. Navigate back to Home via <- Apps, then into SquadDeck via its tile.
-    harness.get_by_label("<- Apps").click();
+    harness.get_by_label("Back to Apps").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::Home);
     assert!(harness.get_by_label("Open SquadDeck").is_focused());
@@ -1273,7 +1286,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this mission
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     harness
@@ -1399,10 +1412,10 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 4. Advance to Step 3 and verify summary badge + compiled prompt
     harness
-        .get_by_label("Next: Prompt ->")
+        .get_by_label("Next: Prompt")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -1504,13 +1517,13 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
         .template_id = Some(tpl_id);
     harness.run();
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     harness.get_by_label("2. Plan").click();
     harness.run();
 
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     assert!(
@@ -1703,11 +1716,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
 
     // Expand optional directive & output contract editor and check accessibility
     harness
-        .get_by_label("Directive & Output v")
+        .get_by_label("Directive & Output")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Directive & Output v")
+        .get_by_label("Directive & Output")
         .click();
     harness.run();
     assert!(
@@ -1772,10 +1785,10 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
 
     harness
-        .get_by_label("Next: Prompt ->")
+        .get_by_label("Next: Prompt")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -1803,11 +1816,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         .click();
     harness.run();
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     harness.get_by_label("+ Add Agent").scroll_to_me();
@@ -2141,7 +2154,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced & AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md")
         .click();
     harness.run();
 
@@ -2301,10 +2314,10 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
         .click();
     harness.run();
     harness
-        .get_by_label("Advanced v")
+        .get_by_label("Advanced")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Advanced v").click();
+    harness.get_by_label("Advanced").click();
     harness.run();
     harness.get_by_label("Delete Agent").scroll_to_me();
     harness.run();
@@ -2384,9 +2397,9 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         assert_eq!(harness.state().data.repos, baseline_repos);
 
         // 2. Step 2: direct requirements & agents forms — zero saved templates, chips, or preset menus!
-        harness.get_by_label("Next: Plan ->").scroll_to_me();
+        harness.get_by_label("Next: Plan").scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: Plan ->").click();
+        harness.get_by_label("Next: Plan").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -2399,7 +2412,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         );
         assert!(harness.query_by_label("+ Security Scan").is_none());
         assert!(harness.query_by_label("+ Preset v").is_none());
-        assert!(harness.query_by_label("+ Saved Agent v").is_none());
+        assert!(harness.query_by_label("+ Saved Agent").is_none());
         assert!(
             harness.get_by_label("Add Requirement or Check").is_focused(),
             "Fast Mode Step 2 should immediately focus the requirements input"
@@ -2467,10 +2480,10 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
 
         // 3. Step 3: Copy & Send renders Fast Mode badges & self-contained compiled prompt
         harness
-            .get_by_label("Next: Prompt ->")
+            .get_by_label("Next: Prompt")
             .scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: Prompt ->").click();
+        harness.get_by_label("Next: Prompt").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -2968,7 +2981,10 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
             .unwrap();
         assert_eq!(m0.status, MissionStatus::Done);
         assert!(m0.completed_at.is_some());
-        assert_eq!(harness.state().data.stats.cleared_today, 1);
+        assert_eq!(
+            harness.state().feedback.latest_toast_message(),
+            Some("Done")
+        );
         assert_eq!(
             harness.state().selected_mission_id,
             Some(id1),
@@ -3004,7 +3020,10 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
             .unwrap();
         assert_eq!(m2.status, MissionStatus::Done);
         assert!(m2.completed_at.is_some());
-        assert_eq!(harness.state().data.stats.cleared_today, 2);
+        assert_eq!(
+            harness.state().feedback.latest_toast_message(),
+            Some("Done")
+        );
         assert_eq!(
             harness.state().selected_mission_id,
             Some(id1),
@@ -3066,11 +3085,10 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
         (id0, id1, id2)
     };
 
-    // 4. Reload from disk and verify statuses and daily stats persisted
+    // 4. Reload from disk and verify statuses persisted
     let mut reloaded = new_test_harness(&tmp);
     reloaded.run();
     assert_eq!(reloaded.state().selected_mission_id, Some(id0));
-    assert_eq!(reloaded.state().data.stats.cleared_today, 2);
 
     let p0 = reloaded
         .state()
@@ -3137,9 +3155,9 @@ fn clean_slate_startup_has_zero_boilerplate_and_allows_deleting_to_zero() {
     harness.run();
     assert_eq!(harness.state().data.repos[0].name, "clean-repo");
 
-    harness.get_by_label("Advanced & AGENTS.md v").scroll_to_me();
+    harness.get_by_label("Advanced & AGENTS.md").scroll_to_me();
     harness.run();
-    harness.get_by_label("Advanced & AGENTS.md v").click();
+    harness.get_by_label("Advanced & AGENTS.md").click();
     harness.run();
     harness.get_by_label("Delete Repo").scroll_to_me();
     harness.run();
@@ -3165,13 +3183,13 @@ fn clean_slate_startup_has_zero_boilerplate_and_allows_deleting_to_zero() {
     harness.event(egui::Event::Text("Clean Squad".to_string()));
     harness.run();
 
-    harness.get_by_label("Directive & Output v").click();
+    harness.get_by_label("Directive & Output").click();
     harness.run();
     assert!(harness.query_by_label("Template Orchestrator Directive").is_some());
     assert!(harness.query_by_label("Template Final Output Contract").is_some());
 
     assert!(harness.query_by_label("+ Preset v").is_none());
-    assert!(harness.query_by_label("+ Saved Agent v").is_none());
+    assert!(harness.query_by_label("+ Saved Agent").is_none());
     harness.get_by_label("+ Add Agent").scroll_to_me();
     harness.run();
     harness.get_by_label("+ Add Agent").click();
@@ -3235,7 +3253,7 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
     harness.event(egui::Event::Text("Implementer".to_string()));
     harness.run();
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -3250,7 +3268,7 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
     harness.get_by_label("Edit Template").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -3524,4 +3542,508 @@ fn focus_timer_syncs_with_menu_bar_and_handles_menu_bar_commands() {
 
     eframe::App::on_exit(harness.state_mut());
     assert!(menu_state.lock().unwrap().cleared);
+}
+
+#[test]
+fn unified_svg_arrow_and_chevron_icons_load_and_orient_cleanly() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    assert_ne!(ARROW_SVG_URI, CHEVRON_SVG_URI);
+
+    for arrow in [
+        UiIcon::arrow_up(),
+        UiIcon::arrow_down(),
+        UiIcon::arrow_left(),
+        UiIcon::arrow_right(),
+    ] {
+        assert_eq!(arrow.uri(), ARROW_SVG_URI);
+    }
+    assert!(UiIcon::arrow_up().rotation_radians().abs() < 1e-5);
+    assert!((UiIcon::arrow_down().rotation_radians() - PI).abs() < 1e-5);
+    assert!((UiIcon::arrow_left().rotation_radians() + FRAC_PI_2).abs() < 1e-5);
+    assert!((UiIcon::arrow_right().rotation_radians() - FRAC_PI_2).abs() < 1e-5);
+
+    assert_eq!(UiIcon::chevron(false).uri(), CHEVRON_SVG_URI);
+    assert_eq!(UiIcon::chevron(true).uri(), CHEVRON_SVG_URI);
+    assert!(UiIcon::chevron(false).rotation_radians().abs() < 1e-5);
+    assert!((UiIcon::chevron(true).rotation_radians() - PI).abs() < 1e-5);
+    assert!((UiIcon::chevron_animated(0.5).rotation_radians() - FRAC_PI_2).abs() < 1e-5);
+
+    let tmp_home = TempDir::new("unified_svg_home");
+    let mut home_harness = new_home_harness(&tmp_home);
+    home_harness.run();
+
+    ensure_svg_loaders_installed(&home_harness.ctx);
+    let size_hint = egui::load::SizeHint::Size {
+        width: 16,
+        height: 16,
+        maintain_aspect_ratio: false,
+    };
+    for icon in [UiIcon::arrow_up(), UiIcon::chevron_down()] {
+        let poll = icon
+            .source()
+            .load(&home_harness.ctx, egui::TextureOptions::LINEAR, size_hint)
+            .expect("SVG icon should decode cleanly");
+        match poll {
+            egui::load::TexturePoll::Ready { texture } => {
+                assert!(
+                    (texture.size.x - 16.0).abs() < 0.5 && (texture.size.y - 16.0).abs() < 0.5,
+                    "Expected 16x16 rasterized SVG texture for {}, got {:?}",
+                    icon.uri(),
+                    texture.size
+                );
+            }
+            egui::load::TexturePoll::Pending { .. } => {
+                panic!("Expected immediate synchronous SVG rasterization for {}", icon.uri());
+            }
+        }
+    }
+
+    // PortsConfig uses SVG leading arrow with distinct accessible label ("Back to Apps")
+    home_harness.get_by_label("Open PortsConfig").click();
+    home_harness.run();
+    assert!(home_harness.query_by_label("Back to Apps").is_some());
+    assert!(home_harness.query_by_label("<- Apps").is_none());
+    home_harness.get_by_label("Back to Apps").click();
+    home_harness.run();
+    home_harness.check_accessibility();
+
+    // SquadDeck Wizard Step 2 and Repos use clean labels with SVG chevrons & arrows
+    let tmp_squad = TempDir::new("unified_svg_squad");
+    let mut harness = new_test_harness(&tmp_squad);
+    harness.run();
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    assert!(harness.query_by_label("Customize for This Mission").is_some());
+    assert!(harness.query_by_label("Customize for This Mission v").is_none());
+    assert!(harness.query_by_label("Next: Prompt").is_some());
+    assert!(harness.query_by_label("Next: Prompt ->").is_none());
+
+    harness.get_by_label("Repos (3)").click();
+    harness.run();
+    assert!(harness.query_by_label("Advanced & AGENTS.md").is_some());
+    assert!(harness.query_by_label("Advanced & AGENTS.md v").is_none());
+    harness.get_by_label("Advanced & AGENTS.md").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Advanced & AGENTS.md").click();
+    harness.run();
+    assert!(harness.query_by_label("Move tag Rust left").is_some());
+    assert!(harness.query_by_label("Move tag Rust right").is_some());
+    assert!(harness.query_by_label("Move sensitive path 1 up").is_some());
+    assert!(harness.query_by_label("Move sensitive path 1 down").is_some());
+    harness.check_accessibility();
+}
+
+#[test]
+fn optional_labels_and_step2_next_lock_in_normal_and_fast_modes() {
+    let tmp = TempDir::new("optional_and_lock_next");
+    let mut harness = new_clean_test_harness(&tmp);
+    harness.run();
+
+    // 1. Normal Mode Step 1: Repo selection is optional, Next: Plan stays unlocked, 3. Prompt is locked
+    harness.get_by_label("Start a Mission").click();
+    harness.run();
+    harness.get_by_label("Normal Mode").click();
+    harness.run();
+    let normal_id = harness.state().selected_mission_id.expect("normal mission");
+
+    assert!(harness.query_by_label("Select Repo").is_some());
+    assert!(harness.query_all_by_label("(Optional)").count() >= 1);
+    assert!(
+        !harness
+            .get_by_label("Next: Plan")
+            .accesskit_node()
+            .is_disabled(),
+        "Normal Mode Step 1 Next: Plan should stay enabled when repo is optional"
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "3. Prompt stepper pill must be disabled until Step 2 has at least one item to verify"
+    );
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo),
+        "Cmd/Ctrl+3 must not jump past an empty Step 2 plan"
+    );
+
+    harness.get_by_label("Next: Plan").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Plan").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == normal_id)
+            .unwrap()
+            .repo_id,
+        None
+    );
+
+    // 2. Normal Mode Step 2: empty plan locks Next: Prompt ->, 3. Prompt, and Cmd/Ctrl+3
+    assert!(harness.query_by_label("1+ REQUIRED").is_some());
+    assert!(harness.query_all_by_label("(Optional)").count() >= 3);
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Pick a squad, focus, or add a requirement to continue")
+            .next()
+            .is_some()
+    );
+
+    harness.get_by_label("Next: Prompt").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    // Typing a draft requirement without clicking Add keeps Next locked with guidance
+    harness.state_mut().wizard_state.new_extra_check = "Draft requirement".to_string();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Click Add to save your requirement to continue")
+            .next()
+            .is_some()
+    );
+
+    // Creating a blank Mission-Only Squad (0 agents) still keeps Next locked
+    harness.state_mut().wizard_state.new_extra_check.clear();
+    harness.run();
+    harness
+        .get_by_label("+ Custom Squad for This Mission")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("+ Custom Squad for This Mission")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "A blank squad with zero agents must keep Next: Prompt locked"
+    );
+    assert!(
+        harness
+            .query_all_by_label("Add an active agent, focus, or requirement to continue")
+            .next()
+            .is_some()
+    );
+
+    // Toggling a Focus chip unlocks Next: Prompt and 3. Prompt; toggling it off re-locks them
+    harness.get_by_label("+ Security Scan").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Security Scan").click();
+    harness.run();
+    assert!(harness.query_by_label("1+ REQUIRED").is_none());
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        !harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label("+ Security Scan").click();
+    harness.run();
+    assert!(harness.query_by_label("1+ REQUIRED").is_some());
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // Adding a requirement unlocks Next: Prompt and lets us proceed to Step 3
+    harness.state_mut().wizard_state.new_extra_check = "Verify webhook signatures".to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Next: Prompt").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+
+    // Going back to Step 2: adding an agent, removing the requirement, then muting the sole agent re-locks Next
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    harness.event(egui::Event::Text("Verifier".to_string()));
+    harness.run();
+    harness
+        .state_mut()
+        .data
+        .missions
+        .iter_mut()
+        .find(|m| m.id == normal_id)
+        .unwrap()
+        .extra_checks
+        .clear();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "Active non-empty agent should unlock Next: Prompt"
+    );
+    harness.get_by_label("On").scroll_to_me();
+    harness.run();
+    harness.get_by_label("On").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "Muting the sole agent with no focus or requirement must re-lock Next: Prompt"
+    );
+    harness.get_by_label("Off").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Off").click();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "Unmuting the agent must unlock Next: Prompt again"
+    );
+
+    // 3. Normal Mode Step 1 + Add Repo (required Name) and Clear Repo
+    harness.get_by_label("1. Repo").click();
+    harness.run();
+    harness.get_by_label("+ Add Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Repo").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Save & Next")
+            .accesskit_node()
+            .is_disabled(),
+        "Save & Next must be disabled until repo Name is entered"
+    );
+    assert!(harness.query_by_label("Repo name required").is_some());
+    harness.state_mut().wizard_state.new_repo_name = "demo-api".to_string();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Save & Next")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Save & Next").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Save & Next").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == normal_id)
+            .unwrap()
+            .repo_id
+            .is_some()
+    );
+
+    harness.get_by_label("1. Repo").click();
+    harness.run();
+    harness.get_by_label("Clear Repo").click();
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == normal_id)
+            .unwrap()
+            .repo_id,
+        None
+    );
+    assert!(
+        !harness
+            .get_by_label("Next: Plan")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // 4. Fast Mode: Step 1 optional fields stay unlocked; Step 2 locks Next until requirement or non-empty agent exists
+    start_fast_pr(&mut harness);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+    assert!(harness.query_all_by_label("(Optional)").count() >= 4);
+    assert!(
+        !harness
+            .get_by_label("Next: Plan")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label("Next: Plan").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Plan").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(harness.query_by_label("1+ REQUIRED").is_some());
+    assert!(harness.query_all_by_label("(Optional)").count() >= 2);
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Add at least one requirement or agent to continue")
+            .next()
+            .is_some()
+    );
+
+    // Adding a blank agent without filling any field keeps Next locked
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "A blank Fast Mode agent must not unlock Next: Prompt"
+    );
+
+    // Naming the agent unlocks Next: Prompt; muting it re-locks Next: Prompt
+    assert!(harness.get_by_label("Agent").is_focused());
+    harness.event(egui::Event::Text("Audit".to_string()));
+    harness.run();
+    assert!(harness.query_by_label("1+ REQUIRED").is_none());
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    harness.get_by_label("On").scroll_to_me();
+    harness.run();
+    harness.get_by_label("On").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // Adding a requirement unlocks Next: Prompt and allows advancing to Step 3
+    harness.state_mut().wizard_state.new_extra_check = "Run cargo check".to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label("Next: Prompt").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    harness.check_accessibility();
 }
