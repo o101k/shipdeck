@@ -15,8 +15,8 @@ use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
-    consume_escape_in_workspace, enhance_standard_focus, pill_chip, request_focus_slot,
-    right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_standard_focus, optional_field_label, optional_tag,
+    pill_chip, request_focus_slot, right_aligned_horizontal, section_card,
 };
 
 pub const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
@@ -301,12 +301,14 @@ pub fn render_simple_repos(
 
                     let mut tpl_lbl_id = None;
                     cols[1].horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         let lbl = ui.label(
                             RichText::new("Template")
                                 .size(12.0)
                                 .strong()
                                 .color(tokens.text_secondary),
                         );
+                        optional_tag(ui, tokens);
                         tpl_lbl_id = Some(lbl.id);
                         right_aligned_horizontal(ui, "repos_tpl_shortcut", |ui| {
                             if templates_snapshot.is_empty() {
@@ -392,12 +394,7 @@ pub fn render_simple_repos(
                 ui.add_space(12.0);
 
                 // Row 2: Verification + 1-click chips
-                ui.label(
-                    RichText::new("Verification")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
+                optional_field_label(ui, tokens, "Verification", 12.0, true);
                 ui.add_space(4.0);
                 if rich_text_editor(
                     ui,
@@ -449,12 +446,7 @@ pub fn render_simple_repos(
                 ui.add_space(12.0);
 
                 // Row 3: Guidelines
-                ui.label(
-                    RichText::new("Guidelines")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
+                optional_field_label(ui, tokens, "Guidelines", 12.0, true);
                 ui.add_space(4.0);
                 if rich_text_editor(
                     ui,
@@ -501,11 +493,8 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Local Folder
-                    let folder_lbl = ui.label(
-                        RichText::new("Local Folder")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    let folder_lbl =
+                        optional_field_label(ui, tokens, "Local Folder", 11.5, false);
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
                         let mut path_str = repo
@@ -550,11 +539,8 @@ pub fn render_simple_repos(
 
                     // Remote URL & Slug
                     ui.columns(2, |cols| {
-                        let url_lbl = cols[0].label(
-                            RichText::new("Remote URL")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        );
+                        let url_lbl =
+                            optional_field_label(&mut cols[0], tokens, "Remote URL", 11.5, false);
                         let url_resp = cols[0]
                             .add(
                                 egui::TextEdit::singleline(&mut repo.remote_url)
@@ -566,11 +552,8 @@ pub fn render_simple_repos(
                             actions.dirty = true;
                         }
 
-                        let slug_lbl = cols[1].label(
-                            RichText::new("Slug")
-                                .size(11.5)
-                                .color(tokens.text_secondary),
-                        );
+                        let slug_lbl =
+                            optional_field_label(&mut cols[1], tokens, "Slug", 11.5, false);
                         let slug_resp = cols[1]
                             .add(
                                 egui::TextEdit::singleline(&mut repo.slug)
@@ -593,11 +576,8 @@ pub fn render_simple_repos(
                         state.editing_tag_idx = None;
                         state.editing_tag_buf.clear();
                     }
-                    let tags_lbl = ui.label(
-                        RichText::new("Tech Stack Tags")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    let tags_lbl =
+                        optional_field_label(ui, tokens, "Tech Stack Tags", 11.5, false);
                     ui.add_space(4.0);
                     let tag_count = repo.tech_stack.len();
                     let mut move_tag_left = None;
@@ -847,11 +827,7 @@ pub fn render_simple_repos(
                     ui.add_space(10.0);
 
                     // Architecture Notes
-                    ui.label(
-                        RichText::new("Architecture Notes")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    optional_field_label(ui, tokens, "Architecture Notes", 11.5, false);
                     ui.add_space(3.0);
                     if rich_text_editor(
                         ui,
@@ -879,11 +855,8 @@ pub fn render_simple_repos(
                         state.editing_path_idx = None;
                         state.editing_path_buf.clear();
                     }
-                    let paths_lbl = ui.label(
-                        RichText::new("Sensitive Paths")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    let paths_lbl =
+                        optional_field_label(ui, tokens, "Sensitive Paths", 11.5, false);
                     let path_count = repo.sensitive_paths.len();
                     let mut move_path_up = None;
                     let mut move_path_down = None;
@@ -1121,11 +1094,7 @@ pub fn render_simple_repos(
                         state.editing_var_key.clear();
                         state.editing_var_value.clear();
                     }
-                    ui.label(
-                        RichText::new("Custom {{VARS}}")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
+                    optional_field_label(ui, tokens, "Custom {{VARS}}", 11.5, false);
                     let var_count = repo.custom_vars.len();
                     let mut move_var_up = None;
                     let mut move_var_down = None;

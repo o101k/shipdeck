@@ -41,7 +41,9 @@ use crate::ui::widgets::{
     anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
     request_form_entry_focus, restore_focus_id, set_focus_region_bounds,
 };
-use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
+use crate::ui::wizard::{
+    WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveApp {
@@ -699,6 +701,16 @@ impl ShipDeckApp {
                 .map(default_step_for_mission)
                 .unwrap_or(WizardStep::Step1Repo)
         });
+        let step = if step == WizardStep::Step3Copy
+            && let Some(m_id) = self.selected_mission_id
+            && let Some(m) = self.data.missions.iter().find(|m| m.id == m_id)
+            && !matches!(m.status, MissionStatus::Dispatched | MissionStatus::Done)
+            && !mission_has_step2_plan(m, &self.data.templates)
+        {
+            WizardStep::Step2Checks
+        } else {
+            step
+        };
         self.main_view = MainView::Wizard(step);
     }
 
@@ -1615,7 +1627,7 @@ impl ShipDeckApp {
         } else if cmd_n {
             self.left_rail_state.close_menu();
             self.open_new_pr_modal(ctx, None);
-        } else if self.selected_mission_id.is_some() {
+        } else if let Some(m_id) = self.selected_mission_id {
             if cmd_1 {
                 self.main_view = MainView::Wizard(WizardStep::Step1Repo);
                 request_form_entry_focus(ctx);
@@ -1623,8 +1635,25 @@ impl ShipDeckApp {
                 self.main_view = MainView::Wizard(WizardStep::Step2Checks);
                 request_form_entry_focus(ctx);
             } else if cmd_3 {
-                self.main_view = MainView::Wizard(WizardStep::Step3Copy);
-                request_form_entry_focus(ctx);
+                let already_on_step3 = self.main_view == MainView::Wizard(WizardStep::Step3Copy);
+                let lock_reason = self
+                    .data
+                    .missions
+                    .iter()
+                    .find(|m| m.id == m_id)
+                    .and_then(|m| {
+                        step2_lock_reason(
+                            m,
+                            &self.data.templates,
+                            &self.wizard_state.new_extra_check,
+                        )
+                    });
+                if already_on_step3 || lock_reason.is_none() {
+                    self.main_view = MainView::Wizard(WizardStep::Step3Copy);
+                    request_form_entry_focus(ctx);
+                } else if let Some(reason) = lock_reason {
+                    self.feedback.push_toast(reason, tokens.accent_amber);
+                }
             }
         }
     }
