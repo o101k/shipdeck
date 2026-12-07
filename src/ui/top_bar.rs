@@ -8,35 +8,28 @@ use crate::model::ThemeMode;
 
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_color, anim_f32,
-    anim_rect, click_pulse, motion_enabled, paint_click_ring, paint_elevated_glow,
+    anim_rect, click_pulse, motion_enabled, paint_elevated_glow,
     paint_pulsing_status_dot, paint_sheen_sweep, pulse_wave,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, lighten_color, semibold_family};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, animated_progress_bar,
-    handle_horizontal_group_arrows, interactive_card, right_aligned_horizontal,
+    ButtonTone, StyledButton, handle_horizontal_group_arrows, right_aligned_horizontal,
     set_focus_region_bounds,
 };
 
 pub struct TopBarActions {
     pub switch_app: Option<ActiveApp>,
     pub toggle_theme: bool,
-    pub cycle_daily_goal: bool,
     pub toggle_sprint: bool,
     pub cycle_sprint_duration: bool,
     pub reset_sprint: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render_top_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     active_app: ActiveApp,
     theme_mode: ThemeMode,
-    cleared_today: u32,
-    daily_goal: u32,
-    streak_days: u32,
-    displayed_daily_progress: f32,
     sprint_remaining_secs: u64,
     sprint_running: bool,
     sprint_minutes: u16,
@@ -44,7 +37,6 @@ pub fn render_top_bar(
     let mut actions = TopBarActions {
         switch_app: None,
         toggle_theme: false,
-        cycle_daily_goal: false,
         toggle_sprint: false,
         cycle_sprint_duration: false,
         reset_sprint: false,
@@ -194,86 +186,11 @@ pub fn render_top_bar(
                     });
 
                 // Right cluster in natural left-to-right visual & Tab order:
-                // 1. Daily Momentum Pill (in SquadDeck) -> 2. Focus Sprint Timer -> 3. Theme Toggle
+                // 1. Focus Sprint Timer -> 2. Theme Toggle
                 right_aligned_horizontal(ui, "top_bar_right_cluster", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // 1. Daily Momentum Pill (shown inside SquadDeck)
-                    if active_app == ActiveApp::SquadDeck {
-                        let goal_display = daily_goal.max(1);
-                        let prev_cleared_id = egui::Id::unique("top_bar_prev_cleared");
-                        let prev_cleared = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<u32>(prev_cleared_id))
-                            .unwrap_or(cleared_today);
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(prev_cleared_id, cleared_today));
-                        let cleared_pulse = click_pulse(
-                            ui.ctx(),
-                            egui::Id::unique("top_bar_cleared_pulse"),
-                            cleared_today > prev_cleared,
-                            0.45,
-                        );
-
-                        let momentum_label =
-                            format!("Daily mission goal: {cleared_today} of {goal_display}");
-                        let momentum_resp = interactive_card(
-                            ui,
-                            tokens,
-                            InteractiveCardStyle::new(tokens.accent_mint)
-                                .corner_radius(16)
-                                .inner_margin(Margin::symmetric(10, 4))
-                                .fill_width(false),
-                            &momentum_label,
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    if streak_days > 0 {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!("{streak_days}d"))
-                                                    .size(11.0)
-                                                    .color(tokens.accent_amber),
-                                            )
-                                            .selectable(false),
-                                        );
-                                    }
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("{cleared_today}/{goal_display}"))
-                                                .size(11.5)
-                                                .strong()
-                                                .color(tokens.text_primary),
-                                        )
-                                        .selectable(false),
-                                    );
-                                    animated_progress_bar(
-                                        ui,
-                                        tokens,
-                                        displayed_daily_progress,
-                                        tokens.accent_mint,
-                                        52.0,
-                                        7.0,
-                                    );
-                                });
-                            },
-                        )
-                        .on_hover_text("Daily goal (click: 3/5/8/10)");
-                        if let Some(p) = cleared_pulse {
-                            paint_click_ring(
-                                ui.painter(),
-                                momentum_resp.rect,
-                                CornerRadius::same(16),
-                                tokens.accent_mint,
-                                p,
-                            );
-                        }
-                        if momentum_resp.clicked() {
-                            actions.cycle_daily_goal = true;
-                        }
-                    }
-
-                    // 2. Focus Sprint Timer Pill (Focus/Pause -> Duration -> Reset)
+                    // 1. Focus Sprint Timer Pill (Focus/Pause -> Duration -> Reset)
                     let mins = sprint_remaining_secs / 60;
                     let secs = sprint_remaining_secs % 60;
                     let timer_text = format!("{mins:02}:{secs:02}");
@@ -424,7 +341,7 @@ pub fn render_top_bar(
                         }
                     }
 
-                    // 3. Theme Toggle pill
+                    // 2. Theme Toggle pill
                     let theme_label = match theme_mode {
                         ThemeMode::Dark => "Dark",
                         ThemeMode::Light => "Light",

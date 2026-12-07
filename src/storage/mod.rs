@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{
-    AppSettings, DailyStats, Mission, OrchestrationTemplate, RepoProfile, SubagentBlueprint,
+    AppSettings, Mission, OrchestrationTemplate, RepoProfile, SubagentBlueprint,
 };
 use crate::presets;
 
@@ -22,14 +22,17 @@ pub const DATA_DIR_ENV_VAR: &str = "SHIPDECK_DATA_DIR";
 /// Legacy environment variable supported as a fallback when `SHIPDECK_DATA_DIR` is unset.
 pub const LEGACY_DATA_DIR_ENV_VAR: &str = "SQUADDECK_DATA_DIR";
 
-const STORE_FILENAMES: [&str; 6] = [
+const STORE_FILENAMES: [&str; 5] = [
     "settings.toml",
-    "stats.toml",
     "repos.toml",
     "templates.toml",
     "blueprints.toml",
     "missions.toml",
 ];
+
+/// Store filenames from older ShipDeck versions that are no longer read or written,
+/// but should still be cleaned up by `clear_all_data` (`--fresh`).
+const LEGACY_STORE_FILENAMES: [&str; 1] = ["stats.toml"];
 
 /// Maximum number of daily TOML snapshot directories retained under `<data_dir>/backups/`.
 pub const MAX_DAILY_BACKUPS: usize = 10;
@@ -161,18 +164,16 @@ fn copy_dir_recursive_missing(src: &Path, dst: &Path) -> Result<(), String> {
 #[serde(default)]
 pub struct AppData {
     pub settings: AppSettings,
-    pub stats: DailyStats,
     pub repos: Vec<RepoProfile>,
     pub templates: Vec<OrchestrationTemplate>,
     pub blueprints: Vec<SubagentBlueprint>,
     pub missions: Vec<Mission>,
 }
 
-/// Flags indicating which of ShipDeck's 6 TOML stores have unsaved changes.
+/// Flags indicating which of ShipDeck's 5 TOML stores have unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirtyStores {
     pub settings: bool,
-    pub stats: bool,
     pub repos: bool,
     pub templates: bool,
     pub blueprints: bool,
@@ -183,7 +184,6 @@ impl DirtyStores {
     pub const fn all() -> Self {
         Self {
             settings: true,
-            stats: true,
             repos: true,
             templates: true,
             blueprints: true,
@@ -194,7 +194,6 @@ impl DirtyStores {
     pub fn diff(current: &AppData, previous: &AppData) -> Self {
         Self {
             settings: current.settings != previous.settings,
-            stats: current.stats != previous.stats,
             repos: current.repos != previous.repos,
             templates: current.templates != previous.templates,
             blueprints: current.blueprints != previous.blueprints,
@@ -204,7 +203,6 @@ impl DirtyStores {
 
     pub const fn any(self) -> bool {
         self.settings
-            || self.stats
             || self.repos
             || self.templates
             || self.blueprints
@@ -295,10 +293,6 @@ impl StorageManager {
         self.root_dir.join("settings.toml")
     }
 
-    pub fn stats_path(&self) -> PathBuf {
-        self.root_dir.join("stats.toml")
-    }
-
     pub fn repos_path(&self) -> PathBuf {
         self.root_dir.join("repos.toml")
     }
@@ -315,10 +309,9 @@ impl StorageManager {
         self.root_dir.join("missions.toml")
     }
 
-    fn store_paths(&self) -> [PathBuf; 6] {
+    fn store_paths(&self) -> [PathBuf; 5] {
         [
             self.settings_path(),
-            self.stats_path(),
             self.repos_path(),
             self.templates_path(),
             self.blueprints_path(),
@@ -429,8 +422,6 @@ impl StorageManager {
 
         let settings = load_part(&self.settings_path(), &mut warnings)?
             .unwrap_or_else(|| seed_defaults.settings.clone());
-        let stats = load_part(&self.stats_path(), &mut warnings)?
-            .unwrap_or_else(|| seed_defaults.stats.clone());
         let repos = load_vec_part(&self.repos_path(), &mut warnings)?
             .unwrap_or_else(|| seed_defaults.repos.clone());
         let templates = load_vec_part(&self.templates_path(), &mut warnings)?
@@ -443,7 +434,6 @@ impl StorageManager {
         Ok((
             AppData {
                 settings,
-                stats,
                 repos,
                 templates,
                 blueprints,
@@ -463,9 +453,6 @@ impl StorageManager {
         if dirty.settings {
             self.save_settings(&data.settings)?;
         }
-        if dirty.stats {
-            self.save_stats(&data.stats)?;
-        }
         if dirty.repos {
             self.save_repos(&data.repos)?;
         }
@@ -481,7 +468,7 @@ impl StorageManager {
         Ok(())
     }
 
-    /// Runs `f` while holding a cross-process advisory lock protecting `missions.toml` and `stats.toml`.
+    /// Runs `f` while holding a cross-process advisory lock protecting `missions.toml`.
     pub fn with_missions_lock<R>(&self, f: impl FnOnce() -> Result<R, String>) -> Result<R, String> {
         let _guard = toml_store::acquire_file_lock(&self.missions_lock_path(), MISSIONS_LOCK_TIMEOUT)?;
         f()
@@ -511,26 +498,20 @@ impl StorageManager {
         merged
     }
 
-    /// Re-reads only `missions.toml` + `stats.toml` to pick up external disk changes.
-    pub fn load_missions_and_stats(&self) -> Result<(Vec<Mission>, DailyStats), String> {
+    /// Re-reads only `missions.toml` to pick up external disk changes.
+    pub fn load_missions(&self) -> Result<Vec<Mission>, String> {
         let mut warnings = Vec::new();
         let missions = load_vec_part(&self.missions_index_path(), &mut warnings)?
             .unwrap_or_default();
-        let stats = load_part(&self.stats_path(), &mut warnings)?.unwrap_or_default();
         if let Some(w) = warnings.into_iter().next() {
             return Err(w);
         }
-        Ok((missions, stats))
+        Ok(missions)
     }
 
     /// Atomically writes only `settings.toml`.
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
         toml_store::write_toml_atomic(&self.settings_path(), settings)
-    }
-
-    /// Atomically writes only `stats.toml`.
-    pub fn save_stats(&self, stats: &DailyStats) -> Result<(), String> {
-        toml_store::write_toml_atomic(&self.stats_path(), stats)
     }
 
     /// Atomically writes only `repos.toml`.
@@ -563,6 +544,9 @@ impl StorageManager {
         for path in self.store_paths() {
             remove_file_if_exists(&path)?;
         }
+        for legacy in LEGACY_STORE_FILENAMES {
+            remove_file_if_exists(&self.root_dir.join(legacy))?;
+        }
         remove_file_if_exists(&self.missions_lock_path())?;
         remove_dir_if_exists(&self.root_dir.join("missions"))?;
         remove_dir_if_exists(&self.backups_dir())?;
@@ -586,14 +570,17 @@ impl StorageManager {
 }
 
 fn is_store_artifact_name(name: &str) -> bool {
-    STORE_FILENAMES.iter().any(|store| {
-        name.strip_prefix(store)
-            .is_some_and(|rest| rest.starts_with(".bak."))
-            || name
-                .strip_prefix('.')
-                .and_then(|rest| rest.strip_prefix(store))
-                .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"))
-    })
+    STORE_FILENAMES
+        .iter()
+        .chain(LEGACY_STORE_FILENAMES.iter())
+        .any(|store| {
+            name.strip_prefix(store)
+                .is_some_and(|rest| rest.starts_with(".bak."))
+                || name
+                    .strip_prefix('.')
+                    .and_then(|rest| rest.strip_prefix(store))
+                    .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"))
+        })
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), String> {
