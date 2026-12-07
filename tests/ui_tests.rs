@@ -2590,7 +2590,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         harness.check_accessibility();
 
-        // ArrowDown opens the menu and focuses first MenuItem ("Rename")
+        // ArrowDown opens the menu and focuses first MenuItem ("Reopen" on a Done mission)
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(harness.state().left_rail_state.is_menu_open());
@@ -2605,13 +2605,21 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         assert!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
                 .is_focused(),
-            "ArrowDown on PR actions trigger should focus Edit name"
+            "ArrowDown on Done mission actions trigger should focus Reopen"
         );
         harness.check_accessibility();
 
-        // ArrowDown cycles Rename -> Duplicate -> Delete -> Rename
+        // ArrowDown cycles Reopen -> Rename -> Duplicate -> Delete -> Reopen
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
+                .is_focused(),
+            "ArrowDown inside menu should focus Rename"
+        );
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(
@@ -2633,9 +2641,9 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         harness.run();
         assert!(
             harness
-                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Rename")
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
                 .is_focused(),
-            "ArrowDown from Delete should wrap to Rename"
+            "ArrowDown from Delete should wrap to Reopen"
         );
 
         // Escape closes menu and restores focus to the trigger button
@@ -2870,6 +2878,195 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
     reloaded.run();
     assert!(reloaded.query_by_label("Currently open (Done)").is_some());
     assert!(reloaded.query_by_label("No active missions").is_some());
+    reloaded.check_accessibility();
+}
+
+fn right_click_at(harness: &mut Harness<'_, ShipDeckApp>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+}
+
+#[test]
+fn sidebar_actions_menu_marks_done_and_reopens_missions() {
+    let tmp = TempDir::new("sidebar_menu_mark_done_reopen");
+    let (id0, id1, id2) = {
+        let mut harness = new_test_harness(&tmp);
+        harness.run();
+
+        let id0 = harness.state().data.missions[0].id;
+        let id1 = harness.state().data.missions[1].id;
+        let id2 = harness.state().data.missions[2].id;
+        assert_eq!(harness.state().selected_mission_id, Some(id0));
+
+        // 1. Open 3-dots actions menu on active selected mission -> shows "Mark Done" -> click it
+        harness
+            .get_by_label("Mission actions: Stripe webhook idempotency & replay guard")
+            .click();
+        harness.run();
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Mark Done")
+                .is_some()
+        );
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
+                .is_none()
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Mark Done")
+            .click();
+        harness.run_steps(3);
+
+        assert!(!harness.state().left_rail_state.is_menu_open());
+        let m0 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == id0)
+            .unwrap();
+        assert_eq!(m0.status, MissionStatus::Done);
+        assert!(m0.completed_at.is_some());
+        assert_eq!(harness.state().data.stats.cleared_today, 1);
+        assert_eq!(
+            harness.state().selected_mission_id,
+            Some(id1),
+            "Marking the selected mission Done from the sidebar menu should advance to the next active mission"
+        );
+        harness.check_accessibility();
+
+        // 2. Right-click an unselected active mission card -> Mark Done without switching selection
+        let card2_rect = harness
+            .get_by_label(
+                "Mission: Staging-to-prod ingress rate-limit & PDB rollout (infra-k8s-gitops, Active)",
+            )
+            .rect();
+        right_click_at(&mut harness, card2_rect.center());
+        harness.run();
+        assert_eq!(
+            harness.state().left_rail_state.open_menu_mission_id,
+            Some(id2)
+        );
+        assert_eq!(harness.state().selected_mission_id, Some(id1));
+
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Mark Done")
+            .click();
+        harness.run_steps(3);
+        assert!(!harness.state().left_rail_state.is_menu_open());
+        let m2 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == id2)
+            .unwrap();
+        assert_eq!(m2.status, MissionStatus::Done);
+        assert!(m2.completed_at.is_some());
+        assert_eq!(harness.state().data.stats.cleared_today, 2);
+        assert_eq!(
+            harness.state().selected_mission_id,
+            Some(id1),
+            "Marking an unselected mission Done must keep the current mission selected"
+        );
+        harness.check_accessibility();
+
+        // 3. Switch to Done filter, select mission #0, open actions menu -> shows "Reopen" -> reopen it
+        harness.get_by_label("Done 2").click();
+        harness.run();
+        harness
+            .get_by_label(
+                "Mission: Stripe webhook idempotency & replay guard (acme-api-rust, Done)",
+            )
+            .click();
+        harness.run();
+        harness
+            .get_by_label("Mission actions: Stripe webhook idempotency & replay guard")
+            .click();
+        harness.run();
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
+                .is_some()
+        );
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Mark Done")
+                .is_none()
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
+            .click();
+        harness.run_steps(3);
+
+        let m0 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == id0)
+            .unwrap();
+        assert_eq!(m0.status, MissionStatus::Queued);
+        assert!(m0.completed_at.is_none());
+        assert_eq!(harness.state().selected_mission_id, Some(id0));
+        assert_eq!(
+            harness.state().sidebar_filter,
+            SidebarFilter::Active,
+            "Reopening a selected Done mission should switch the Done filter back to Active"
+        );
+        assert!(
+            harness
+                .get_by_label("Mission actions: Stripe webhook idempotency & replay guard")
+                .is_focused(),
+            "Reopening from the 3-dots menu should restore focus to the menu trigger"
+        );
+        harness.check_accessibility();
+
+        (id0, id1, id2)
+    };
+
+    // 4. Reload from disk and verify statuses and daily stats persisted
+    let mut reloaded = new_test_harness(&tmp);
+    reloaded.run();
+    assert_eq!(reloaded.state().selected_mission_id, Some(id0));
+    assert_eq!(reloaded.state().data.stats.cleared_today, 2);
+
+    let p0 = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == id0)
+        .unwrap();
+    assert_eq!(p0.status, MissionStatus::Queued);
+    assert!(p0.completed_at.is_none());
+
+    let p1 = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == id1)
+        .unwrap();
+    assert_eq!(p1.status, MissionStatus::Queued);
+
+    let p2 = reloaded
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == id2)
+        .unwrap();
+    assert_eq!(p2.status, MissionStatus::Done);
+    assert!(p2.completed_at.is_some());
     reloaded.check_accessibility();
 }
 

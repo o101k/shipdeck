@@ -22,6 +22,7 @@ use super::widgets::{
 
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
 pub const FOCUS_SLOT_FIRST_PR_CARD: &str = "left_rail_first_pr_card";
+const PR_ACTIONS_MENU_ITEM_COUNT: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarFilter {
@@ -102,6 +103,7 @@ impl LeftRailState {
 pub struct LeftRailActions {
     pub new_pr_review: bool,
     pub select_mission: Option<Uuid>,
+    pub toggle_mission_done: Option<(Uuid, egui::Pos2)>,
     pub rename_mission: Option<(Uuid, String)>,
     pub duplicate_mission: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
@@ -125,6 +127,7 @@ pub fn render_left_rail(
     let mut actions = LeftRailActions {
         new_pr_review: false,
         select_mission: None,
+        toggle_mission_done: None,
         rename_mission: None,
         duplicate_mission: None,
         request_delete: None,
@@ -1031,7 +1034,11 @@ pub fn render_left_rail(
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         } else if arrow_up {
                                             menu_interacted = true;
-                                            state.open_menu(mission.id, menu_btn_id, Some(2));
+                                            state.open_menu(
+                                                mission.id,
+                                                menu_btn_id,
+                                                Some(PR_ACTIONS_MENU_ITEM_COUNT - 1),
+                                            );
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         }
                                     }
@@ -1242,8 +1249,18 @@ fn render_pr_actions_menu_popup(
         return;
     }
 
-    let menu_w = 120.0;
-    let estimated_menu_h = 114.0;
+    let is_done = missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .is_some_and(|m| m.status == MissionStatus::Done);
+    let (toggle_label, toggle_accent) = if is_done {
+        ("Reopen", tokens.accent_amber)
+    } else {
+        ("Mark Done", tokens.accent_mint)
+    };
+
+    let menu_w = 126.0;
+    let estimated_menu_h = 145.0;
     let content_rect = ctx.content_rect();
     let (x, y) = if let Some(cursor_pos) = state.menu_cursor_pos {
         let x = cursor_pos
@@ -1279,11 +1296,18 @@ fn render_pr_actions_menu_popup(
     let shadow_alpha = ((if tokens.is_dark { 130.0 } else { 45.0 }) * open_t).round() as u8;
 
     let menu_area_id = egui::Id::unique(("pr_actions_menu_popup", mission_id));
+    let toggle_done_item_id = egui::Id::unique(("pr_actions_menu_toggle_done", mission_id));
     let edit_item_id = egui::Id::unique(("pr_actions_menu_edit_name", mission_id));
     let dup_item_id = egui::Id::unique(("pr_actions_menu_duplicate", mission_id));
     let del_item_id = egui::Id::unique(("pr_actions_menu_delete", mission_id));
-    let item_ids = [edit_item_id, dup_item_id, del_item_id];
+    let item_ids: [egui::Id; PR_ACTIONS_MENU_ITEM_COUNT] = [
+        toggle_done_item_id,
+        edit_item_id,
+        dup_item_id,
+        del_item_id,
+    ];
 
+    let mut toggle_done_origin: Option<egui::Pos2> = None;
     let mut edit_clicked = false;
     let mut dup_clicked = false;
     let mut del_clicked = false;
@@ -1318,6 +1342,16 @@ fn render_pr_actions_menu_popup(
                     ui.set_width(menu_w - 10.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
 
+                    let toggle_resp = pr_actions_menu_item(
+                        ui,
+                        tokens,
+                        toggle_done_item_id,
+                        toggle_label,
+                        toggle_accent,
+                    );
+                    if toggle_resp.clicked() {
+                        toggle_done_origin = Some(toggle_resp.rect.center());
+                    }
                     if pr_actions_menu_item(
                         ui,
                         tokens,
@@ -1363,6 +1397,16 @@ fn render_pr_actions_menu_popup(
         builder.set_role(egui::accesskit::Role::Menu);
         builder.set_label(format!("Mission actions menu: {menu_title}"));
     });
+
+    if let Some(origin) = toggle_done_origin {
+        let from_trigger = state.menu_cursor_pos.is_none();
+        state.close_menu();
+        if is_done && from_trigger {
+            restore_focus_id(ctx, trigger_id);
+        }
+        actions.toggle_mission_done = Some((mission_id, origin));
+        return;
+    }
 
     if edit_clicked {
         state.close_menu();
