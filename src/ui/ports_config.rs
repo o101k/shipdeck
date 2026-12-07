@@ -6,6 +6,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, St
 
 use crate::ports::{KillPortError, KillPortOutcome, kill_port, parse_port};
 
+use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, entrance_progress, paint_pulsing_status_dot, shake_offset_x, with_slide_fade,
 };
@@ -133,7 +134,7 @@ pub fn render_ports_config(
     let mut actions = PortsConfigActions::empty();
     let is_busy = state.busy_port.is_some();
 
-    // Header: PortsConfig + <- Apps
+    // Header: PortsConfig + Back to Apps
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.label(
@@ -146,7 +147,9 @@ pub fn render_ports_config(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Apps", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Apps", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
+                        .accessible_label("Back to Apps")
                         .font_size(12.0)
                         .corner_radius(8)
                         .min_size(egui::vec2(88.0, 32.0)),

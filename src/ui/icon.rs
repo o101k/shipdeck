@@ -1,6 +1,124 @@
+use std::borrow::Cow;
+use std::f32::consts::{FRAC_PI_2, PI};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+
+/// Unique byte URI for the bundled directional arrow SVG (`assets/icons/arrow.svg`).
+pub const ARROW_SVG_URI: &str = "bytes://shipdeck/icons/arrow.svg";
+/// Unique byte URI for the bundled disclosure chevron SVG (`assets/icons/chevron.svg`).
+pub const CHEVRON_SVG_URI: &str = "bytes://shipdeck/icons/chevron.svg";
+
+const ARROW_SVG_BYTES: &[u8] = include_bytes!("../../assets/icons/arrow.svg");
+const CHEVRON_SVG_BYTES: &[u8] = include_bytes!("../../assets/icons/chevron.svg");
+
+/// Ensures `egui_extras` SVG image loaders are installed on `ctx` once.
+pub fn ensure_svg_loaders_installed(ctx: &egui::Context) {
+    let flag_id = egui::Id::unique("shipdeck_svg_loaders_installed");
+    let installed = ctx.data(|d| d.get_temp::<bool>(flag_id).unwrap_or(false));
+    if !installed {
+        egui_extras::install_image_loaders(ctx);
+        ctx.data_mut(|d| d.insert_temp(flag_id, true));
+    }
+}
+
+/// Cardinal orientation for the unified directional arrow SVG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Vector SVG icons used across ShipDeck UI controls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UiIcon {
+    /// Single arrow SVG (`arrow.svg`, pointing Up by default), rotated/flipped by direction.
+    Arrow(Direction),
+    /// Single chevron SVG (`chevron.svg`, pointing Down by default), flipped `0..PI` as `open_progress` goes `0..1`.
+    Chevron { open_progress: f32 },
+}
+
+impl UiIcon {
+    pub const fn arrow_up() -> Self {
+        Self::Arrow(Direction::Up)
+    }
+
+    pub const fn arrow_down() -> Self {
+        Self::Arrow(Direction::Down)
+    }
+
+    pub const fn arrow_left() -> Self {
+        Self::Arrow(Direction::Left)
+    }
+
+    pub const fn arrow_right() -> Self {
+        Self::Arrow(Direction::Right)
+    }
+
+    pub const fn chevron_down() -> Self {
+        Self::Chevron { open_progress: 0.0 }
+    }
+
+    pub const fn chevron_up() -> Self {
+        Self::Chevron { open_progress: 1.0 }
+    }
+
+    pub const fn chevron(open: bool) -> Self {
+        Self::Chevron {
+            open_progress: if open { 1.0 } else { 0.0 },
+        }
+    }
+
+    pub const fn chevron_animated(open_progress: f32) -> Self {
+        Self::Chevron { open_progress }
+    }
+
+    pub const fn uri(self) -> &'static str {
+        match self {
+            Self::Arrow(_) => ARROW_SVG_URI,
+            Self::Chevron { .. } => CHEVRON_SVG_URI,
+        }
+    }
+
+    pub fn source(self) -> egui::ImageSource<'static> {
+        let (uri, bytes) = match self {
+            Self::Arrow(_) => (ARROW_SVG_URI, ARROW_SVG_BYTES),
+            Self::Chevron { .. } => (CHEVRON_SVG_URI, CHEVRON_SVG_BYTES),
+        };
+        egui::ImageSource::Bytes {
+            uri: Cow::Borrowed(uri),
+            bytes: egui::load::Bytes::Static(bytes),
+        }
+    }
+
+    pub fn rotation_radians(self) -> f32 {
+        match self {
+            Self::Arrow(Direction::Up) => 0.0,
+            Self::Arrow(Direction::Right) => FRAC_PI_2,
+            Self::Arrow(Direction::Down) => PI,
+            Self::Arrow(Direction::Left) => -FRAC_PI_2,
+            Self::Chevron { open_progress } => open_progress.clamp(0.0, 1.0) * PI,
+        }
+    }
+
+    /// Rasterizes and paints the tinted SVG icon inside `rect`.
+    pub fn paint_at(self, ui: &egui::Ui, rect: egui::Rect, tint: egui::Color32) {
+        if rect.width() <= 0.5 || rect.height() <= 0.5 {
+            return;
+        }
+        ensure_svg_loaders_installed(ui.ctx());
+        let mut img = egui::Image::new(self.source())
+            .tint(tint)
+            .show_loading_spinner(false);
+        let angle = self.rotation_radians();
+        if angle.abs() > 1e-4 {
+            img = img.rotate(angle, egui::Vec2::splat(0.5));
+        }
+        img.paint_at(ui, rect);
+    }
+}
 
 /// Generates a crisp `size x size` RGBA squircle icon with violet-to-sky gradient
 /// and two clean geometric lightning/deck triangles.

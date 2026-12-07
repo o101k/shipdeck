@@ -8,6 +8,7 @@ use crate::model::{RepoProfile, RepoVar};
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade,
 };
@@ -156,7 +157,8 @@ pub fn render_simple_repos(
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.0)
                         .corner_radius(8)
                         .min_size(egui::vec2(84.0, 32.0)),
@@ -466,15 +468,11 @@ pub fn render_simple_repos(
                 ui.add_space(8.0);
 
                 // Collapsible Advanced & AGENTS.md (collapsed by default)
-                let arrow = if state.advanced_open { "^" } else { "v" };
                 if ui
                     .add(
-                        StyledButton::new(
-                            tokens,
-                            format!("Advanced & AGENTS.md {arrow}"),
-                            ButtonTone::Ghost,
-                        )
-                        .font_size(12.0)
+                        StyledButton::new(tokens, "Advanced & AGENTS.md", ButtonTone::Ghost)
+                            .disclosure_chevron(state.advanced_open)
+                            .font_size(12.0)
                         .strong()
                         .selected(state.advanced_open)
                         .corner_radius(6)
@@ -666,12 +664,12 @@ pub fn render_simple_repos(
                                                 && ui
                                                     .add_enabled(
                                                         idx > 0,
-                                                        StyledButton::new(
+                                                        StyledButton::icon(
                                                             tokens,
-                                                            "←",
+                                                            UiIcon::arrow_left(),
                                                             ButtonTone::Ghost,
                                                         )
-                                                        .font_size(10.0)
+                                                        .icon_size(11.0)
                                                         .text_color(tokens.text_muted)
                                                         .corner_radius(6)
                                                         .min_size(egui::vec2(16.0, 18.0))
@@ -707,12 +705,12 @@ pub fn render_simple_repos(
                                                 && ui
                                                     .add_enabled(
                                                         idx + 1 < tag_count,
-                                                        StyledButton::new(
+                                                        StyledButton::icon(
                                                             tokens,
-                                                            "→",
+                                                            UiIcon::arrow_right(),
                                                             ButtonTone::Ghost,
                                                         )
-                                                        .font_size(10.0)
+                                                        .icon_size(11.0)
                                                         .text_color(tokens.text_muted)
                                                         .corner_radius(6)
                                                         .min_size(egui::vec2(16.0, 18.0))
@@ -925,16 +923,20 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx > 0,
-                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(20.0, 20.0))
-                                                    .padding(egui::vec2(4.0, 1.0))
-                                                    .accessible_label(format!(
-                                                        "Move sensitive path {} up",
-                                                        idx + 1
-                                                    )),
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_up(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(20.0, 20.0))
+                                                .padding(egui::vec2(4.0, 1.0))
+                                                .accessible_label(format!(
+                                                    "Move sensitive path {} up",
+                                                    idx + 1
+                                                )),
                                             )
                                             .on_hover_text("Move path up")
                                             .clicked()
@@ -944,9 +946,13 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx + 1 < path_count,
-                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_down(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
                                                     .corner_radius(6)
                                                     .min_size(egui::vec2(20.0, 20.0))
                                                     .padding(egui::vec2(4.0, 1.0))
@@ -1183,16 +1189,20 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx > 0,
-                                                StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
-                                                    .corner_radius(6)
-                                                    .min_size(egui::vec2(20.0, 20.0))
-                                                    .padding(egui::vec2(4.0, 1.0))
-                                                    .accessible_label(format!(
-                                                        "Move variable {} up",
-                                                        v.key
-                                                    )),
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_up(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(20.0, 20.0))
+                                                .padding(egui::vec2(4.0, 1.0))
+                                                .accessible_label(format!(
+                                                    "Move variable {} up",
+                                                    v.key
+                                                )),
                                             )
                                             .on_hover_text("Move variable up")
                                             .clicked()
@@ -1202,9 +1212,13 @@ pub fn render_simple_repos(
                                         if ui
                                             .add_enabled(
                                                 idx + 1 < var_count,
-                                                StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                                    .font_size(11.0)
-                                                    .text_color(tokens.text_muted)
+                                                StyledButton::icon(
+                                                    tokens,
+                                                    UiIcon::arrow_down(),
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .icon_size(12.0)
+                                                .text_color(tokens.text_muted)
                                                     .corner_radius(6)
                                                     .min_size(egui::vec2(20.0, 20.0))
                                                     .padding(egui::vec2(4.0, 1.0))
