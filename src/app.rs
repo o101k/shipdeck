@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::Timestamp;
 use egui::{CentralPanel, Color32, Frame, Margin, Pos2};
 use uuid::Uuid;
 
@@ -41,7 +41,9 @@ use crate::ui::widgets::{
     anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
     request_form_entry_focus, restore_focus_id, set_focus_region_bounds,
 };
-use crate::ui::wizard::{WizardState, WizardStep, render_wizard};
+use crate::ui::wizard::{
+    WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveApp {
@@ -85,7 +87,6 @@ pub struct ShipDeckApp {
     pub feedback: FeedbackEngine,
     last_disk_sync: Instant,
     known_missions_mtime: Option<SystemTime>,
-    known_stats_mtime: Option<SystemTime>,
     last_persisted: AppData,
     dirty: bool,
     last_theme_applied: Option<ThemeMode>,
@@ -108,9 +109,6 @@ impl ShipDeckApp {
             ),
         };
         let last_persisted = data.clone();
-
-        let today = ZonedDateTime::now().date();
-        data.stats.refresh_for_date(today);
 
         let selected_mission_id = data
             .settings
@@ -148,7 +146,6 @@ impl ShipDeckApp {
             SimpleTemplatesState::with_selected(data.templates.first().map(|t| t.id));
 
         let known_missions_mtime = file_mtime(&storage.missions_index_path());
-        let known_stats_mtime = file_mtime(&storage.stats_path());
 
         let initial_tokens = ThemeTokens::for_mode(data.settings.theme);
 
@@ -173,7 +170,6 @@ impl ShipDeckApp {
             feedback,
             last_disk_sync: Instant::now(),
             known_missions_mtime,
-            known_stats_mtime,
             last_persisted,
             dirty: false,
             last_theme_applied: None,
@@ -286,15 +282,11 @@ impl ShipDeckApp {
             &tokens,
             self.active_app,
             self.data.settings.theme,
-            self.data.stats.cleared_today,
-            self.data.stats.daily_goal,
-            self.data.stats.streak_days,
-            self.feedback.displayed_daily_progress,
             self.sprint_remaining.as_secs(),
             self.sprint_running,
             self.data.settings.default_sprint_minutes,
         );
-        self.apply_top_bar_actions(top_actions, &tokens);
+        self.apply_top_bar_actions(top_actions);
 
         if self.active_app == ActiveApp::SquadDeck {
             let left_actions = render_left_rail(
@@ -660,14 +652,8 @@ impl ShipDeckApp {
             anchor_focus_to_central_panel(&ctx);
         }
 
-        let target_progress = (self.data.stats.cleared_today as f32)
-            / (self.data.stats.daily_goal.max(1) as f32);
-        self.feedback.tick_and_render(
-            &ctx,
-            &tokens,
-            target_progress.clamp(0.0, 1.0),
-            self.sprint_running,
-        );
+        self.feedback
+            .tick_and_render(&ctx, &tokens, self.sprint_running);
 
         if self.dirty {
             self.persist_now(&tokens);
@@ -699,33 +685,26 @@ impl ShipDeckApp {
                 .map(default_step_for_mission)
                 .unwrap_or(WizardStep::Step1Repo)
         });
+        let step = if step == WizardStep::Step3Copy
+            && let Some(m_id) = self.selected_mission_id
+            && let Some(m) = self.data.missions.iter().find(|m| m.id == m_id)
+            && !matches!(m.status, MissionStatus::Dispatched | MissionStatus::Done)
+            && !mission_has_step2_plan(m, &self.data.templates)
+        {
+            WizardStep::Step2Checks
+        } else {
+            step
+        };
         self.main_view = MainView::Wizard(step);
     }
 
-    fn apply_top_bar_actions(
-        &mut self,
-        actions: crate::ui::top_bar::TopBarActions,
-        tokens: &ThemeTokens,
-    ) {
+    fn apply_top_bar_actions(&mut self, actions: crate::ui::top_bar::TopBarActions) {
         if let Some(target_app) = actions.switch_app {
             self.active_app = target_app;
         }
         if actions.toggle_theme {
             self.data.settings.theme = self.data.settings.theme.toggle();
             self.dirty = true;
-        }
-        if actions.cycle_daily_goal {
-            self.data.stats.daily_goal = match self.data.stats.daily_goal {
-                0..=3 => 5,
-                4..=5 => 8,
-                6..=8 => 10,
-                _ => 3,
-            };
-            self.dirty = true;
-            self.feedback.push_toast(
-                format!("Goal: {} missions", self.data.stats.daily_goal),
-                tokens.accent_mint,
-            );
         }
         if actions.toggle_sprint {
             self.sprint_running = !self.sprint_running;
@@ -1272,7 +1251,6 @@ impl ShipDeckApp {
             MissionStatus::Done => {
                 self.data.missions[idx].completed_at = Some(Timestamp::now());
                 if !was_done {
-                    self.data.stats.record_completion(ZonedDateTime::now().date());
                     if let Some(origin) = burst_origin {
                         self.feedback.spawn_burst(
                             origin,
@@ -1280,14 +1258,7 @@ impl ShipDeckApp {
                             34,
                         );
                     }
-                    self.feedback.push_toast(
-                        format!(
-                            "Done · {}/{} today",
-                            self.data.stats.cleared_today,
-                            self.data.stats.daily_goal.max(1)
-                        ),
-                        tokens.accent_mint,
-                    );
+                    self.feedback.push_toast("Done", tokens.accent_mint);
                 }
 
                 if self.left_rail_state.renaming_mission_id == Some(mission_id) {
@@ -1615,7 +1586,7 @@ impl ShipDeckApp {
         } else if cmd_n {
             self.left_rail_state.close_menu();
             self.open_new_pr_modal(ctx, None);
-        } else if self.selected_mission_id.is_some() {
+        } else if let Some(m_id) = self.selected_mission_id {
             if cmd_1 {
                 self.main_view = MainView::Wizard(WizardStep::Step1Repo);
                 request_form_entry_focus(ctx);
@@ -1623,8 +1594,25 @@ impl ShipDeckApp {
                 self.main_view = MainView::Wizard(WizardStep::Step2Checks);
                 request_form_entry_focus(ctx);
             } else if cmd_3 {
-                self.main_view = MainView::Wizard(WizardStep::Step3Copy);
-                request_form_entry_focus(ctx);
+                let already_on_step3 = self.main_view == MainView::Wizard(WizardStep::Step3Copy);
+                let lock_reason = self
+                    .data
+                    .missions
+                    .iter()
+                    .find(|m| m.id == m_id)
+                    .and_then(|m| {
+                        step2_lock_reason(
+                            m,
+                            &self.data.templates,
+                            &self.wizard_state.new_extra_check,
+                        )
+                    });
+                if already_on_step3 || lock_reason.is_none() {
+                    self.main_view = MainView::Wizard(WizardStep::Step3Copy);
+                    request_form_entry_focus(ctx);
+                } else if let Some(reason) = lock_reason {
+                    self.feedback.push_toast(reason, tokens.accent_amber);
+                }
             }
         }
     }
@@ -1658,14 +1646,12 @@ impl ShipDeckApp {
         self.last_disk_sync = Instant::now();
 
         let m_mtime = file_mtime(&self.storage.missions_index_path());
-        let s_mtime = file_mtime(&self.storage.stats_path());
-        if m_mtime == self.known_missions_mtime && s_mtime == self.known_stats_mtime {
+        if m_mtime == self.known_missions_mtime {
             return;
         }
         self.known_missions_mtime = m_mtime;
-        self.known_stats_mtime = s_mtime;
 
-        let Ok((new_missions, new_stats)) = self.storage.load_missions_and_stats() else {
+        let Ok(new_missions) = self.storage.load_missions() else {
             return;
         };
 
@@ -1687,9 +1673,7 @@ impl ShipDeckApp {
         }
 
         self.last_persisted.missions = new_missions.clone();
-        self.last_persisted.stats = new_stats.clone();
         self.data.missions = new_missions;
-        self.data.stats = new_stats;
         if let Some(sel_id) = self.selected_mission_id
             && !self.data.missions.iter().any(|m| m.id == sel_id)
         {
@@ -1761,33 +1745,20 @@ impl ShipDeckApp {
             }
         }
 
-        if dirty.missions || dirty.stats {
+        if dirty.missions {
             let storage = &self.storage;
             let missions = &mut self.data.missions;
-            let stats = &self.data.stats;
             let save_res = storage.with_missions_lock(|| {
-                let mut merged_reports = 0;
-                if dirty.missions {
-                    merged_reports = storage.merge_external_mission_reports(missions);
-                    storage.save_missions(missions)?;
-                }
-                if dirty.stats {
-                    storage.save_stats(stats)?;
-                }
+                let merged_reports = storage.merge_external_mission_reports(missions);
+                storage.save_missions(missions)?;
                 Ok(merged_reports)
             });
 
             match save_res {
                 Ok(merged_reports) => {
-                    if dirty.missions {
-                        self.last_persisted.missions = self.data.missions.clone();
-                        self.known_missions_mtime =
-                            file_mtime(&self.storage.missions_index_path());
-                    }
-                    if dirty.stats {
-                        self.last_persisted.stats = self.data.stats.clone();
-                        self.known_stats_mtime = file_mtime(&self.storage.stats_path());
-                    }
+                    self.last_persisted.missions = self.data.missions.clone();
+                    self.known_missions_mtime =
+                        file_mtime(&self.storage.missions_index_path());
                     if merged_reports > 0 {
                         self.feedback.push_toast(
                             format!("Merged {merged_reports} report(s)"),

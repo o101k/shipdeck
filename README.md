@@ -21,7 +21,7 @@ Use the bottom of the left sidebar (or header/empty-state links) anytime to open
 
 ## Highlights
 
-- **Calm 2-Pane Layout**: Minimal 48px top bar (Daily Momentum pill, Focus Sprint timer, Dark/Light toggle), clean 250px mission list sidebar (`Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
+- **Calm 2-Pane Layout**: Minimal 48px top bar (Focus Sprint timer, Dark/Light toggle), clean 250px mission list sidebar (`Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
 - **Smart Prompt Compiler**:
   - **Short (Recommended)**: Writes a deterministic `YYYY-MM-DD-<repo>-<slug>.md` playbook and copies a crisp 1-liner pointing your CLI agent (Claude Code, Codex, Cursor, Windsurf) to it.
   - **Full**: Self-contained prompt for web/desktop chats with zero local file dependencies.
@@ -60,7 +60,7 @@ On macOS, `bundle-macos.sh` builds the release binary, exports a 512×512 vector
 
 ## Persistence & Output Paths
 
-All state is stored atomically in versioned TOML files (`settings.toml`, `stats.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", ...)`). Debug (`cargo run`) and release (`cargo run --release` / `ShipDeck.app`) builds use separate directories so development never overwrites your release data:
+All state is stored atomically in versioned TOML files (`settings.toml`, `repos.toml`, `templates.toml`, `blueprints.toml`, `missions.toml`) under the platform data directory (`directories::ProjectDirs::from("dev", "o101k", ...)`). Debug (`cargo run`) and release (`cargo run --release` / `ShipDeck.app`) builds use separate directories so development never overwrites your release data:
 - **macOS**: `~/Library/Application Support/dev.o101k.ShipDeck/` (debug: `.../dev.o101k.ShipDeck-dev/`)
 - **Linux**: `~/.local/share/shipdeck/` (debug: `~/.local/share/shipdeck-dev/`)
 - **Windows**: `%LOCALAPPDATA%\o101k\ShipDeck\data\` (debug: `...\ShipDeck-dev\data\`)
@@ -68,7 +68,7 @@ All state is stored atomically in versioned TOML files (`settings.toml`, `stats.
 - **Legacy Data Migration**: On first launch without existing ShipDeck stores, ShipDeck non-destructively copies existing stores, `missions/`, and `backups/` from the legacy `SquadDeck` / `SquadDeck-dev` data directory if present.
 - **Compiled Mission Briefs**: `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<task-or-title-slug>.md`
 - **Automatic Daily Backups**: `<data_dir>/backups/YYYY-MM-DD/` (snapshots existing TOML stores once per day on load, retaining the latest 10 dated backups).
-- **Concurrency Safety**: Only modified TOML files are rewritten on save, and `missions.toml` / `stats.toml` updates coordinate via `<data_dir>/.missions.lock` while merging external mission reports before saving.
+- **Concurrency Safety**: Only modified TOML files are rewritten on save, and `missions.toml` updates coordinate via `<data_dir>/.missions.lock` while merging external mission reports before saving.
 
 ## Testing & Verification
 

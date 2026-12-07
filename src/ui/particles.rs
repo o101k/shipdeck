@@ -40,7 +40,6 @@ struct Toast {
 pub struct FeedbackEngine {
     particles: Vec<Particle>,
     toasts: Vec<Toast>,
-    pub displayed_daily_progress: f32,
     last_frame_at: Instant,
     next_toast_id: u64,
     seed: u64,
@@ -51,7 +50,6 @@ impl Default for FeedbackEngine {
         Self {
             particles: Vec::new(),
             toasts: Vec::new(),
-            displayed_daily_progress: 0.0,
             last_frame_at: Instant::now(),
             next_toast_id: 1,
             seed: 0x9E37_79B9_7F4A_7C15,
@@ -123,7 +121,6 @@ impl FeedbackEngine {
         &mut self,
         ctx: &egui::Context,
         tokens: &ThemeTokens,
-        target_daily_progress: f32,
         sprint_running: bool,
     ) {
         let now = Instant::now();
@@ -136,16 +133,6 @@ impl FeedbackEngine {
         } else {
             wall_dt
         };
-
-        // Ease daily progress bar smoothly with framerate-independent damping
-        let diff = target_daily_progress - self.displayed_daily_progress;
-        let progress_animating = animate && diff.abs() > 0.002;
-        if progress_animating {
-            let factor = 1.0 - (-12.0 * dt).exp();
-            self.displayed_daily_progress += diff * factor.clamp(0.0, 1.0);
-        } else {
-            self.displayed_daily_progress = target_daily_progress;
-        }
 
         // Update particles
         for p in &mut self.particles {
@@ -308,7 +295,7 @@ impl FeedbackEngine {
         }
 
         // Only request continuous repaints while animations or sprint countdown are active.
-        if !self.particles.is_empty() || !self.toasts.is_empty() || progress_animating || sprint_running {
+        if !self.particles.is_empty() || !self.toasts.is_empty() || sprint_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }

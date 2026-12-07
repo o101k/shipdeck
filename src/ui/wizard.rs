@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
 use crate::model::{
-    AutonomyLevel, FindingSeverity, FocusChip, Mission, MissionStatus, OutputTab, RepoProfile,
-    ReportVerdict, format_model_effort_summary,
+    AutonomyLevel, FindingSeverity, FocusChip, Mission, MissionStatus, OrchestrationTemplate,
+    OutputTab, RepoProfile, ReportVerdict, SubagentStep, format_model_effort_summary,
 };
 use crate::storage::AppData;
 
@@ -29,9 +29,9 @@ use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
     claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
-    handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by, pill_chip,
-    request_focus_slot, restore_focus_id, right_aligned_horizontal, section_card, shortcut_label,
-    stage_color,
+    handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by,
+    optional_field_label, optional_tag, pill_chip, request_focus_slot, restore_focus_id,
+    right_aligned_horizontal, section_card, shortcut_label, stage_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -75,6 +75,72 @@ impl WizardStep {
             Self::Step2Checks => "2. Plan",
             Self::Step3Copy => "3. Prompt",
         }
+    }
+}
+
+/// Returns `true` when `mission` defines at least one thing to execute/verify on Step 2
+/// (requirement/check, focus chip, or non-empty unmuted squad agent/directive).
+pub fn mission_has_step2_plan(
+    mission: &Mission,
+    shared_templates: &[OrchestrationTemplate],
+) -> bool {
+    if mission.extra_checks.iter().any(|c| !c.trim().is_empty()) {
+        return true;
+    }
+    if !mission.is_fast_mode() && !mission.active_chip_ids.is_empty() {
+        return true;
+    }
+    if let Some(tpl) = mission.resolve_template(shared_templates) {
+        let has_active_step = tpl.steps.iter().any(|s| {
+            !mission.disabled_step_ids.contains(&s.id)
+                && step_has_plan_content(mission, tpl.id, s)
+        });
+        if has_active_step {
+            return true;
+        }
+        let all_steps_muted = !tpl.steps.is_empty()
+            && tpl
+                .steps
+                .iter()
+                .all(|s| mission.disabled_step_ids.contains(&s.id));
+        if !all_steps_muted
+            && (!tpl.orchestrator_system_directive.trim().is_empty()
+                || !tpl.final_output_contract.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn step_has_plan_content(mission: &Mission, template_id: Uuid, step: &SubagentStep) -> bool {
+    !step.name.trim().is_empty()
+        || !step.role.trim().is_empty()
+        || !step.objective.trim().is_empty()
+        || !step.output_contract.trim().is_empty()
+        || !step.guardrails.trim().is_empty()
+        || mission.step_custom_instructions(template_id, step.id).is_some()
+}
+
+/// Returns a short user-facing reason when Step 2 (`2. Plan`) does not yet have anything to verify,
+/// locking `Next: Prompt ->`, the `3. Prompt` stepper pill, and `Cmd/Ctrl+3`.
+pub fn step2_lock_reason(
+    mission: &Mission,
+    shared_templates: &[OrchestrationTemplate],
+    draft_extra_check: &str,
+) -> Option<&'static str> {
+    if mission_has_step2_plan(mission, shared_templates) {
+        return None;
+    }
+    if !draft_extra_check.trim().is_empty() {
+        return Some("Click Add to save your requirement to continue");
+    }
+    if mission.is_fast_mode() {
+        Some("Add at least one requirement or agent to continue")
+    } else if mission.resolve_template(shared_templates).is_some() {
+        Some("Add an active agent, focus, or requirement to continue")
+    } else {
+        Some("Pick a squad, focus, or add a requirement to continue")
     }
 }
 
@@ -266,6 +332,11 @@ pub fn render_wizard(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let active_pr_status = data.missions[m_idx].status;
+    let step3_lock_reason = step2_lock_reason(
+        &data.missions[m_idx],
+        &data.templates,
+        &state.new_extra_check,
+    );
 
     // 3-step clickable stepper bar + active PR indicator on the right
     render_stepper_bar(
@@ -276,6 +347,7 @@ pub fn render_wizard(
         active_pr_repo.as_deref(),
         active_pr_is_fast,
         active_pr_status,
+        step3_lock_reason,
         &mut actions,
     );
     ui.add_space(14.0);
@@ -355,6 +427,7 @@ fn render_stepper_bar(
     repo_name: Option<&str>,
     is_fast_mode: bool,
     status: MissionStatus,
+    step3_lock_reason: Option<&str>,
     actions: &mut WizardActions,
 ) {
     let steps = WizardStep::all();
@@ -379,6 +452,10 @@ fn render_stepper_bar(
                     let s_num = s.number();
                     let is_current = *s == current;
                     let is_completed = s_num < current_num;
+                    let is_locked = *s == WizardStep::Step3Copy
+                        && current != WizardStep::Step3Copy
+                        && step3_lock_reason.is_some();
+                    let step_enabled = !is_locked;
 
                     let (step_accent, idle_fill, idle_border, text_col, dot_col) = if is_current {
                         (
@@ -412,54 +489,61 @@ fn render_stepper_bar(
                         dot_col,
                         DURATION_FAST,
                     );
-                    let resp = interactive_card_labelled_by(
-                        ui,
-                        tokens,
-                        InteractiveCardStyle::new(step_accent)
-                            .selected(is_current)
-                            .corner_radius(16)
-                            .inner_margin(Margin::symmetric(11, 6))
-                            .fill_width(false)
-                            .idle_fill(idle_fill)
-                            .idle_border(idle_border)
-                            .selected_stroke_width(1.4),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let (dot_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(7.0, 7.0),
-                                    Sense::hover(),
-                                );
-                                paint_pulsing_status_dot(
-                                    ui,
-                                    dot_rect.center(),
-                                    3.3,
-                                    dot_col_anim,
-                                    is_current,
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(s.short_title())
-                                            .size(12.0)
-                                            .strong()
-                                            .color(text_col),
-                                    )
-                                    .selectable(false),
-                                )
-                                .id
-                            })
-                            .inner
-                        },
-                    )
-                    .on_hover_text(format!(
-                        "{} ({})",
-                        s.short_title(),
-                        shortcut_label(&s.number().to_string())
-                    ));
+                    let mut resp = ui
+                        .add_enabled_ui(step_enabled, |ui| {
+                            interactive_card_labelled_by(
+                                ui,
+                                tokens,
+                                InteractiveCardStyle::new(step_accent)
+                                    .selected(is_current)
+                                    .corner_radius(16)
+                                    .inner_margin(Margin::symmetric(11, 6))
+                                    .fill_width(false)
+                                    .idle_fill(idle_fill)
+                                    .idle_border(idle_border)
+                                    .selected_stroke_width(1.4),
+                                |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let (dot_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(7.0, 7.0),
+                                            Sense::hover(),
+                                        );
+                                        paint_pulsing_status_dot(
+                                            ui,
+                                            dot_rect.center(),
+                                            3.3,
+                                            dot_col_anim,
+                                            is_current,
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(s.short_title())
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(text_col),
+                                            )
+                                            .selectable(false),
+                                        )
+                                        .id
+                                    })
+                                    .inner
+                                },
+                            )
+                        })
+                        .inner
+                        .on_hover_text(format!(
+                            "{} ({})",
+                            s.short_title(),
+                            shortcut_label(&s.number().to_string())
+                        ));
+                    if let Some(reason) = step3_lock_reason.filter(|_| is_locked) {
+                        resp = resp.on_disabled_hover_text(reason);
+                    }
 
                     stepper_items.push((resp.id, resp.enabled()));
 
-                    if resp.clicked() {
+                    if step_enabled && resp.clicked() {
                         actions.next_step = Some(*s);
                     }
 
@@ -577,13 +661,30 @@ fn render_step1_repo(
     section_card(ui, tokens, |ui| {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(
                 RichText::new("Select Repo")
                     .size(18.0)
                     .family(super::theme::semibold_family())
                     .color(tokens.text_primary),
             );
+            optional_tag(ui, tokens);
             right_aligned_horizontal(ui, "wizard_step1_repo_hdr_actions", |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if data.missions[m_idx].repo_id.is_some()
+                    && ui
+                        .add(
+                            StyledButton::new(tokens, "Clear Repo", ButtonTone::Ghost)
+                                .font_size(11.5)
+                                .corner_radius(7)
+                                .padding(egui::vec2(8.0, 4.0)),
+                        )
+                        .on_hover_text("Continue without a saved repo")
+                        .clicked()
+                {
+                    data.missions[m_idx].repo_id = None;
+                    actions.dirty = true;
+                }
                 if ui
                     .add(
                         StyledButton::new(tokens, "Manage Repos", ButtonTone::Ghost)
@@ -606,7 +707,7 @@ fn render_step1_repo(
         if repos_snapshot.is_empty() {
             ui.label(
                 RichText::new(
-                    "No saved repos yet. Add one below (or use Manage Repos) — each saved repo can also set a default template.",
+                    "No saved repos yet. Add one below, use Manage Repos, or click Next to skip — selecting a repo is optional.",
                 )
                 .size(12.5)
                 .color(tokens.text_secondary),
@@ -776,12 +877,7 @@ fn render_step1_repo(
                     claim_focus_slot(ui, &name_resp, FOCUS_SLOT_ADD_REPO_NAME);
 
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Verification & Notes")
-                            .size(12.0)
-                            .strong()
-                            .color(tokens.text_secondary),
-                    );
+                    optional_field_label(ui, tokens, "Verification & Notes", 12.0, true);
                     ui.add_space(4.0);
                     rich_text_editor(
                         ui,
@@ -827,6 +923,7 @@ fn render_step1_repo(
 
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
                         let can_save = !state.new_repo_name.trim().is_empty();
                         if ui
                             .add_enabled(
@@ -866,6 +963,13 @@ fn render_step1_repo(
                             actions.dirty = true;
                             actions.toast = Some((format!("Saved '{name}'"), tokens.accent_mint));
                             actions.next_step = Some(WizardStep::Step2Checks);
+                        }
+                        if !can_save {
+                            ui.label(
+                                RichText::new("Repo name required")
+                                    .size(11.5)
+                                    .color(tokens.accent_amber),
+                            );
                         }
                     });
                 });
@@ -922,22 +1026,18 @@ fn render_step1_fast_repo(
                     .color(tokens.text_primary),
             );
             badge_pill(ui, "FAST", tokens.accent_mint);
+            optional_tag(ui, tokens);
         });
         ui.add_space(12.0);
 
         ui.columns(2, |cols| {
-            let repo_lbl = cols[0].label(
-                RichText::new("Repo")
-                    .size(12.0)
-                    .strong()
-                    .color(tokens.text_secondary),
-            );
+            let repo_lbl = optional_field_label(&mut cols[0], tokens, "Repo", 12.0, true);
             cols[0].add_space(3.0);
             let repo_resp = cols[0]
                 .add(
                     egui::TextEdit::singleline(&mut repo.name)
                         .id_salt(("wizard_fast_repo_name", mission_id))
-                        .hint_text("Optional (auto-detect)")
+                        .hint_text("Auto-detect from workspace")
                         .desired_width(f32::INFINITY)
                         .margin(Margin::symmetric(10, 7)),
                 )
@@ -953,18 +1053,13 @@ fn render_step1_fast_repo(
                 actions.dirty = true;
             }
 
-            let pr_lbl = cols[1].label(
-                RichText::new("Mission Title")
-                    .size(12.0)
-                    .strong()
-                    .color(tokens.text_secondary),
-            );
+            let pr_lbl = optional_field_label(&mut cols[1], tokens, "Mission Title", 12.0, true);
             cols[1].add_space(3.0);
             let pr_resp = cols[1]
                 .add(
                     egui::TextEdit::singleline(title)
                         .id_salt(("wizard_fast_pr_name", mission_id))
-                        .hint_text("Optional")
+                        .hint_text("Auto-named if blank")
                         .desired_width(f32::INFINITY)
                         .margin(Margin::symmetric(10, 7)),
                 )
@@ -976,12 +1071,7 @@ fn render_step1_fast_repo(
         });
 
         ui.add_space(12.0);
-        ui.label(
-            RichText::new("Context & Verification")
-                .size(12.0)
-                .strong()
-                .color(tokens.text_secondary),
-        );
+        optional_field_label(ui, tokens, "Context & Verification", 12.0, true);
         ui.add_space(4.0);
         if rich_text_editor(
             ui,
@@ -1073,23 +1163,41 @@ fn render_step2_checks(
 
     section_card(ui, tokens, |ui| {
         ui.add_space(2.0);
+        let header_lock_reason =
+            step2_lock_reason(mission, &templates_snapshot, &state.new_extra_check);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new("Squad & Plan")
+                    .size(18.0)
+                    .family(super::theme::semibold_family())
+                    .color(tokens.text_primary),
+            );
+            if header_lock_reason.is_some() {
+                badge_pill(ui, "1+ REQUIRED", tokens.accent_amber);
+            }
+        });
+        ui.add_space(3.0);
         ui.label(
-            RichText::new("Squad & Plan")
-                .size(18.0)
-                .family(super::theme::semibold_family())
-                .color(tokens.text_primary),
+            RichText::new(
+                "Pick at least one below (squad, focus, or requirement) to unlock Prompt — each individual section is optional.",
+            )
+            .size(12.0)
+            .color(tokens.text_muted),
         );
         ui.add_space(10.0);
 
         // 1. Squad selector + clear distinction between Reusable Templates and Mission-Only Squads
         let has_any_squad = !templates_snapshot.is_empty() || !mission.local_templates.is_empty();
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             ui.label(
                 RichText::new("Squad")
                     .size(12.5)
                     .strong()
                     .color(tokens.text_secondary),
             );
+            optional_tag(ui, tokens);
             right_aligned_horizontal(ui, "wizard_step2_tpl_header_actions", |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if ui
@@ -1552,12 +1660,8 @@ fn render_step2_checks(
                             let local_tpl = &mut local_templates[local_idx];
 
                             ui.columns(2, |cols| {
-                                let name_lbl = cols[0].label(
-                                    RichText::new("Name")
-                                        .size(11.5)
-                                        .strong()
-                                        .color(tokens.text_secondary),
-                                );
+                                let name_lbl =
+                                    optional_field_label(&mut cols[0], tokens, "Name", 11.5, true);
                                 cols[0].add_space(2.0);
                                 let name_resp = cols[0]
                                     .add(
@@ -1573,11 +1677,12 @@ fn render_step2_checks(
                                     actions.dirty = true;
                                 }
 
-                                let desc_lbl = cols[1].label(
-                                    RichText::new("Description")
-                                        .size(11.5)
-                                        .strong()
-                                        .color(tokens.text_secondary),
+                                let desc_lbl = optional_field_label(
+                                    &mut cols[1],
+                                    tokens,
+                                    "Description",
+                                    11.5,
+                                    true,
                                 );
                                 cols[1].add_space(2.0);
                                 let desc_resp = cols[1]
@@ -1689,12 +1794,7 @@ fn render_step2_checks(
                                 state.local_squad_directive_open,
                                 |ui| {
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new("Directive")
-                                            .size(11.5)
-                                            .strong()
-                                            .color(tokens.text_secondary),
-                                    );
+                                    optional_field_label(ui, tokens, "Directive", 11.5, true);
                                     ui.add_space(3.0);
                                     if rich_text_editor(
                                         ui,
@@ -1710,12 +1810,7 @@ fn render_step2_checks(
                                     }
 
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new("Output")
-                                            .size(11.5)
-                                            .strong()
-                                            .color(tokens.text_secondary),
-                                    );
+                                    optional_field_label(ui, tokens, "Output", 11.5, true);
                                     ui.add_space(3.0);
                                     if rich_text_editor(
                                         ui,
@@ -2053,7 +2148,7 @@ fn render_step2_checks(
                                                                 egui::TextEdit::singleline(
                                                                     &mut model_buf,
                                                                 )
-                                                                .hint_text("Default")
+                                                                .hint_text("Optional (default)")
                                                                 .desired_width(
                                                                     ui.available_width().max(80.0),
                                                                 )
@@ -2086,7 +2181,9 @@ fn render_step2_checks(
                                                                 egui::TextEdit::singleline(
                                                                     &mut effort_buf,
                                                                 )
-                                                                .hint_text("high / medium / low")
+                                                                .hint_text(
+                                                                    "Optional (high / medium / low)",
+                                                                )
                                                                 .desired_width(
                                                                     ui.available_width().max(80.0),
                                                                 )
@@ -2110,12 +2207,14 @@ fn render_step2_checks(
                                                 ui.add_space(3.0);
 
                                                 ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
                                                     ui.label(
                                                         RichText::new("Extra instructions")
                                                             .size(11.0)
                                                             .strong()
                                                             .color(tokens.text_secondary),
                                                     );
+                                                    optional_tag(ui, tokens);
                                                     if has_step_custom {
                                                         ui.with_layout(
                                                             egui::Layout::right_to_left(
@@ -2260,12 +2359,7 @@ fn render_step2_checks(
         ui.add_space(10.0);
 
         // 2. Focus
-        ui.label(
-            RichText::new("Focus")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
+        optional_field_label(ui, tokens, "Focus", 12.5, true);
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
@@ -2296,11 +2390,15 @@ fn render_step2_checks(
             "Requirements & Checks",
             "Add a requirement, task, or check...",
             false,
+            true,
         );
 
         ui.add_space(12.0);
 
         // Bottom navigation bar
+        let lock_reason =
+            step2_lock_reason(mission, &templates_snapshot, &state.new_extra_check);
+        let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
                 .add(
@@ -2315,18 +2413,28 @@ fn render_step2_checks(
                 actions.next_step = Some(WizardStep::Step1Repo);
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
-                            .trailing_icon(UiIcon::arrow_right())
-                            .font_size(13.0)
-                            .strong()
-                            .corner_radius(9)
-                            .min_size(egui::vec2(150.0, 36.0)),
-                    )
-                    .clicked()
-                {
+            right_aligned_horizontal(ui, "wizard_step2_bottom_nav_actions", |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(reason) = lock_reason {
+                    ui.label(
+                        RichText::new(reason)
+                            .size(11.5)
+                            .color(tokens.accent_amber),
+                    );
+                }
+                let mut next_resp = ui.add_enabled(
+                    can_continue,
+                    StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
+                        .trailing_icon(UiIcon::arrow_right())
+                        .font_size(13.0)
+                        .strong()
+                        .corner_radius(9)
+                        .min_size(egui::vec2(150.0, 36.0)),
+                );
+                if let Some(reason) = lock_reason {
+                    next_resp = next_resp.on_disabled_hover_text(reason);
+                }
+                if can_continue && next_resp.clicked() {
                     actions.next_step = Some(WizardStep::Step3Copy);
                 }
             });
@@ -2342,12 +2450,18 @@ fn render_step2_fast_checks(
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
-    let mission = &mut data.missions[m_idx];
+    let AppData {
+        missions,
+        templates,
+        ..
+    } = data;
+    let mission = &mut missions[m_idx];
     let local_idx = mission.ensure_fast_local_template_idx();
     let local_id = mission.local_templates[local_idx].id;
 
     section_card(ui, tokens, |ui| {
         ui.add_space(2.0);
+        let header_lock_reason = step2_lock_reason(mission, templates, &state.new_extra_check);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
@@ -2357,7 +2471,18 @@ fn render_step2_fast_checks(
                     .color(tokens.text_primary),
             );
             badge_pill(ui, "FAST", tokens.accent_mint);
+            if header_lock_reason.is_some() {
+                badge_pill(ui, "1+ REQUIRED", tokens.accent_amber);
+            }
         });
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(
+                "Add at least one requirement or agent to unlock Prompt — either section is optional on its own.",
+            )
+            .size(12.0)
+            .color(tokens.text_muted),
+        );
         ui.add_space(10.0);
 
         // 1. Requirements & Checks — immediately ready to type
@@ -2369,6 +2494,7 @@ fn render_step2_fast_checks(
             actions,
             "Requirements & Checks",
             "Add a requirement, task, or check...",
+            true,
             true,
         );
 
@@ -2383,12 +2509,7 @@ fn render_step2_fast_checks(
             restore_focus_id(ui.ctx(), step_edit_btn_id(PR_SQUAD_STEP_ID_PREFIX, exp_id));
         }
 
-        ui.label(
-            RichText::new("Agents (This Mission Only)")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
+        optional_field_label(ui, tokens, "Agents (This Mission Only)", 12.5, true);
         ui.add_space(6.0);
 
         Frame::new()
@@ -2490,18 +2611,13 @@ fn render_step2_fast_checks(
                     state.local_squad_directive_open,
                     |ui| {
                         ui.add_space(6.0);
-                        let squad_name_lbl = ui.label(
-                            RichText::new("Name")
-                                .size(11.5)
-                                .strong()
-                                .color(tokens.text_secondary),
-                        );
+                        let squad_name_lbl = optional_field_label(ui, tokens, "Name", 11.5, true);
                         ui.add_space(2.0);
                         let squad_name_resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut local_tpl.name)
                                     .id_salt(("wizard_fast_squad_name", local_id))
-                                    .hint_text("Optional")
+                                    .hint_text("e.g. Hotfix Crew")
                                     .desired_width(f32::INFINITY)
                                     .margin(Margin::symmetric(8, 5)),
                             )
@@ -2512,12 +2628,7 @@ fn render_step2_fast_checks(
                         }
 
                         ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("Directive")
-                                .size(11.5)
-                                .strong()
-                                .color(tokens.text_secondary),
-                        );
+                        optional_field_label(ui, tokens, "Directive", 11.5, true);
                         ui.add_space(3.0);
                         if rich_text_editor(
                             ui,
@@ -2533,12 +2644,7 @@ fn render_step2_fast_checks(
                         }
 
                         ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("Output")
-                                .size(11.5)
-                                .strong()
-                                .color(tokens.text_secondary),
-                        );
+                        optional_field_label(ui, tokens, "Output", 11.5, true);
                         ui.add_space(3.0);
                         if rich_text_editor(
                             ui,
@@ -2559,6 +2665,8 @@ fn render_step2_fast_checks(
         ui.add_space(12.0);
 
         // Bottom navigation bar
+        let lock_reason = step2_lock_reason(mission, templates, &state.new_extra_check);
+        let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
                 .add(
@@ -2573,18 +2681,28 @@ fn render_step2_fast_checks(
                 actions.next_step = Some(WizardStep::Step1Repo);
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
-                            .trailing_icon(UiIcon::arrow_right())
-                            .font_size(13.0)
-                            .strong()
-                            .corner_radius(9)
-                            .min_size(egui::vec2(150.0, 36.0)),
-                    )
-                    .clicked()
-                {
+            right_aligned_horizontal(ui, "wizard_step2_fast_bottom_nav_actions", |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(reason) = lock_reason {
+                    ui.label(
+                        RichText::new(reason)
+                            .size(11.5)
+                            .color(tokens.accent_amber),
+                    );
+                }
+                let mut next_resp = ui.add_enabled(
+                    can_continue,
+                    StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
+                        .trailing_icon(UiIcon::arrow_right())
+                        .font_size(13.0)
+                        .strong()
+                        .corner_radius(9)
+                        .min_size(egui::vec2(150.0, 36.0)),
+                );
+                if let Some(reason) = lock_reason {
+                    next_resp = next_resp.on_disabled_hover_text(reason);
+                }
+                if can_continue && next_resp.clicked() {
                     actions.next_step = Some(WizardStep::Step3Copy);
                 }
             });
@@ -2602,13 +2720,18 @@ fn render_extra_checks_section(
     heading: &str,
     hint_text: &str,
     claim_entry_focus: bool,
+    is_optional: bool,
 ) {
-    ui.label(
-        RichText::new(heading)
-            .size(12.5)
-            .strong()
-            .color(tokens.text_secondary),
-    );
+    if is_optional {
+        optional_field_label(ui, tokens, heading, 12.5, true);
+    } else {
+        ui.label(
+            RichText::new(heading)
+                .size(12.5)
+                .strong()
+                .color(tokens.text_secondary),
+        );
+    }
     ui.add_space(5.0);
 
     if state

@@ -8,8 +8,8 @@ use crate::model::{MissionStatus, StageKind};
 use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_MEDIUM, DURATION_SLOW, anim_bool, anim_bool_eased,
-    click_pulse, ease_out_back_subtle, motion_enabled, paint_click_ring, paint_elevated_glow,
-    paint_pulsing_status_dot, paint_sheen_sweep, paint_top_specular_edge, pulse_wave,
+    click_pulse, ease_out_back_subtle, paint_click_ring, paint_elevated_glow,
+    paint_pulsing_status_dot, paint_sheen_sweep, paint_top_specular_edge,
 };
 use super::theme::{
     ThemeTokens, blend_color, color_with_alpha, darken_color, lighten_color, semibold_family,
@@ -2005,6 +2005,38 @@ pub fn badge_pill(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
+/// Renders a subtle muted "(Optional)" tag beside an optional field, selection, or section label.
+pub fn optional_tag(ui: &mut Ui, tokens: &ThemeTokens) {
+    ui.label(
+        RichText::new("(Optional)")
+            .size(11.0)
+            .color(tokens.text_muted),
+    );
+}
+
+/// Renders a field/section label with an adjacent muted "(Optional)" tag on the same row.
+/// Returns the primary label's `Response` so callers can bind `.labelled_by(lbl.id)` while
+/// keeping the primary accessible label name unchanged.
+pub fn optional_field_label(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    text: &str,
+    size: f32,
+    strong: bool,
+) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let mut rt = RichText::new(text).size(size).color(tokens.text_secondary);
+        if strong {
+            rt = rt.strong();
+        }
+        let lbl = ui.label(rt);
+        optional_tag(ui, tokens);
+        lbl
+    })
+    .inner
+}
+
 pub fn keycap(ui: &mut Ui, tokens: &ThemeTokens, label: &str) {
     Frame::new()
         .fill(tokens.bg_input)
@@ -2019,53 +2051,4 @@ pub fn keycap(ui: &mut Ui, tokens: &ThemeTokens, label: &str) {
                     .color(tokens.text_secondary),
             );
         });
-}
-
-pub fn animated_progress_bar(
-    ui: &mut Ui,
-    tokens: &ThemeTokens,
-    progress: f32,
-    color: Color32,
-    width: f32,
-    height: f32,
-) {
-    let clamped = progress.clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let radius = CornerRadius::same((height / 2.0).round() as u8);
-    let painter = ui.painter();
-
-    painter.rect_filled(rect, radius, tokens.bg_input);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(0.8, tokens.border_subtle),
-        StrokeKind::Inside,
-    );
-
-    if clamped > 0.01 {
-        let fill_w = (rect.width() * clamped).max(height.min(rect.width()));
-        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-        if clamped >= 0.995 && motion_enabled(ui.ctx()) {
-            paint_elevated_glow(painter, fill_rect, radius, color, 0.55, tokens.is_dark);
-        }
-        painter.rect_filled(fill_rect, radius, color);
-
-        // Subtle luminous leading tip highlight while progressing, or gentle celebration sheen at 100%
-        if clamped < 0.99 {
-            let tip_center = Pos2::new(
-                (fill_rect.right() - height * 0.45).max(fill_rect.left() + height * 0.4),
-                fill_rect.center().y,
-            );
-            painter.circle_filled(
-                tip_center,
-                (height * 0.34).max(1.8),
-                color_with_alpha(Color32::WHITE, 120),
-            );
-        } else if motion_enabled(ui.ctx()) {
-            let phase = pulse_wave(ui.ctx(), 2.6);
-            if phase < 0.45 {
-                paint_sheen_sweep(painter, fill_rect, radius, phase / 0.45, tokens.is_dark);
-            }
-        }
-    }
 }

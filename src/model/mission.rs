@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use jiff::{Timestamp, civil::Date};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -814,62 +814,6 @@ impl Default for AgentReport {
             verdict: ReportVerdict::Comment,
             summary: String::new(),
             findings: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DailyStats {
-    pub cleared_today: u32,
-    pub daily_goal: u32,
-    pub streak_days: u32,
-    pub total_cleared_all_time: u64,
-    pub last_active_date: Option<Date>,
-}
-
-impl Default for DailyStats {
-    fn default() -> Self {
-        Self {
-            cleared_today: 0,
-            daily_goal: 5,
-            streak_days: 0,
-            total_cleared_all_time: 0,
-            last_active_date: None,
-        }
-    }
-}
-
-impl DailyStats {
-    /// Records a completed mission on `today`, updating daily counters and streak.
-    pub fn record_completion(&mut self, today: Date) {
-        match self.last_active_date {
-            Some(prev) if prev == today => {
-                self.cleared_today = self.cleared_today.saturating_add(1);
-            }
-            Some(prev) if prev.tomorrow().ok() == Some(today) => {
-                self.cleared_today = 1;
-                self.streak_days = self.streak_days.saturating_add(1);
-                self.last_active_date = Some(today);
-            }
-            Some(_) | None => {
-                self.cleared_today = 1;
-                self.streak_days = 1;
-                self.last_active_date = Some(today);
-            }
-        }
-        self.total_cleared_all_time = self.total_cleared_all_time.saturating_add(1);
-    }
-
-    /// Resets `cleared_today` when viewing on a newer calendar day without losing streak if still unbroken.
-    pub fn refresh_for_date(&mut self, today: Date) {
-        if let Some(prev) = self.last_active_date
-            && prev != today
-        {
-            self.cleared_today = 0;
-            if prev.tomorrow().ok() != Some(today) && prev < today {
-                self.streak_days = 0;
-            }
         }
     }
 }
