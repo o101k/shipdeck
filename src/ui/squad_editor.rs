@@ -3,7 +3,6 @@ use uuid::Uuid;
 
 use crate::model::{ModelHint, StageKind, SubagentBlueprint, SubagentStep};
 
-use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_bool_eased,
     animated_disclosure, ease_out_back_subtle, paint_elevated_glow,
