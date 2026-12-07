@@ -12,6 +12,7 @@ use crate::model::{
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, anim_bool, anim_color, anim_rect, animated_disclosure,
     entrance_progress, paint_pulsing_status_dot, transition_progress, with_slide_fade,
@@ -832,9 +833,10 @@ fn render_step1_repo(
                                 can_save,
                                 StyledButton::new(
                                     tokens,
-                                    "Save & Next ->",
+                                    "Save & Next",
                                     ButtonTone::SolidAccent(tokens.accent_mint),
                                 )
+                                .trailing_icon(UiIcon::arrow_right())
                                 .font_size(12.5)
                                 .strong()
                                 .corner_radius(8)
@@ -876,7 +878,8 @@ fn render_step1_repo(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        StyledButton::new(tokens, "Next: Plan ->", ButtonTone::Primary)
+                        StyledButton::new(tokens, "Next: Plan", ButtonTone::Primary)
+                            .trailing_icon(UiIcon::arrow_right())
                             .font_size(13.0)
                             .strong()
                             .corner_radius(9)
@@ -1034,7 +1037,8 @@ fn render_step1_fast_repo(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        StyledButton::new(tokens, "Next: Plan ->", ButtonTone::Primary)
+                        StyledButton::new(tokens, "Next: Plan", ButtonTone::Primary)
+                            .trailing_icon(UiIcon::arrow_right())
                             .font_size(13.0)
                             .strong()
                             .corner_radius(9)
@@ -1395,16 +1399,15 @@ fn render_step2_checks(
                 }
             }
 
-            let arrow = if state.pr_squad_editor_open { "^" } else { "v" };
             let muted_count = mission.local_templates[local_idx]
                 .steps
                 .iter()
                 .filter(|s| mission.disabled_step_ids.contains(&s.id))
                 .count();
             let toggle_text = if muted_count == 0 {
-                format!("Edit Mission Squad {arrow}")
+                "Edit Mission Squad".to_string()
             } else {
-                format!("Edit Mission Squad ({muted_count} off) {arrow}")
+                format!("Edit Mission Squad ({muted_count} off)")
             };
 
             let mut duplicate_local_now = false;
@@ -1417,6 +1420,7 @@ fn render_step2_checks(
                         toggle_text,
                         ButtonTone::SoftAccent(tokens.accent_mint),
                     )
+                    .disclosure_chevron(state.pr_squad_editor_open)
                     .font_size(11.5)
                     .strong()
                     .selected(state.pr_squad_editor_open)
@@ -1660,18 +1664,14 @@ fn render_step2_checks(
                             });
 
                             ui.add_space(6.0);
-                            let dir_arrow = if state.local_squad_directive_open {
-                                "^"
-                            } else {
-                                "v"
-                            };
                             if ui
                                 .add(
                                     StyledButton::new(
                                         tokens,
-                                        format!("Directive & Output {dir_arrow}"),
+                                        "Directive & Output",
                                         ButtonTone::Ghost,
                                     )
+                                    .disclosure_chevron(state.local_squad_directive_open)
                                     .font_size(11.0)
                                     .selected(state.local_squad_directive_open)
                                     .corner_radius(6)
@@ -1757,11 +1757,6 @@ fn render_step2_checks(
                 }
             }
 
-            let arrow = if state.customize_subagents_open {
-                "^"
-            } else {
-                "v"
-            };
             let muted_count = tpl
                 .steps
                 .iter()
@@ -1769,10 +1764,10 @@ fn render_step2_checks(
                 .count();
             let step_custom_count = mission.customized_step_count(tpl);
             let toggle_text = match (muted_count, step_custom_count) {
-                (0, 0) => format!("Customize for This Mission {arrow}"),
-                (m, 0) => format!("Customize for This Mission ({m} off) {arrow}"),
-                (0, c) => format!("Customize for This Mission ({c} edited) {arrow}"),
-                (m, c) => format!("Customize for This Mission ({m} off, {c} edited) {arrow}"),
+                (0, 0) => "Customize for This Mission".to_string(),
+                (m, 0) => format!("Customize for This Mission ({m} off)"),
+                (0, c) => format!("Customize for This Mission ({c} edited)"),
+                (m, c) => format!("Customize for This Mission ({m} off, {c} edited)"),
             };
 
             let mut fork_squad_now = false;
@@ -1782,6 +1777,7 @@ fn render_step2_checks(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let sub_toggle_resp = ui.add(
                     StyledButton::new(tokens, toggle_text, ButtonTone::Ghost)
+                        .disclosure_chevron(state.customize_subagents_open)
                         .font_size(11.5)
                         .selected(state.customize_subagents_open)
                         .corner_radius(6)
@@ -2308,7 +2304,8 @@ fn render_step2_checks(
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.5)
                         .corner_radius(9)
                         .min_size(egui::vec2(96.0, 36.0)),
@@ -2321,7 +2318,8 @@ fn render_step2_checks(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        StyledButton::new(tokens, "Next: Prompt ->", ButtonTone::Primary)
+                        StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
+                            .trailing_icon(UiIcon::arrow_right())
                             .font_size(13.0)
                             .strong()
                             .corner_radius(9)
@@ -2451,11 +2449,6 @@ fn render_step2_fast_checks(
                 }
 
                 ui.add_space(6.0);
-                let dir_arrow = if state.local_squad_directive_open {
-                    "^"
-                } else {
-                    "v"
-                };
                 ui.horizontal(|ui| {
                     if ui
                         .add(
@@ -2478,12 +2471,9 @@ fn render_step2_fast_checks(
                     }
                     if ui
                         .add(
-                            StyledButton::new(
-                                tokens,
-                                format!("Directive & Output {dir_arrow}"),
-                                ButtonTone::Ghost,
-                            )
-                            .font_size(11.0)
+                            StyledButton::new(tokens, "Directive & Output", ButtonTone::Ghost)
+                                .disclosure_chevron(state.local_squad_directive_open)
+                                .font_size(11.0)
                             .selected(state.local_squad_directive_open)
                             .corner_radius(6)
                             .padding(egui::vec2(7.0, 3.0)),
@@ -2572,7 +2562,8 @@ fn render_step2_fast_checks(
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.5)
                         .corner_radius(9)
                         .min_size(egui::vec2(96.0, 36.0)),
@@ -2585,7 +2576,8 @@ fn render_step2_fast_checks(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        StyledButton::new(tokens, "Next: Prompt ->", ButtonTone::Primary)
+                        StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
+                            .trailing_icon(UiIcon::arrow_right())
                             .font_size(13.0)
                             .strong()
                             .corner_radius(9)
@@ -2680,16 +2672,20 @@ fn render_extra_checks_section(
                                     if ui
                                         .add_enabled(
                                             idx > 0,
-                                            StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                                .font_size(11.5)
-                                                .text_color(tokens.text_muted)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(22.0, 22.0))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Move item {} up",
-                                                    idx + 1
-                                                )),
+                                            StyledButton::icon(
+                                                tokens,
+                                                UiIcon::arrow_up(),
+                                                ButtonTone::Ghost,
+                                            )
+                                            .icon_size(12.0)
+                                            .text_color(tokens.text_muted)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(22.0, 22.0))
+                                            .padding(egui::vec2(4.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Move item {} up",
+                                                idx + 1
+                                            )),
                                         )
                                         .on_hover_text("Move up")
                                         .on_disabled_hover_text("First")
@@ -2700,9 +2696,13 @@ fn render_extra_checks_section(
                                     if ui
                                         .add_enabled(
                                             idx + 1 < total_checks,
-                                            StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                                .font_size(11.5)
-                                                .text_color(tokens.text_muted)
+                                            StyledButton::icon(
+                                                tokens,
+                                                UiIcon::arrow_down(),
+                                                ButtonTone::Ghost,
+                                            )
+                                            .icon_size(12.0)
+                                            .text_color(tokens.text_muted)
                                                 .corner_radius(6)
                                                 .min_size(egui::vec2(22.0, 22.0))
                                                 .padding(egui::vec2(4.0, 2.0))
@@ -2834,16 +2834,20 @@ fn render_extra_checks_section(
                                 if ui
                                     .add_enabled(
                                         idx > 0,
-                                        StyledButton::new(tokens, "↑", ButtonTone::Ghost)
-                                            .font_size(11.5)
-                                            .text_color(tokens.text_muted)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(22.0, 22.0))
-                                            .padding(egui::vec2(4.0, 2.0))
-                                            .accessible_label(format!(
-                                                "Move item {} up",
-                                                idx + 1
-                                            )),
+                                        StyledButton::icon(
+                                            tokens,
+                                            UiIcon::arrow_up(),
+                                            ButtonTone::Ghost,
+                                        )
+                                        .icon_size(12.0)
+                                        .text_color(tokens.text_muted)
+                                        .corner_radius(6)
+                                        .min_size(egui::vec2(22.0, 22.0))
+                                        .padding(egui::vec2(4.0, 2.0))
+                                        .accessible_label(format!(
+                                            "Move item {} up",
+                                            idx + 1
+                                        )),
                                     )
                                     .on_hover_text("Move up")
                                     .on_disabled_hover_text("First")
@@ -2854,9 +2858,13 @@ fn render_extra_checks_section(
                                 if ui
                                     .add_enabled(
                                         idx + 1 < total_checks,
-                                        StyledButton::new(tokens, "↓", ButtonTone::Ghost)
-                                            .font_size(11.5)
-                                            .text_color(tokens.text_muted)
+                                        StyledButton::icon(
+                                            tokens,
+                                            UiIcon::arrow_down(),
+                                            ButtonTone::Ghost,
+                                        )
+                                        .icon_size(12.0)
+                                        .text_color(tokens.text_muted)
                                             .corner_radius(6)
                                             .min_size(egui::vec2(22.0, 22.0))
                                             .padding(egui::vec2(4.0, 2.0))
@@ -3383,7 +3391,8 @@ fn render_step3_copy(
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.5)
                         .corner_radius(9)
                         .min_size(egui::vec2(96.0, 36.0)),

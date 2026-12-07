@@ -5,6 +5,7 @@ use egui::{
 
 use crate::model::{MissionStatus, StageKind};
 
+use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_MEDIUM, DURATION_SLOW, anim_bool, anim_bool_eased,
     click_pulse, ease_out_back_subtle, motion_enabled, paint_click_ring, paint_elevated_glow,
@@ -869,6 +870,26 @@ enum ButtonFontStyle {
     Italic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ButtonIconSpec {
+    Static(UiIcon),
+    DisclosureChevron(bool),
+}
+
+fn resolve_button_icon(
+    ctx: &egui::Context,
+    btn_id: egui::Id,
+    salt: &str,
+    spec: ButtonIconSpec,
+) -> UiIcon {
+    match spec {
+        ButtonIconSpec::Static(icon) => icon,
+        ButtonIconSpec::DisclosureChevron(open) => {
+            UiIcon::chevron_animated(anim_bool(ctx, btn_id.with(salt), open, DURATION_FAST))
+        }
+    }
+}
+
 /// Accessible button widget with consistent hover, pressed/click, keyboard focus ring,
 /// toggle semantics (`selected`), and disabled feedback across Light and Dark themes.
 #[must_use = "Add StyledButton with `ui.add(...)` or `ui.add_enabled(...)`"]
@@ -890,6 +911,10 @@ pub struct StyledButton<'a> {
     focus_on_click: bool,
     focusable: bool,
     id_override: Option<egui::Id>,
+    leading_icon: Option<ButtonIconSpec>,
+    trailing_icon: Option<ButtonIconSpec>,
+    icon_size: Option<f32>,
+    icon_gap: f32,
 }
 
 impl<'a> StyledButton<'a> {
@@ -912,7 +937,42 @@ impl<'a> StyledButton<'a> {
             focus_on_click: true,
             focusable: true,
             id_override: None,
+            leading_icon: None,
+            trailing_icon: None,
+            icon_size: None,
+            icon_gap: 5.0,
         }
+    }
+
+    /// Creates an icon-only button; callers must provide `.accessible_label(...)`.
+    pub fn icon(tokens: &'a ThemeTokens, icon: UiIcon, tone: ButtonTone) -> Self {
+        Self::new(tokens, "", tone).leading_icon(icon)
+    }
+
+    pub fn leading_icon(mut self, icon: UiIcon) -> Self {
+        self.leading_icon = Some(ButtonIconSpec::Static(icon));
+        self
+    }
+
+    pub fn trailing_icon(mut self, icon: UiIcon) -> Self {
+        self.trailing_icon = Some(ButtonIconSpec::Static(icon));
+        self
+    }
+
+    /// Appends a trailing disclosure chevron that smoothly rotates `0..180deg` with `open`.
+    pub fn disclosure_chevron(mut self, open: bool) -> Self {
+        self.trailing_icon = Some(ButtonIconSpec::DisclosureChevron(open));
+        self
+    }
+
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = Some(size);
+        self
+    }
+
+    pub fn icon_gap(mut self, gap: f32) -> Self {
+        self.icon_gap = gap;
+        self
     }
 
     pub fn font_size(mut self, size: f32) -> Self {
@@ -1004,29 +1064,60 @@ impl Widget for StyledButton<'_> {
         let enabled = ui.is_enabled();
         let is_selected = self.selected.unwrap_or(false);
 
-        let font_id = match self.font_style {
-            ButtonFontStyle::Regular => FontId::proportional(self.font_size),
-            ButtonFontStyle::SemiBold => FontId::new(self.font_size, semibold_family()),
-            ButtonFontStyle::Monospace => FontId::monospace(self.font_size),
-            ButtonFontStyle::Italic => FontId::new(self.font_size, FontFamily::Proportional),
+        let has_text = !self.label.is_empty();
+        let galley = if has_text {
+            let font_id = match self.font_style {
+                ButtonFontStyle::Regular => FontId::proportional(self.font_size),
+                ButtonFontStyle::SemiBold => FontId::new(self.font_size, semibold_family()),
+                ButtonFontStyle::Monospace => FontId::monospace(self.font_size),
+                ButtonFontStyle::Italic => FontId::new(self.font_size, FontFamily::Proportional),
+            };
+
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &self.label,
+                0.0,
+                egui::TextFormat {
+                    font_id,
+                    color: Color32::PLACEHOLDER,
+                    italics: self.font_style == ButtonFontStyle::Italic,
+                    ..Default::default()
+                },
+            );
+            Some(ui.painter().layout_job(job))
+        } else {
+            None
         };
 
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            &self.label,
-            0.0,
-            egui::TextFormat {
-                font_id,
-                color: Color32::PLACEHOLDER,
-                italics: self.font_style == ButtonFontStyle::Italic,
-                ..Default::default()
-            },
-        );
-        let galley = ui.painter().layout_job(job);
+        let icon_px = self
+            .icon_size
+            .unwrap_or_else(|| (self.font_size * 1.08).clamp(11.0, 16.0).round());
+        let text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
+        let has_leading = self.leading_icon.is_some();
+        let has_trailing = self.trailing_icon.is_some();
+
+        let mut content_w = text_size.x;
+        if has_leading {
+            content_w += icon_px;
+            if has_text || has_trailing {
+                content_w += self.icon_gap;
+            }
+        }
+        if has_trailing {
+            content_w += icon_px;
+            if has_text {
+                content_w += self.icon_gap;
+            }
+        }
+        let content_h = if has_leading || has_trailing {
+            text_size.y.max(icon_px)
+        } else {
+            text_size.y
+        };
 
         let desired_size = Vec2::new(
-            (galley.size().x + self.padding.x * 2.0).max(self.min_size.x),
-            (galley.size().y + self.padding.y * 2.0).max(self.min_size.y),
+            (content_w + self.padding.x * 2.0).max(self.min_size.x),
+            (content_h + self.padding.y * 2.0).max(self.min_size.y),
         );
 
         let sense = if self.focusable {
@@ -1045,6 +1136,10 @@ impl Widget for StyledButton<'_> {
             .accessible_label
             .as_deref()
             .unwrap_or(self.label.as_str());
+        debug_assert!(
+            !acc_name.is_empty(),
+            "Icon-only StyledButton must specify .accessible_label(...)"
+        );
         resp.widget_info(|| match self.selected {
             Some(sel) => egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, acc_name),
             None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_name),
@@ -1063,6 +1158,12 @@ impl Widget for StyledButton<'_> {
             enabled && resp.clicked(),
             DURATION_SLOW,
         );
+        let lead_icon = self
+            .leading_icon
+            .map(|spec| resolve_button_icon(ui.ctx(), resp.id, "btn_lead_icon", spec));
+        let trail_icon = self
+            .trailing_icon
+            .map(|spec| resolve_button_icon(ui.ctx(), resp.id, "btn_trail_icon", spec));
 
         let prev_hover_id = resp.id.with("btn_prev_hover");
         let was_hovered = ui
@@ -1314,12 +1415,43 @@ impl Widget for StyledButton<'_> {
                 paint_click_ring(painter, paint_rect, radius, ring_col, pulse_p);
             }
 
-            let press_y = press_t * 1.1;
-            let text_pos = Pos2::new(
-                rect.center().x - galley.size().x * 0.5,
-                rect.center().y - galley.size().y * 0.5 + press_y,
-            );
-            painter.galley(text_pos, galley, text_col);
+            let ppp = ui.pixels_per_point();
+            let mut cursor_x = rect.center().x - content_w * 0.5;
+            let center_y = rect.center().y + press_t * 1.1;
+
+            if let Some(icon) = lead_icon {
+                let raw_min = Pos2::new(cursor_x, center_y - icon_px * 0.5);
+                let snapped_min = Pos2::new(
+                    (raw_min.x * ppp).round() / ppp,
+                    (raw_min.y * ppp).round() / ppp,
+                );
+                let icon_rect = Rect::from_min_size(snapped_min, Vec2::splat(icon_px));
+                icon.paint_at(ui, icon_rect, text_col);
+                cursor_x += icon_px;
+                if galley.is_some() || trail_icon.is_some() {
+                    cursor_x += self.icon_gap;
+                }
+            }
+
+            if let Some(galley) = galley {
+                let text_w = galley.size().x;
+                let text_pos = Pos2::new(cursor_x, center_y - galley.size().y * 0.5);
+                painter.galley(text_pos, galley, text_col);
+                cursor_x += text_w;
+                if trail_icon.is_some() {
+                    cursor_x += self.icon_gap;
+                }
+            }
+
+            if let Some(icon) = trail_icon {
+                let raw_min = Pos2::new(cursor_x, center_y - icon_px * 0.5);
+                let snapped_min = Pos2::new(
+                    (raw_min.x * ppp).round() / ppp,
+                    (raw_min.y * ppp).round() / ppp,
+                );
+                let icon_rect = Rect::from_min_size(snapped_min, Vec2::splat(icon_px));
+                icon.paint_at(ui, icon_rect, text_col);
+            }
         }
 
         finalize_interactive_response_with_options(

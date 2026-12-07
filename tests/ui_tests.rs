@@ -12,6 +12,7 @@ use shipdeck::model::{
     SubagentStep, ThemeMode,
 };
 use shipdeck::storage::{AppData, StorageManager};
+use shipdeck::ui::icon::{ARROW_SVG_URI, CHEVRON_SVG_URI, UiIcon, ensure_svg_loaders_installed};
 use shipdeck::ui::left_rail::SidebarFilter;
 use shipdeck::ui::wizard::WizardStep;
 use shipdeck::{ActiveApp, ShipDeckApp};
@@ -583,11 +584,11 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
 
     // Expand subagent customization and turn one agent Off
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     harness
@@ -603,10 +604,10 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
         .click();
     harness.run();
 
-    let next_gen = harness.get_by_label("Next: Prompt ->");
+    let next_gen = harness.get_by_label("Next: Prompt");
     next_gen.scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -712,7 +713,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
             .contains("UI/E2E smoke")
     );
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -725,7 +726,7 @@ fn wizard_end_to_end_three_step_flow_plus_repos_and_templates() {
     assert_eq!(harness.state().main_view, MainView::Templates);
     assert!(harness.query_by_label("Agents").is_some());
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -773,9 +774,9 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     // Save the repo and verify guidance persists
     harness.state_mut().wizard_state.new_repo_name = "rich-notes-api".to_string();
     harness.run();
-    harness.get_by_label("Save & Next ->").scroll_to_me();
+    harness.get_by_label("Save & Next").scroll_to_me();
     harness.run();
-    harness.get_by_label("Save & Next ->").click();
+    harness.get_by_label("Save & Next").click();
     harness.run();
     assert!(
         harness
@@ -792,7 +793,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
     assert!(harness.query_by_label("Verification Guidance").is_some());
     assert!(harness.query_by_label("Project Guidelines").is_some());
     harness
-        .get_by_label("Advanced & AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md")
         .click();
     harness.run();
     assert!(
@@ -810,7 +811,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_templates() {
         .click();
     harness.run();
     assert!(harness.query_by_label("Agent Objective").is_some());
-    harness.get_by_label("Advanced v").click();
+    harness.get_by_label("Advanced").click();
     harness.run();
     assert!(
         harness.query_all_by_label("Output Contract").count() >= 2,
@@ -978,9 +979,9 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
             "Hidden-PR banner must not appear when a non-PR view is shown in the panel"
         );
 
-        // Returning via "<- Back" shows PR #2 in the panel again, deselects My Templates,
+        // Returning via "Back" shows PR #2 in the panel again, deselects My Templates,
         // and now pins the hidden-selected PR indicator since filter is Done.
-        harness.get_by_label("<- Back").click();
+        harness.get_by_label("Back").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -1187,7 +1188,7 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     assert!(harness.get_by_label("Port").is_focused());
 
     // 6. Navigate back to Home via <- Apps, then into SquadDeck via its tile.
-    harness.get_by_label("<- Apps").click();
+    harness.get_by_label("Back to Apps").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::Home);
     assert!(harness.get_by_label("Open SquadDeck").is_focused());
@@ -1267,7 +1268,7 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 1. Expand subagents for Deep PR Review Squad and customize Diff Cartographer for this mission
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     harness
@@ -1393,10 +1394,10 @@ fn step2_per_pr_subagent_customization_persists_across_squad_switches() {
 
     // 4. Advance to Step 3 and verify summary badge + compiled prompt
     harness
-        .get_by_label("Next: Prompt ->")
+        .get_by_label("Next: Prompt")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -1498,13 +1499,13 @@ fn per_agent_plain_english_model_and_effort_in_templates_and_pr_copy() {
         .template_id = Some(tpl_id);
     harness.run();
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     harness.get_by_label("2. Plan").click();
     harness.run();
 
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     assert!(
@@ -1697,11 +1698,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
 
     // Expand optional directive & output contract editor and check accessibility
     harness
-        .get_by_label("Directive & Output v")
+        .get_by_label("Directive & Output")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Directive & Output v")
+        .get_by_label("Directive & Output")
         .click();
     harness.run();
     assert!(
@@ -1766,10 +1767,10 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
     harness.run();
 
     harness
-        .get_by_label("Next: Prompt ->")
+        .get_by_label("Next: Prompt")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Next: Prompt ->").click();
+    harness.get_by_label("Next: Prompt").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -1797,11 +1798,11 @@ fn step2_inline_pr_squads_create_fork_edit_and_delete_without_touching_generic_t
         .click();
     harness.run();
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Customize for This Mission v")
+        .get_by_label("Customize for This Mission")
         .click();
     harness.run();
     harness.get_by_label("+ Add Agent").scroll_to_me();
@@ -2135,7 +2136,7 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
     harness.get_by_label("Repos (3)").click();
     harness.run();
     harness
-        .get_by_label("Advanced & AGENTS.md v")
+        .get_by_label("Advanced & AGENTS.md")
         .click();
     harness.run();
 
@@ -2295,10 +2296,10 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_template_items() {
         .click();
     harness.run();
     harness
-        .get_by_label("Advanced v")
+        .get_by_label("Advanced")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Advanced v").click();
+    harness.get_by_label("Advanced").click();
     harness.run();
     harness.get_by_label("Delete Agent").scroll_to_me();
     harness.run();
@@ -2378,9 +2379,9 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         assert_eq!(harness.state().data.repos, baseline_repos);
 
         // 2. Step 2: direct requirements & agents forms — zero saved templates, chips, or preset menus!
-        harness.get_by_label("Next: Plan ->").scroll_to_me();
+        harness.get_by_label("Next: Plan").scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: Plan ->").click();
+        harness.get_by_label("Next: Plan").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -2393,7 +2394,7 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
         );
         assert!(harness.query_by_label("+ Security Scan").is_none());
         assert!(harness.query_by_label("+ Preset v").is_none());
-        assert!(harness.query_by_label("+ Saved Agent v").is_none());
+        assert!(harness.query_by_label("+ Saved Agent").is_none());
         assert!(
             harness.get_by_label("Add Requirement or Check").is_focused(),
             "Fast Mode Step 2 should immediately focus the requirements input"
@@ -2461,10 +2462,10 @@ fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_templates() {
 
         // 3. Step 3: Copy & Send renders Fast Mode badges & self-contained compiled prompt
         harness
-            .get_by_label("Next: Prompt ->")
+            .get_by_label("Next: Prompt")
             .scroll_to_me();
         harness.run();
-        harness.get_by_label("Next: Prompt ->").click();
+        harness.get_by_label("Next: Prompt").click();
         harness.run();
         assert_eq!(
             harness.state().main_view,
@@ -3131,9 +3132,9 @@ fn clean_slate_startup_has_zero_boilerplate_and_allows_deleting_to_zero() {
     harness.run();
     assert_eq!(harness.state().data.repos[0].name, "clean-repo");
 
-    harness.get_by_label("Advanced & AGENTS.md v").scroll_to_me();
+    harness.get_by_label("Advanced & AGENTS.md").scroll_to_me();
     harness.run();
-    harness.get_by_label("Advanced & AGENTS.md v").click();
+    harness.get_by_label("Advanced & AGENTS.md").click();
     harness.run();
     harness.get_by_label("Delete Repo").scroll_to_me();
     harness.run();
@@ -3159,13 +3160,13 @@ fn clean_slate_startup_has_zero_boilerplate_and_allows_deleting_to_zero() {
     harness.event(egui::Event::Text("Clean Squad".to_string()));
     harness.run();
 
-    harness.get_by_label("Directive & Output v").click();
+    harness.get_by_label("Directive & Output").click();
     harness.run();
     assert!(harness.query_by_label("Template Orchestrator Directive").is_some());
     assert!(harness.query_by_label("Template Final Output Contract").is_some());
 
     assert!(harness.query_by_label("+ Preset v").is_none());
-    assert!(harness.query_by_label("+ Saved Agent v").is_none());
+    assert!(harness.query_by_label("+ Saved Agent").is_none());
     harness.get_by_label("+ Add Agent").scroll_to_me();
     harness.run();
     harness.get_by_label("+ Add Agent").click();
@@ -3229,7 +3230,7 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
     harness.event(egui::Event::Text("Implementer".to_string()));
     harness.run();
 
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -3244,7 +3245,7 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
     harness.get_by_label("Edit Template").click();
     harness.run();
     assert_eq!(harness.state().main_view, MainView::Templates);
-    harness.get_by_label("<- Back").click();
+    harness.get_by_label("Back").click();
     harness.run();
     assert_eq!(
         harness.state().main_view,
@@ -3304,5 +3305,95 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
         .unwrap();
     assert!(m.local_templates.is_empty());
     assert_eq!(m.template_id, Some(harness.state().data.templates[1].id));
+    harness.check_accessibility();
+}
+
+#[test]
+fn unified_svg_arrow_and_chevron_icons_load_and_orient_cleanly() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    assert_ne!(ARROW_SVG_URI, CHEVRON_SVG_URI);
+
+    for arrow in [
+        UiIcon::arrow_up(),
+        UiIcon::arrow_down(),
+        UiIcon::arrow_left(),
+        UiIcon::arrow_right(),
+    ] {
+        assert_eq!(arrow.uri(), ARROW_SVG_URI);
+    }
+    assert!(UiIcon::arrow_up().rotation_radians().abs() < 1e-5);
+    assert!((UiIcon::arrow_down().rotation_radians() - PI).abs() < 1e-5);
+    assert!((UiIcon::arrow_left().rotation_radians() + FRAC_PI_2).abs() < 1e-5);
+    assert!((UiIcon::arrow_right().rotation_radians() - FRAC_PI_2).abs() < 1e-5);
+
+    assert_eq!(UiIcon::chevron(false).uri(), CHEVRON_SVG_URI);
+    assert_eq!(UiIcon::chevron(true).uri(), CHEVRON_SVG_URI);
+    assert!(UiIcon::chevron(false).rotation_radians().abs() < 1e-5);
+    assert!((UiIcon::chevron(true).rotation_radians() - PI).abs() < 1e-5);
+    assert!((UiIcon::chevron_animated(0.5).rotation_radians() - FRAC_PI_2).abs() < 1e-5);
+
+    let tmp_home = TempDir::new("unified_svg_home");
+    let mut home_harness = new_home_harness(&tmp_home);
+    home_harness.run();
+
+    ensure_svg_loaders_installed(&home_harness.ctx);
+    let size_hint = egui::load::SizeHint::Size {
+        width: 16,
+        height: 16,
+        maintain_aspect_ratio: false,
+    };
+    for icon in [UiIcon::arrow_up(), UiIcon::chevron_down()] {
+        let poll = icon
+            .source()
+            .load(&home_harness.ctx, egui::TextureOptions::LINEAR, size_hint)
+            .expect("SVG icon should decode cleanly");
+        match poll {
+            egui::load::TexturePoll::Ready { texture } => {
+                assert!(
+                    (texture.size.x - 16.0).abs() < 0.5 && (texture.size.y - 16.0).abs() < 0.5,
+                    "Expected 16x16 rasterized SVG texture for {}, got {:?}",
+                    icon.uri(),
+                    texture.size
+                );
+            }
+            egui::load::TexturePoll::Pending { .. } => {
+                panic!("Expected immediate synchronous SVG rasterization for {}", icon.uri());
+            }
+        }
+    }
+
+    // PortsConfig uses SVG leading arrow with distinct accessible label ("Back to Apps")
+    home_harness.get_by_label("Open PortsConfig").click();
+    home_harness.run();
+    assert!(home_harness.query_by_label("Back to Apps").is_some());
+    assert!(home_harness.query_by_label("<- Apps").is_none());
+    home_harness.get_by_label("Back to Apps").click();
+    home_harness.run();
+    home_harness.check_accessibility();
+
+    // SquadDeck Wizard Step 2 and Repos use clean labels with SVG chevrons & arrows
+    let tmp_squad = TempDir::new("unified_svg_squad");
+    let mut harness = new_test_harness(&tmp_squad);
+    harness.run();
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    assert!(harness.query_by_label("Customize for This Mission").is_some());
+    assert!(harness.query_by_label("Customize for This Mission v").is_none());
+    assert!(harness.query_by_label("Next: Prompt").is_some());
+    assert!(harness.query_by_label("Next: Prompt ->").is_none());
+
+    harness.get_by_label("Repos (3)").click();
+    harness.run();
+    assert!(harness.query_by_label("Advanced & AGENTS.md").is_some());
+    assert!(harness.query_by_label("Advanced & AGENTS.md v").is_none());
+    harness.get_by_label("Advanced & AGENTS.md").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Advanced & AGENTS.md").click();
+    harness.run();
+    assert!(harness.query_by_label("Move tag Rust left").is_some());
+    assert!(harness.query_by_label("Move tag Rust right").is_some());
+    assert!(harness.query_by_label("Move sensitive path 1 up").is_some());
+    assert!(harness.query_by_label("Move sensitive path 1 down").is_some());
     harness.check_accessibility();
 }

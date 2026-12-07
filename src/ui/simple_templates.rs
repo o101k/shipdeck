@@ -5,6 +5,7 @@ use crate::model::{OrchestrationTemplate, SubagentBlueprint};
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::icon::UiIcon;
 use super::motion::{DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade};
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::squad_editor::{
@@ -167,7 +168,8 @@ pub fn render_simple_templates(
 
             if ui
                 .add(
-                    StyledButton::new(tokens, "<- Back", ButtonTone::Secondary)
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
                         .font_size(12.0)
                         .corner_radius(8)
                         .min_size(egui::vec2(84.0, 32.0)),
@@ -329,15 +331,11 @@ pub fn render_simple_templates(
                     });
 
                     ui.add_space(8.0);
-                    let dir_arrow = if state.directive_open { "^" } else { "v" };
                     if ui
                         .add(
-                            StyledButton::new(
-                                tokens,
-                                format!("Directive & Output {dir_arrow}"),
-                                ButtonTone::Ghost,
-                            )
-                            .font_size(11.0)
+                            StyledButton::new(tokens, "Directive & Output", ButtonTone::Ghost)
+                                .disclosure_chevron(state.directive_open)
+                                .font_size(11.0)
                             .selected(state.directive_open)
                             .corner_radius(6)
                             .padding(egui::vec2(7.0, 3.0)),

@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::model::{ModelHint, StageKind, SubagentBlueprint, SubagentStep};
 
+use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_bool_eased,
     animated_disclosure, ease_out_back_subtle, paint_elevated_glow,
@@ -492,15 +493,11 @@ pub fn render_squad_steps_list(
                         ui.add_space(8.0);
 
                         // Collapsible Advanced settings
-                        let adv_arrow = if *state.advanced_step_open { "^" } else { "v" };
                         if ui
                             .add(
-                                StyledButton::new(
-                                    tokens,
-                                    format!("Advanced {adv_arrow}"),
-                                    ButtonTone::Ghost,
-                                )
-                                .font_size(11.5)
+                                StyledButton::new(tokens, "Advanced", ButtonTone::Ghost)
+                                    .disclosure_chevron(*state.advanced_step_open)
+                                    .font_size(11.5)
                                 .selected(*state.advanced_step_open)
                                 .corner_radius(6)
                                 .padding(egui::vec2(8.0, 4.0)),
@@ -737,7 +734,7 @@ pub fn render_squad_steps_list(
     outcome
 }
 
-/// Renders `+ Add Agent` (and legacy `+ Saved Agent v` when `blueprints` is non-empty).
+/// Renders `+ Add Agent` (and legacy `+ Saved Agent` when `blueprints` is non-empty).
 /// Returns `Some((new_step, optional_toast))` when the user adds an agent.
 pub fn render_add_agent_buttons(
     ui: &mut Ui,
@@ -759,25 +756,32 @@ pub fn render_add_agent_buttons(
     }
 
     if !blueprints.is_empty() {
-        let menu_resp = ui
-            .menu_button(
-                RichText::new("+ Saved Agent v")
-                    .size(12.0)
-                    .strong()
-                    .color(tokens.accent_primary),
-                |ui| {
-                    for bp in blueprints {
-                        let label = format!("[{}] {} — {}", bp.badge_code, bp.name, bp.role);
-                        if ui.button(label).clicked() {
-                            let new_step = make_step_from_blueprint(bp, next_wave);
-                            added = Some((new_step, Some(format!("Added {}", bp.name))));
-                            ui.close();
-                        }
-                    }
-                },
+        let btn_id = ui.make_persistent_id("add_saved_agent_menu_btn");
+        let popup_id = btn_id.with("popup");
+        let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let menu_resp = ui.add(
+            StyledButton::new(
+                tokens,
+                "+ Saved Agent",
+                ButtonTone::SoftAccent(tokens.accent_primary),
             )
-            .response;
-        enhance_standard_focus(ui, &menu_resp, 6, tokens);
+            .id(btn_id)
+            .font_size(12.0)
+            .strong()
+            .selected(is_open)
+            .disclosure_chevron(is_open)
+            .corner_radius(7),
+        );
+        egui::Popup::menu(&menu_resp).id(popup_id).show(|ui| {
+            for bp in blueprints {
+                let label = format!("[{}] {} — {}", bp.badge_code, bp.name, bp.role);
+                if ui.button(label).clicked() {
+                    let new_step = make_step_from_blueprint(bp, next_wave);
+                    added = Some((new_step, Some(format!("Added {}", bp.name))));
+                    ui.close();
+                }
+            }
+        });
     }
 
     added
