@@ -128,44 +128,23 @@ pub fn render_new_pr_modal(
 
             ui.add_space(12.0);
 
+            let card_content_h_id = modal_id.with("mode_card_content_height");
+            let target_content_h = ctx.data(|d| d.get_temp::<f32>(card_content_h_id));
+            let mut normal_natural_h = 0.0_f32;
+            let mut fast_natural_h = 0.0_f32;
+
             ui.columns(2, |cols| {
                 // Card 1: Normal Mode
                 {
-                    let ui = &mut cols[0];
-                    let resp = interactive_card_labelled_by(
-                        ui,
+                    let (resp, natural_h) = render_mode_card(
+                        &mut cols[0],
                         tokens,
-                        InteractiveCardStyle::new(tokens.accent_primary)
-                            .corner_radius(10)
-                            .inner_margin(Margin::same(14))
-                            .idle_fill(tokens.bg_surface_elevated),
-                        |ui| {
-                            let title_id = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new("Normal Mode")
-                                            .size(14.0)
-                                            .family(semibold_family())
-                                            .color(tokens.text_primary),
-                                    )
-                                    .selectable(false),
-                                )
-                                .id;
-                            ui.add_space(5.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "Reuse saved repos & templates, or customize per mission.",
-                                    )
-                                    .size(12.0)
-                                    .color(tokens.text_secondary),
-                                )
-                                .wrap()
-                                .selectable(false),
-                            );
-                            title_id
-                        },
+                        tokens.accent_primary,
+                        "Normal Mode",
+                        "Reuse saved repos & templates, or customize per mission.",
+                        target_content_h,
                     );
+                    normal_natural_h = natural_h;
                     normal_id = Some(resp.id);
                     if state.just_opened {
                         resp.request_focus();
@@ -178,47 +157,29 @@ pub fn render_new_pr_modal(
 
                 // Card 2: Fast Mode
                 {
-                    let ui = &mut cols[1];
-                    let resp = interactive_card_labelled_by(
-                        ui,
+                    let (resp, natural_h) = render_mode_card(
+                        &mut cols[1],
                         tokens,
-                        InteractiveCardStyle::new(tokens.accent_mint)
-                            .corner_radius(10)
-                            .inner_margin(Margin::same(14))
-                            .idle_fill(tokens.bg_surface_elevated),
-                        |ui| {
-                            let title_id = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new("Fast Mode")
-                                            .size(14.0)
-                                            .family(semibold_family())
-                                            .color(tokens.text_primary),
-                                    )
-                                    .selectable(false),
-                                )
-                                .id;
-                            ui.add_space(5.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "One-off mission: type repo context, requirements & agents inline.",
-                                    )
-                                    .size(12.0)
-                                    .color(tokens.text_secondary),
-                                )
-                                .wrap()
-                                .selectable(false),
-                            );
-                            title_id
-                        },
+                        tokens.accent_mint,
+                        "Fast Mode",
+                        "One-off mission: type repo context, requirements & agents inline.",
+                        target_content_h,
                     );
+                    fast_natural_h = natural_h;
                     fast_id = Some(resp.id);
                     if resp.clicked() {
                         chosen_mode = Some(MissionMode::Fast);
                     }
                 }
             });
+
+            let measured_content_h = normal_natural_h.max(fast_natural_h);
+            if measured_content_h > 0.0
+                && target_content_h.is_none_or(|prev| (prev - measured_content_h).abs() > 0.5)
+            {
+                ctx.data_mut(|d| d.insert_temp(card_content_h_id, measured_content_h));
+                ctx.request_discard("new_pr_modal_equal_card_heights");
+            }
 
             ui.add_space(12.0);
             ui.separator();
@@ -266,6 +227,54 @@ pub fn render_new_pr_modal(
     }
 
     None
+}
+
+fn render_mode_card(
+    ui: &mut egui::Ui,
+    tokens: &ThemeTokens,
+    accent: egui::Color32,
+    title: &str,
+    description: &str,
+    target_content_h: Option<f32>,
+) -> (egui::Response, f32) {
+    let mut natural_h = 0.0_f32;
+    let resp = interactive_card_labelled_by(
+        ui,
+        tokens,
+        InteractiveCardStyle::new(accent)
+            .corner_radius(10)
+            .inner_margin(Margin::same(14))
+            .idle_fill(tokens.bg_surface_elevated),
+        |ui| {
+            let title_id = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(14.0)
+                            .family(semibold_family())
+                            .color(tokens.text_primary),
+                    )
+                    .selectable(false),
+                )
+                .id;
+            ui.add_space(5.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(description)
+                        .size(12.0)
+                        .color(tokens.text_secondary),
+                )
+                .wrap()
+                .selectable(false),
+            );
+            natural_h = ui.min_rect().height();
+            if let Some(min_h) = target_content_h {
+                ui.expand_to_include_y(ui.min_rect().top() + min_h);
+            }
+            title_id
+        },
+    );
+    (resp, natural_h)
 }
 
 fn restore_after_cancel(

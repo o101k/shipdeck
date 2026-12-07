@@ -455,6 +455,31 @@ fn new_test_harness(tmp: &TempDir) -> Harness<'static, ShipDeckApp> {
         )
 }
 
+fn assert_new_mission_mode_cards_equal_size(harness: &Harness<'_, ShipDeckApp>) {
+    let normal_rect = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Normal Mode")
+        .rect();
+    let fast_rect = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Fast Mode")
+        .rect();
+    assert!(
+        (normal_rect.width() - fast_rect.width()).abs() < 0.5,
+        "Normal Mode card ({normal_rect:?}) and Fast Mode card ({fast_rect:?}) should have equal width"
+    );
+    assert!(
+        (normal_rect.height() - fast_rect.height()).abs() < 0.5,
+        "Normal Mode card ({normal_rect:?}) and Fast Mode card ({fast_rect:?}) should have equal height"
+    );
+    assert!(
+        (normal_rect.top() - fast_rect.top()).abs() < 0.5,
+        "Normal Mode card ({normal_rect:?}) and Fast Mode card ({fast_rect:?}) should align at the top"
+    );
+    assert!(
+        normal_rect.right() < fast_rect.left(),
+        "Normal Mode card ({normal_rect:?}) should sit to the left of Fast Mode card ({fast_rect:?})"
+    );
+}
+
 fn start_normal_pr(harness: &mut Harness<'_, ShipDeckApp>) {
     harness.get_by_label("+ New Mission").click();
     harness.run();
@@ -462,6 +487,7 @@ fn start_normal_pr(harness: &mut Harness<'_, ShipDeckApp>) {
         harness.state().new_pr_modal.is_open(),
         "Clicking + New Mission must open the mission mode confirmation modal"
     );
+    assert_new_mission_mode_cards_equal_size(harness);
     harness.get_by_label("Normal Mode").click();
     harness.run();
     assert!(!harness.state().new_pr_modal.is_open());
@@ -474,6 +500,7 @@ fn start_fast_pr(harness: &mut Harness<'_, ShipDeckApp>) {
         harness.state().new_pr_modal.is_open(),
         "Clicking + New Mission must open the mission mode confirmation modal"
     );
+    assert_new_mission_mode_cards_equal_size(harness);
     harness.get_by_label("Fast Mode").click();
     harness.run();
     assert!(!harness.state().new_pr_modal.is_open());
