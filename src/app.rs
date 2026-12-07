@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
+use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
 use crate::model::{
     AutonomyLevel, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile,
     ThemeMode,
@@ -94,8 +95,10 @@ pub struct ShipDeckApp {
     theme_transition_start: Option<f64>,
     fonts_installed: bool,
     sprint_running: bool,
+    sprint_session_active: bool,
     sprint_remaining: Duration,
     sprint_last_tick: Instant,
+    focus_menu_bar: Box<dyn FocusMenuBar>,
 }
 
 impl ShipDeckApp {
@@ -182,8 +185,45 @@ impl ShipDeckApp {
             theme_transition_start: None,
             fonts_installed: false,
             sprint_running: false,
+            sprint_session_active: false,
             sprint_remaining: Duration::from_secs(u64::from(sprint_mins) * 60),
             sprint_last_tick: Instant::now(),
+            focus_menu_bar: Box::new(NoopFocusMenuBar),
+        }
+    }
+
+    pub fn with_focus_menu_bar(mut self, focus_menu_bar: Box<dyn FocusMenuBar>) -> Self {
+        self.focus_menu_bar = focus_menu_bar;
+        self.sync_focus_menu_bar();
+        self
+    }
+
+    pub fn focus_menu_bar_snapshot(&self) -> FocusMenuBarSnapshot {
+        let default_minutes = self.data.settings.default_sprint_minutes.max(1);
+        if self.sprint_running {
+            FocusMenuBarSnapshot::Running {
+                remaining_secs: self.sprint_remaining.as_secs(),
+                default_minutes,
+            }
+        } else if !self.sprint_session_active {
+            FocusMenuBarSnapshot::Hidden
+        } else if self.sprint_remaining.is_zero() {
+            FocusMenuBarSnapshot::Done { default_minutes }
+        } else {
+            FocusMenuBarSnapshot::Paused {
+                remaining_secs: self.sprint_remaining.as_secs(),
+                default_minutes,
+            }
+        }
+    }
+
+    pub fn tick_background_focus(&mut self, ctx: &egui::Context) {
+        let tokens = self.current_tokens;
+        self.drain_menu_bar_commands(ctx, &tokens);
+        self.tick_sprint_timer(ctx, &tokens);
+        self.sync_focus_menu_bar();
+        if self.sprint_running {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 
@@ -268,7 +308,9 @@ impl ShipDeckApp {
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
             self.feedback.push_toast(msg, col);
         }
+        self.drain_menu_bar_commands(&ctx, &tokens);
         self.tick_sprint_timer(&ctx, &tokens);
+        self.sync_focus_menu_bar();
         self.handle_global_shortcuts(&ctx, &tokens);
         begin_focus_frame(
             &ctx,
@@ -292,6 +334,7 @@ impl ShipDeckApp {
             self.feedback.displayed_daily_progress,
             self.sprint_remaining.as_secs(),
             self.sprint_running,
+            self.sprint_session_active,
             self.data.settings.default_sprint_minutes,
         );
         self.apply_top_bar_actions(top_actions, &tokens);
@@ -728,25 +771,13 @@ impl ShipDeckApp {
             );
         }
         if actions.toggle_sprint {
-            self.sprint_running = !self.sprint_running;
-            self.sprint_last_tick = Instant::now();
+            self.toggle_sprint();
         }
         if actions.cycle_sprint_duration {
-            self.data.settings.default_sprint_minutes =
-                match self.data.settings.default_sprint_minutes {
-                    0..=5 => 15,
-                    6..=15 => 25,
-                    _ => 5,
-                };
-            self.sprint_running = false;
-            self.sprint_remaining =
-                Duration::from_secs(u64::from(self.data.settings.default_sprint_minutes) * 60);
-            self.dirty = true;
+            self.cycle_sprint_duration();
         }
         if actions.reset_sprint {
-            self.sprint_running = false;
-            self.sprint_remaining =
-                Duration::from_secs(u64::from(self.data.settings.default_sprint_minutes) * 60);
+            self.reset_sprint();
         }
     }
 
@@ -1420,14 +1451,7 @@ impl ShipDeckApp {
                 }
             }
             PaletteAction::ToggleSprint => {
-                self.sprint_running = !self.sprint_running;
-                self.sprint_last_tick = Instant::now();
-                let msg = if self.sprint_running {
-                    "Sprint started"
-                } else {
-                    "Sprint paused"
-                };
-                self.feedback.push_toast(msg, tokens.accent_sky);
+                self.toggle_sprint_with_toast(tokens);
             }
             PaletteAction::CycleWorkspaceFocus => {
                 cycle_workspace_focus(ctx, true);
@@ -1629,6 +1653,73 @@ impl ShipDeckApp {
         }
     }
 
+    fn toggle_sprint(&mut self) -> bool {
+        if self.sprint_running {
+            self.sprint_running = false;
+        } else {
+            if self.sprint_remaining.is_zero() {
+                let mins = self.data.settings.default_sprint_minutes.max(1);
+                self.sprint_remaining = Duration::from_secs(u64::from(mins) * 60);
+            }
+            self.sprint_running = true;
+            self.sprint_session_active = true;
+        }
+        self.sprint_last_tick = Instant::now();
+        self.sync_focus_menu_bar();
+        self.sprint_running
+    }
+
+    fn toggle_sprint_with_toast(&mut self, tokens: &ThemeTokens) {
+        let msg = if self.toggle_sprint() {
+            "Sprint started"
+        } else {
+            "Sprint paused"
+        };
+        self.feedback.push_toast(msg, tokens.accent_sky);
+    }
+
+    fn reset_sprint(&mut self) {
+        let mins = self.data.settings.default_sprint_minutes.max(1);
+        self.sprint_running = false;
+        self.sprint_session_active = false;
+        self.sprint_remaining = Duration::from_secs(u64::from(mins) * 60);
+        self.sprint_last_tick = Instant::now();
+        self.sync_focus_menu_bar();
+    }
+
+    fn cycle_sprint_duration(&mut self) {
+        self.data.settings.default_sprint_minutes =
+            match self.data.settings.default_sprint_minutes {
+                0..=5 => 15,
+                6..=15 => 25,
+                _ => 5,
+            };
+        self.reset_sprint();
+        self.dirty = true;
+    }
+
+    fn sync_focus_menu_bar(&mut self) {
+        self.focus_menu_bar.sync(self.focus_menu_bar_snapshot());
+    }
+
+    fn drain_menu_bar_commands(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        for cmd in self.focus_menu_bar.drain_commands() {
+            match cmd {
+                MenuBarCommand::TogglePauseResume => {
+                    self.toggle_sprint_with_toast(tokens);
+                }
+                MenuBarCommand::Reset => {
+                    self.reset_sprint();
+                }
+                MenuBarCommand::ShowApp => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+        }
+    }
+
     fn tick_sprint_timer(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
         let now = Instant::now();
         if !self.sprint_running {
@@ -1642,6 +1733,7 @@ impl ShipDeckApp {
         } else {
             self.sprint_remaining = Duration::ZERO;
             self.sprint_running = false;
+            self.sync_focus_menu_bar();
             self.feedback.spawn_burst(
                 ctx.content_rect().center_top() + egui::vec2(0.0, 48.0),
                 &[tokens.accent_amber, tokens.accent_mint, tokens.accent_primary],
@@ -1833,8 +1925,108 @@ pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
 }
 
 impl eframe::App for ShipDeckApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick_background_focus(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render_in_ui(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.focus_menu_bar.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use uuid::Uuid;
+
+    use super::ShipDeckApp;
+    use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand};
+    use crate::storage::StorageManager;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("shipdeck_{prefix}_{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct RecordingMenuBar {
+        last: Arc<Mutex<Option<FocusMenuBarSnapshot>>>,
+        commands: Arc<Mutex<VecDeque<MenuBarCommand>>>,
+    }
+
+    impl FocusMenuBar for RecordingMenuBar {
+        fn sync(&mut self, snapshot: FocusMenuBarSnapshot) {
+            *self.last.lock().unwrap() = Some(snapshot);
+        }
+
+        fn drain_commands(&mut self) -> Vec<MenuBarCommand> {
+            self.commands.lock().unwrap().drain(..).collect()
+        }
+
+        fn clear(&mut self) {}
+    }
+
+    #[test]
+    fn background_focus_completion_restart_and_dismiss_sync_menu_bar() {
+        let tmp = TempDir::new("focus_completion");
+        let storage = StorageManager::with_root(&tmp.0);
+        let last = Arc::new(Mutex::new(None));
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let mut app = ShipDeckApp::new(storage).with_focus_menu_bar(Box::new(RecordingMenuBar {
+            last: Arc::clone(&last),
+            commands: Arc::clone(&commands),
+        }));
+        let ctx = egui::Context::default();
+
+        assert_eq!(*last.lock().unwrap(), Some(FocusMenuBarSnapshot::Hidden));
+
+        app.toggle_sprint();
+        app.sprint_remaining = Duration::from_millis(1);
+        app.sprint_last_tick = Instant::now() - Duration::from_millis(20);
+        app.tick_background_focus(&ctx);
+
+        let default_minutes = app.data.settings.default_sprint_minutes.max(1);
+        assert_eq!(
+            *last.lock().unwrap(),
+            Some(FocusMenuBarSnapshot::Done { default_minutes })
+        );
+        assert!(!app.sprint_running);
+        assert!(app.sprint_remaining.is_zero());
+
+        commands
+            .lock()
+            .unwrap()
+            .push_back(MenuBarCommand::TogglePauseResume);
+        app.tick_background_focus(&ctx);
+        assert!(app.sprint_running);
+        assert!(app.sprint_remaining.as_secs() >= u64::from(default_minutes) * 60 - 2);
+        assert!(matches!(
+            *last.lock().unwrap(),
+            Some(FocusMenuBarSnapshot::Running { .. })
+        ));
+
+        commands.lock().unwrap().push_back(MenuBarCommand::Reset);
+        app.tick_background_focus(&ctx);
+        assert!(!app.sprint_running);
+        assert_eq!(*last.lock().unwrap(), Some(FocusMenuBarSnapshot::Hidden));
     }
 }
 

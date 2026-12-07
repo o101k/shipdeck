@@ -1,11 +1,17 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use uuid::Uuid;
 
 use shipdeck::app::MainView;
+use shipdeck::menu_bar::{
+    FocusMenuBar, FocusMenuBarIcon, FocusMenuBarPresentation, FocusMenuBarSnapshot,
+    MenuBarCommand,
+};
 use shipdeck::model::{
     AutonomyLevel, DispatchStyle, Mission, MissionMode, MissionStatus, ModelHint,
     OrchestrationTemplate, OutputTab, RepoCommands, RepoProfile, RepoVar, StageKind,
@@ -3305,4 +3311,217 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
     assert!(m.local_templates.is_empty());
     assert_eq!(m.template_id, Some(harness.state().data.templates[1].id));
     harness.check_accessibility();
+}
+
+#[derive(Default)]
+struct MockMenuBarState {
+    snapshots: Vec<FocusMenuBarSnapshot>,
+    last_snapshot: Option<FocusMenuBarSnapshot>,
+    queued: VecDeque<MenuBarCommand>,
+    cleared: bool,
+}
+
+struct MockFocusMenuBar {
+    state: Arc<Mutex<MockMenuBarState>>,
+}
+
+impl FocusMenuBar for MockFocusMenuBar {
+    fn sync(&mut self, snapshot: FocusMenuBarSnapshot) {
+        let mut st = self.state.lock().unwrap();
+        if st.last_snapshot != Some(snapshot) {
+            st.snapshots.push(snapshot);
+            st.last_snapshot = Some(snapshot);
+        }
+    }
+
+    fn drain_commands(&mut self) -> Vec<MenuBarCommand> {
+        let mut st = self.state.lock().unwrap();
+        st.queued.drain(..).collect()
+    }
+
+    fn clear(&mut self) {
+        let mut st = self.state.lock().unwrap();
+        st.cleared = true;
+    }
+}
+
+#[test]
+fn focus_timer_syncs_with_menu_bar_and_handles_menu_bar_commands() {
+    let tmp = TempDir::new("focus_menu_bar");
+    let storage = StorageManager::with_root(&tmp.path);
+    let menu_state = Arc::new(Mutex::new(MockMenuBarState::default()));
+    let app = ShipDeckApp::new(storage).with_focus_menu_bar(Box::new(MockFocusMenuBar {
+        state: Arc::clone(&menu_state),
+    }));
+
+    assert_eq!(
+        menu_state.lock().unwrap().last_snapshot,
+        Some(FocusMenuBarSnapshot::Hidden)
+    );
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(
+            |ui, app| {
+                app.render_in_ui(ui);
+            },
+            app,
+        );
+    harness.run();
+
+    // 1. Start focus sprint from top bar -> menu bar receives Running snapshot and top bar shows Pause.
+    harness.get_by_label("Focus 15:00").click();
+    harness.run_steps(2);
+
+    let running_snap = menu_state
+        .lock()
+        .unwrap()
+        .last_snapshot
+        .expect("menu bar should have a snapshot");
+    match running_snap {
+        FocusMenuBarSnapshot::Running {
+            remaining_secs,
+            default_minutes,
+        } => {
+            assert_eq!(default_minutes, 15);
+            assert!((895..=900).contains(&remaining_secs));
+        }
+        other => panic!("expected Running snapshot, got {other:?}"),
+    }
+    let running_pres = FocusMenuBarPresentation::from_snapshot(running_snap)
+        .expect("Running snapshot should produce presentation");
+    assert_eq!(running_pres.icon, FocusMenuBarIcon::Timer);
+    assert_eq!(running_pres.icon.sf_symbol_name(), "timer");
+    assert_eq!(running_pres.primary_action_label, "Pause");
+    assert_eq!(running_pres.reset_action_label, "Reset & Hide");
+    assert!(
+        harness
+            .query_all_by_role(egui::accesskit::Role::Button)
+            .any(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with("Pause "))
+            }),
+        "Top bar focus pill should switch to Pause while sprint is running"
+    );
+
+    // 2. Pause via menu bar command -> menu bar transitions to Paused.
+    menu_state
+        .lock()
+        .unwrap()
+        .queued
+        .push_back(MenuBarCommand::TogglePauseResume);
+    harness.run_steps(2);
+
+    let paused_snap = menu_state
+        .lock()
+        .unwrap()
+        .last_snapshot
+        .expect("menu bar should record Paused snapshot");
+    assert!(matches!(
+        paused_snap,
+        FocusMenuBarSnapshot::Paused {
+            default_minutes: 15,
+            ..
+        }
+    ));
+    let paused_pres = FocusMenuBarPresentation::from_snapshot(paused_snap)
+        .expect("Paused snapshot should produce presentation");
+    assert_eq!(paused_pres.icon, FocusMenuBarIcon::Paused);
+    assert_eq!(paused_pres.icon.sf_symbol_name(), "pause.circle");
+    assert_eq!(paused_pres.primary_action_label, "Resume");
+    assert_eq!(paused_pres.reset_action_label, "Reset & Hide");
+
+    // 3. Resume via menu bar command and exercise background tick (simulating occluded/minimized window).
+    menu_state
+        .lock()
+        .unwrap()
+        .queued
+        .push_back(MenuBarCommand::TogglePauseResume);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().tick_background_focus(&ctx);
+    assert!(matches!(
+        menu_state.lock().unwrap().last_snapshot,
+        Some(FocusMenuBarSnapshot::Running {
+            default_minutes: 15,
+            ..
+        })
+    ));
+
+    // 4. Reset via menu bar command -> hides menu bar item and restores top bar Focus 15:00.
+    menu_state
+        .lock()
+        .unwrap()
+        .queued
+        .push_back(MenuBarCommand::Reset);
+    harness.run_steps(2);
+    assert_eq!(
+        menu_state.lock().unwrap().last_snapshot,
+        Some(FocusMenuBarSnapshot::Hidden)
+    );
+    assert!(harness.query_by_label("Focus 15:00").is_some());
+
+    // 5. Start sprint via Command Palette -> menu bar transitions back to Running.
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run_steps(2);
+    harness
+        .ctx
+        .input_mut(|i| i.modifiers = egui::Modifiers::NONE);
+    harness.state_mut().command_palette.query = "Toggle Sprint Timer".to_string();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(matches!(
+        menu_state.lock().unwrap().last_snapshot,
+        Some(FocusMenuBarSnapshot::Running {
+            default_minutes: 15,
+            ..
+        })
+    ));
+
+    // 6. Cycling sprint duration pill updates to 25m and hides active menu bar item.
+    harness.get_by_label("15m").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("25m").is_some());
+    assert_eq!(
+        menu_state.lock().unwrap().last_snapshot,
+        Some(FocusMenuBarSnapshot::Hidden)
+    );
+
+    // 7. Done presentation contract formats icon, labels, and action buttons cleanly.
+    let done_pres = FocusMenuBarPresentation::from_snapshot(FocusMenuBarSnapshot::Done {
+        default_minutes: 25,
+    })
+    .expect("Done snapshot should produce presentation");
+    assert_eq!(done_pres.icon, FocusMenuBarIcon::Done);
+    assert_eq!(done_pres.icon.sf_symbol_name(), "checkmark.circle");
+    assert_eq!(done_pres.compact_title, " Done");
+    assert_eq!(done_pres.fallback_title, "Focus Done");
+    assert_eq!(done_pres.button_title(true), " Done");
+    assert_eq!(done_pres.button_title(false), "Focus Done");
+    assert_eq!(done_pres.primary_action_label, "Start Again (25m)");
+    assert_eq!(done_pres.reset_action_label, "Dismiss");
+
+    harness.check_accessibility();
+
+    let recorded = menu_state.lock().unwrap().snapshots.clone();
+    assert!(recorded.contains(&FocusMenuBarSnapshot::Hidden));
+    assert!(
+        recorded
+            .iter()
+            .any(|s| matches!(s, FocusMenuBarSnapshot::Running { .. }))
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|s| matches!(s, FocusMenuBarSnapshot::Paused { .. }))
+    );
+
+    eframe::App::on_exit(harness.state_mut());
+    assert!(menu_state.lock().unwrap().cleared);
 }
