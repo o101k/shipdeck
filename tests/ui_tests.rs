@@ -3306,3 +3306,417 @@ fn step2_clean_slate_navigation_between_reusable_templates_and_mission_squads() 
     assert_eq!(m.template_id, Some(harness.state().data.templates[1].id));
     harness.check_accessibility();
 }
+
+#[test]
+fn optional_labels_and_step2_next_lock_in_normal_and_fast_modes() {
+    let tmp = TempDir::new("optional_and_lock_next");
+    let mut harness = new_clean_test_harness(&tmp);
+    harness.run();
+
+    // 1. Normal Mode Step 1: Repo selection is optional, Next: Plan stays unlocked, 3. Prompt is locked
+    harness.get_by_label("Start a Mission").click();
+    harness.run();
+    harness.get_by_label("Normal Mode").click();
+    harness.run();
+    let normal_id = harness.state().selected_mission_id.expect("normal mission");
+
+    assert!(harness.query_by_label("Select Repo").is_some());
+    assert!(harness.query_all_by_label("(Optional)").count() >= 1);
+    assert!(
+        !harness
+            .get_by_label("Next: Plan ->")
+            .accesskit_node()
+            .is_disabled(),
+        "Normal Mode Step 1 Next: Plan should stay enabled when repo is optional"
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled(),
+        "3. Prompt stepper pill must be disabled until Step 2 has at least one item to verify"
+    );
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo),
+        "Cmd/Ctrl+3 must not jump past an empty Step 2 plan"
+    );
+
+    harness.get_by_label("Next: Plan ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Plan ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == normal_id)
+            .unwrap()
+            .repo_id,
+        None
+    );
+
+    // 2. Normal Mode Step 2: empty plan locks Next: Prompt ->, 3. Prompt, and Cmd/Ctrl+3
+    assert!(harness.query_by_label("1+ REQUIRED").is_some());
+    assert!(harness.query_all_by_label("(Optional)").count() >= 3);
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Pick a squad, focus, or add a requirement to continue")
+            .next()
+            .is_some()
+    );
+
+    harness.get_by_label("Next: Prompt ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+
+    // Typing a draft requirement without clicking Add keeps Next locked with guidance
+    harness.state_mut().wizard_state.new_extra_check = "Draft requirement".to_string();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Click Add to save your requirement to continue")
+            .next()
+            .is_some()
+    );
+
+    // Creating a blank Mission-Only Squad (0 agents) still keeps Next locked
+    harness.state_mut().wizard_state.new_extra_check.clear();
+    harness.run();
+    harness
+        .get_by_label("+ Custom Squad for This Mission")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("+ Custom Squad for This Mission")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled(),
+        "A blank squad with zero agents must keep Next: Prompt locked"
+    );
+    assert!(
+        harness
+            .query_all_by_label("Add an active agent, focus, or requirement to continue")
+            .next()
+            .is_some()
+    );
+
+    // Toggling a Focus chip unlocks Next: Prompt and 3. Prompt; toggling it off re-locks them
+    harness.get_by_label("+ Security Scan").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Security Scan").click();
+    harness.run();
+    assert!(harness.query_by_label("1+ REQUIRED").is_none());
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        !harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label("+ Security Scan").click();
+    harness.run();
+    assert!(harness.query_by_label("1+ REQUIRED").is_some());
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // Adding a requirement unlocks Next: Prompt and lets us proceed to Step 3
+    harness.state_mut().wizard_state.new_extra_check = "Verify webhook signatures".to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Next: Prompt ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+
+    // Going back to Step 2: adding an agent, removing the requirement, then muting the sole agent re-locks Next
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    harness.event(egui::Event::Text("Verifier".to_string()));
+    harness.run();
+    harness
+        .state_mut()
+        .data
+        .missions
+        .iter_mut()
+        .find(|m| m.id == normal_id)
+        .unwrap()
+        .extra_checks
+        .clear();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled(),
+        "Active non-empty agent should unlock Next: Prompt"
+    );
+    harness.get_by_label("On").scroll_to_me();
+    harness.run();
+    harness.get_by_label("On").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled(),
+        "Muting the sole agent with no focus or requirement must re-lock Next: Prompt"
+    );
+    harness.get_by_label("Off").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Off").click();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled(),
+        "Unmuting the agent must unlock Next: Prompt again"
+    );
+
+    // 3. Normal Mode Step 1 + Add Repo (required Name) and Clear Repo
+    harness.get_by_label("1. Repo").click();
+    harness.run();
+    harness.get_by_label("+ Add Repo").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Repo").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Save & Next ->")
+            .accesskit_node()
+            .is_disabled(),
+        "Save & Next must be disabled until repo Name is entered"
+    );
+    assert!(harness.query_by_label("Repo name required").is_some());
+    harness.state_mut().wizard_state.new_repo_name = "demo-api".to_string();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Save & Next ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Save & Next ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Save & Next ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == normal_id)
+            .unwrap()
+            .repo_id
+            .is_some()
+    );
+
+    harness.get_by_label("1. Repo").click();
+    harness.run();
+    harness.get_by_label("Clear Repo").click();
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == normal_id)
+            .unwrap()
+            .repo_id,
+        None
+    );
+    assert!(
+        !harness
+            .get_by_label("Next: Plan ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // 4. Fast Mode: Step 1 optional fields stay unlocked; Step 2 locks Next until requirement or non-empty agent exists
+    start_fast_pr(&mut harness);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+    assert!(harness.query_all_by_label("(Optional)").count() >= 4);
+    assert!(
+        !harness
+            .get_by_label("Next: Plan ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label("Next: Plan ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Plan ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(harness.query_by_label("1+ REQUIRED").is_some());
+    assert!(harness.query_all_by_label("(Optional)").count() >= 2);
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .get_by_label("3. Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        harness
+            .query_all_by_label("Add at least one requirement or agent to continue")
+            .next()
+            .is_some()
+    );
+
+    // Adding a blank agent without filling any field keeps Next locked
+    harness.get_by_label("+ Add Agent").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Add Agent").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled(),
+        "A blank Fast Mode agent must not unlock Next: Prompt"
+    );
+
+    // Naming the agent unlocks Next: Prompt; muting it re-locks Next: Prompt
+    assert!(harness.get_by_label("Agent").is_focused());
+    harness.event(egui::Event::Text("Audit".to_string()));
+    harness.run();
+    assert!(harness.query_by_label("1+ REQUIRED").is_none());
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    harness.get_by_label("On").scroll_to_me();
+    harness.run();
+    harness.get_by_label("On").click();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // Adding a requirement unlocks Next: Prompt and allows advancing to Step 3
+    harness.state_mut().wizard_state.new_extra_check = "Run cargo check".to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt ->")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label("Next: Prompt ->").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt ->").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    harness.check_accessibility();
+}

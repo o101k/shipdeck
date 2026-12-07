@@ -14,8 +14,8 @@ use super::squad_editor::{
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
-    consume_escape_in_workspace, enhance_standard_focus, request_focus_slot, restore_focus_id,
-    right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_standard_focus, optional_field_label, request_focus_slot,
+    restore_focus_id, right_aligned_horizontal, section_card,
 };
 
 const TPL_STEP_ID_PREFIX: &str = "tpl_step";
@@ -307,12 +307,8 @@ pub fn render_simple_templates(
                             actions.dirty = true;
                         }
 
-                        let desc_lbl = cols[1].label(
-                            RichText::new("Description")
-                                .size(12.0)
-                                .strong()
-                                .color(tokens.text_secondary),
-                        );
+                        let desc_lbl =
+                            optional_field_label(&mut cols[1], tokens, "Description", 12.0, true);
                         cols[1].add_space(3.0);
                         let desc_resp = cols[1]
                             .add(
@@ -353,12 +349,7 @@ pub fn render_simple_templates(
                         state.directive_open,
                         |ui| {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Directive")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.text_secondary),
-                            );
+                            optional_field_label(ui, tokens, "Directive", 11.5, true);
                             ui.add_space(3.0);
                             if rich_text_editor(
                                 ui,
@@ -377,12 +368,7 @@ pub fn render_simple_templates(
                             }
 
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Output")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.text_secondary),
-                            );
+                            optional_field_label(ui, tokens, "Output", 11.5, true);
                             ui.add_space(3.0);
                             if rich_text_editor(
                                 ui,

@@ -1873,6 +1873,38 @@ pub fn badge_pill(ui: &mut Ui, text: &str, color: Color32) {
         });
 }
 
+/// Renders a subtle muted "(Optional)" tag beside an optional field, selection, or section label.
+pub fn optional_tag(ui: &mut Ui, tokens: &ThemeTokens) {
+    ui.label(
+        RichText::new("(Optional)")
+            .size(11.0)
+            .color(tokens.text_muted),
+    );
+}
+
+/// Renders a field/section label with an adjacent muted "(Optional)" tag on the same row.
+/// Returns the primary label's `Response` so callers can bind `.labelled_by(lbl.id)` while
+/// keeping the primary accessible label name unchanged.
+pub fn optional_field_label(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    text: &str,
+    size: f32,
+    strong: bool,
+) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let mut rt = RichText::new(text).size(size).color(tokens.text_secondary);
+        if strong {
+            rt = rt.strong();
+        }
+        let lbl = ui.label(rt);
+        optional_tag(ui, tokens);
+        lbl
+    })
+    .inner
+}
+
 pub fn keycap(ui: &mut Ui, tokens: &ThemeTokens, label: &str) {
     Frame::new()
         .fill(tokens.bg_input)
