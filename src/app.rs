@@ -776,6 +776,9 @@ impl ShipDeckApp {
                 self.main_view = MainView::Wizard(step);
             }
         }
+        if let Some((id, origin)) = actions.toggle_mission_done {
+            self.action_toggle_done_for_mission(ctx, id, tokens, Some(origin));
+        }
         if let Some((id, new_title)) = actions.rename_mission
             && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == id)
             && m.title != new_title
@@ -1227,7 +1230,17 @@ impl ShipDeckApp {
         let Some(m_id) = self.selected_mission_id else {
             return;
         };
-        let Some(pos) = self.data.missions.iter().position(|m| m.id == m_id) else {
+        self.action_toggle_done_for_mission(ctx, m_id, tokens, burst_origin);
+    }
+
+    fn action_toggle_done_for_mission(
+        &mut self,
+        ctx: &egui::Context,
+        mission_id: Uuid,
+        tokens: &ThemeTokens,
+        burst_origin: Option<Pos2>,
+    ) {
+        let Some(pos) = self.data.missions.iter().position(|m| m.id == mission_id) else {
             return;
         };
         let target = if self.data.missions[pos].status == MissionStatus::Done {
@@ -1246,6 +1259,8 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
         burst_origin: Option<Pos2>,
     ) {
+        let mission_id = self.data.missions[idx].id;
+        let is_selected = self.selected_mission_id == Some(mission_id);
         let was_done = self.data.missions[idx].status == MissionStatus::Done;
         self.data.missions[idx].status = new_status;
         match new_status {
@@ -1275,32 +1290,56 @@ impl ShipDeckApp {
                     );
                 }
 
-                let next_active = self.data.missions[idx + 1..]
-                    .iter()
-                    .chain(self.data.missions[..idx].iter())
-                    .find(|m| m.status != MissionStatus::Done)
-                    .map(|m| (m.id, default_step_for_mission(m)));
+                if self.left_rail_state.renaming_mission_id == Some(mission_id) {
+                    self.left_rail_state.cancel_rename();
+                }
+                if self.left_rail_state.open_menu_mission_id == Some(mission_id) {
+                    self.left_rail_state.close_menu();
+                }
 
-                self.left_rail_state.cancel_rename();
-                self.left_rail_state.close_menu();
-                self.wizard_state.new_extra_check.clear();
-                self.wizard_state.customize_subagents_open = false;
-                self.wizard_state.pr_squad_editor_open = false;
-                self.wizard_state.reset_step2_editors();
+                if is_selected {
+                    let next_active = self.data.missions[idx + 1..]
+                        .iter()
+                        .chain(self.data.missions[..idx].iter())
+                        .find(|m| m.status != MissionStatus::Done)
+                        .map(|m| (m.id, default_step_for_mission(m)));
 
-                if let Some((next_id, next_step)) = next_active {
-                    self.set_selected_mission(Some(next_id));
-                    if self.sidebar_filter == SidebarFilter::Done {
+                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.customize_subagents_open = false;
+                    self.wizard_state.pr_squad_editor_open = false;
+                    self.wizard_state.reset_step2_editors();
+                    self.return_wizard_step = None;
+
+                    if let Some((next_id, next_step)) = next_active {
+                        self.set_selected_mission(Some(next_id));
+                        if self.sidebar_filter == SidebarFilter::Done {
+                            self.sidebar_filter = SidebarFilter::Active;
+                        }
+                        if matches!(self.main_view, MainView::Wizard(_)) {
+                            self.main_view = MainView::Wizard(next_step);
+                            request_form_entry_focus(ctx);
+                        }
+                    } else {
+                        self.set_selected_mission(None);
+                        if matches!(self.main_view, MainView::Wizard(_)) {
+                            self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                            request_form_entry_focus(ctx);
+                        }
+                    }
+                }
+            }
+            MissionStatus::Queued | MissionStatus::Reviewing => {
+                if was_done {
+                    self.data.missions[idx].completed_at = None;
+                    let label = self.data.missions[idx]
+                        .display_label(&self.data.templates, "Mission");
+                    self.feedback
+                        .push_toast(format!("Reopened: {label}"), tokens.accent_sky);
+                    if is_selected && self.sidebar_filter == SidebarFilter::Done {
                         self.sidebar_filter = SidebarFilter::Active;
                     }
-                    self.main_view = MainView::Wizard(next_step);
-                } else {
-                    self.set_selected_mission(None);
-                    self.main_view = MainView::Wizard(WizardStep::Step1Repo);
                 }
-                request_form_entry_focus(ctx);
             }
-            MissionStatus::Queued | MissionStatus::Reviewing => {}
         }
         self.dirty = true;
     }
