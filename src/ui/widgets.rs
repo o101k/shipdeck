@@ -7,7 +7,7 @@ use crate::model::{MissionStatus, StageKind};
 
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_MEDIUM, DURATION_SLOW, anim_bool, anim_bool_eased,
-    click_pulse, ease_out_back_subtle, motion_enabled, paint_click_ring, paint_elevated_glow,
+    click_pulse, ease_out_back_subtle, paint_click_ring, paint_elevated_glow,
     paint_pulsing_status_dot, paint_sheen_sweep, paint_top_specular_edge,
 };
 use super::theme::{
