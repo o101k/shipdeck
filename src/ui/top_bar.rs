@@ -25,6 +25,7 @@ pub struct TopBarActions {
     pub reset_sprint: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_top_bar(
     ui: &mut Ui,
     tokens: &ThemeTokens,
