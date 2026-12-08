@@ -16,6 +16,10 @@ pub enum DeleteTarget {
         mission_id: Uuid,
         index: usize,
     },
+    CarriedCheck {
+        mission_id: Uuid,
+        index: usize,
+    },
     LocalSquad {
         mission_id: Uuid,
         template_id: Uuid,

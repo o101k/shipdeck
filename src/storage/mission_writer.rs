@@ -79,6 +79,12 @@ pub fn mission_filename(
             .find(|c| !c.trim().is_empty())
         {
             (first_check.clone(), true)
+        } else if let Some(first_carried) = mission
+            .carried_checks
+            .iter()
+            .find(|c| !c.text.trim().is_empty())
+        {
+            (first_carried.text.clone(), true)
         } else if !mission.active_chip_ids.is_empty() {
             (mission.active_chip_ids.join("-"), true)
         } else {
@@ -94,8 +100,14 @@ pub fn mission_filename(
         }
     };
 
+    let pass_suffix = if mission.is_follow_up_pass() {
+        format!("-pass-{}", mission.effective_pass_number())
+    } else {
+        String::new()
+    };
+
     let prefix = format!("{date_part}-{repo_part}-");
-    let max_body = MAX_SLUG_LEN.saturating_sub(prefix.len() + 3); // 3 for ".md"
+    let max_body = MAX_SLUG_LEN.saturating_sub(prefix.len() + pass_suffix.len() + 3); // 3 for ".md"
     let bounded_target = if append_short_id {
         let short_id = &mission.id.to_string()[..8];
         let suffix_len = short_id.len() + 1; // "-<8 hex chars>"
@@ -127,7 +139,7 @@ pub fn mission_filename(
         }
     };
 
-    format!("{prefix}{bounded_target}.md")
+    format!("{prefix}{bounded_target}{pass_suffix}.md")
 }
 
 /// Atomically writes compiled mission markdown into `<missions_dir>/<slug>.md`.

@@ -49,7 +49,14 @@ pub fn render_one_liner(
 
     let squad_name = template.map(|t| t.name.trim()).filter(|s| !s.is_empty());
 
+    let pass_num = mission.effective_pass_number();
+    let is_follow_up = mission.is_follow_up_pass();
+    let active_carried_count = mission.active_carried_check_count();
+
     let mut extras = Vec::new();
+    if is_follow_up {
+        extras.push(format!("Pass {pass_num} (Follow-up)"));
+    }
     if let Some(wt) = &mission.worktree_path {
         extras.push(format!("Worktree: {}", wt.display()));
     }
@@ -61,7 +68,14 @@ pub fn render_one_liner(
         extras.push(format!("Focus: {}", chip_names.join(", ")));
     }
     if !mission.extra_checks.is_empty() {
-        extras.push(format!("Requirements: {}", mission.extra_checks.len()));
+        if is_follow_up || active_carried_count > 0 {
+            extras.push(format!("New: {}", mission.extra_checks.len()));
+        } else {
+            extras.push(format!("Requirements: {}", mission.extra_checks.len()));
+        }
+    }
+    if active_carried_count > 0 {
+        extras.push(format!("Standing from prior pass: {active_carried_count}"));
     }
     if !mission.non_goals.is_empty() {
         extras.push(format!("Non-goals: {}", mission.non_goals.len()));
@@ -92,8 +106,13 @@ pub fn render_one_liner(
                     "Fix safe issues directly and verify your changes."
                 }
             };
+            let brief_kind = if is_follow_up {
+                format!("Pass {pass_num} follow-up context & goals")
+            } else {
+                "context & goals".to_string()
+            };
             format!(
-                "Use {} as context & goals for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on high-impact execution and verification.{orchestrator_rule} {}",
+                "Use {} as {brief_kind} for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on high-impact execution and verification.{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -113,8 +132,13 @@ pub fn render_one_liner(
                 }
             };
             let squad_clause = squad_name.map(|n| format!(" ({n})")).unwrap_or_default();
+            let brief_kind = if is_follow_up {
+                format!("a Pass {pass_num} follow-up playbook")
+            } else {
+                "a playbook".to_string()
+            };
             format!(
-                "Read {} as a playbook for {} in {}{squad_clause}.{auto_detect_hint} Follow repo context & requirements, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
+                "Read {} as {brief_kind} for {} in {}{squad_clause}.{auto_detect_hint} Follow repo context & requirements, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -134,8 +158,13 @@ pub fn render_one_liner(
                 }
             };
             let plan_label = squad_name.unwrap_or("mission plan");
+            let pass_prefix = if is_follow_up {
+                format!("Pass {pass_num} of the ")
+            } else {
+                "the ".to_string()
+            };
             format!(
-                "Read {} and execute the {} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {}",
+                "Read {} and execute {pass_prefix}{} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {}",
                 mission_file_path.display(),
                 plan_label,
                 target_desc,

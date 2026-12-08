@@ -7,8 +7,8 @@ pub mod repo;
 pub mod squad;
 
 pub use mission::{
-    AgentReport, AppSettings, FindingSeverity, FocusChip, Mission, MissionMode,
-    ReportFinding, ReportVerdict, TemplateCustomization,
+    AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
+    FocusChip, Mission, MissionMode, ReportFinding, ReportVerdict, TemplateCustomization,
 };
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
 pub use squad::{

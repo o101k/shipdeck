@@ -2658,7 +2658,15 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         harness.check_accessibility();
 
-        // ArrowDown cycles Reopen -> Rename -> Duplicate -> Delete -> Reopen
+        // ArrowDown cycles Reopen -> New Pass -> Rename -> Duplicate -> Delete -> Reopen
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "New Pass")
+                .is_focused(),
+            "ArrowDown inside menu should focus New Pass"
+        );
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(
@@ -4172,6 +4180,196 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
         fix.extra_checks
             .iter()
             .any(|c| c.contains("Missing retry cap test"))
+    );
+    harness.check_accessibility();
+}
+
+#[test]
+fn mission_manual_pass_and_grouped_next_pass_workflow() {
+    let (_tmp, mut harness) = build_harness();
+    let pass1_id = harness.state().selected_mission_id.expect("selected mission");
+
+    // 1. On Step 2, manually bump Pass 1 -> Pass 2 -> Pass 1
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step2Checks);
+    harness.run();
+
+    harness.get_by_label("Increase pass number").click();
+    harness.run();
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass1_id)
+            .unwrap();
+        assert_eq!(m.effective_pass_number(), 2);
+        assert!(m.is_follow_up_pass());
+    }
+    assert!(harness.query_by_label("FOLLOW-UP").is_some());
+    harness.check_accessibility();
+
+    harness.get_by_label("Decrease pass number").click();
+    harness.run();
+    {
+        let m = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass1_id)
+            .unwrap();
+        assert_eq!(m.effective_pass_number(), 1);
+    }
+
+    // 2. Ensure Pass 1 has a note and go to Step 3 -> start Pass 2
+    {
+        let m = harness
+            .state_mut()
+            .data
+            .missions
+            .iter_mut()
+            .find(|m| m.id == pass1_id)
+            .unwrap();
+        m.notes = "Pass 1 context: keep retry backoff exponential.".to_string();
+    }
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    harness.run();
+
+    harness.get_by_label("Start Pass 2").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Start Pass 2").click();
+    harness.run();
+
+    let pass2_id = harness.state().selected_mission_id.expect("pass 2 selected");
+    assert_ne!(pass2_id, pass1_id);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert_eq!(harness.state().sidebar_filter, SidebarFilter::Active);
+
+    // Pass 1 is auto-marked Done and grouped with Pass 2 under the same series_id
+    {
+        let pass1 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass1_id)
+            .unwrap();
+        let pass2 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass2_id)
+            .unwrap();
+        assert_eq!(pass1.status, MissionStatus::Done);
+        assert_eq!(pass2.status, MissionStatus::Queued);
+        assert_eq!(pass1.series_id, Some(pass1_id));
+        assert_eq!(pass2.series_id, Some(pass1_id));
+        assert_eq!(pass2.effective_pass_number(), 2);
+        assert!(!pass2.carried_checks.is_empty());
+        assert!(pass2.carried_checks.iter().all(|c| c.from_pass == 1));
+        assert_eq!(pass2.carried_notes.len(), 1);
+        assert!(
+            pass2.carried_notes[0]
+                .text
+                .contains("keep retry backoff exponential")
+        );
+    }
+
+    // 3. Sidebar groups Pass 1 & Pass 2 under the same mission without inflating the Active group count
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)"
+            )
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 2 (acme-api-rust, Active)"
+            )
+            .is_some()
+    );
+    assert!(harness.query_by_label("Active 3").is_some());
+    harness.check_accessibility();
+
+    // 4. Cycle carried item disposition Stands -> Verify Fix -> Settled
+    harness
+        .get_by_label("Cycle status for carried item 1: Still Standing")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Cycle status for carried item 1: Still Standing")
+        .click();
+    harness.run();
+    {
+        let pass2 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass2_id)
+            .unwrap();
+        assert_eq!(
+            pass2.carried_checks[0].disposition,
+            shipdeck::model::CarriedDisposition::VerifyFix
+        );
+    }
+    harness
+        .get_by_label("Cycle status for carried item 1: Verify Fix")
+        .click();
+    harness.run();
+    {
+        let pass2 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass2_id)
+            .unwrap();
+        assert_eq!(
+            pass2.carried_checks[0].disposition,
+            shipdeck::model::CarriedDisposition::Settled
+        );
+    }
+
+    // 5. Compiled prompt reflects Pass 2 follow-up context and carried items
+    let compiled = harness.state().compiled_selected().expect("compiled pass 2");
+    assert!(compiled.mission_md.contains("(Pass 2)"));
+    assert!(compiled.mission_md.contains("Pass Context:"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("Settled / Superseded in Previous Passes")
+    );
+
+    // 6. Collapse and expand the mission series in the sidebar
+    harness
+        .get_by_label("Toggle passes for Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)"
+            )
+            .is_none()
+    );
+    harness
+        .get_by_label("Toggle passes for Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)"
+            )
+            .is_some()
     );
     harness.check_accessibility();
 }

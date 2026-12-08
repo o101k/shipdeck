@@ -132,10 +132,21 @@ impl ShipDeckApp {
 
         let initial_sidebar_filter = match selected_mission_id
             .and_then(|id| data.missions.iter().find(|m| m.id == id))
-            .map(|m| m.status)
         {
-            Some(MissionStatus::Done) => SidebarFilter::Done,
-            _ => SidebarFilter::Active,
+            Some(sel) => {
+                let group_key = sel.group_key();
+                let all_done = data
+                    .missions
+                    .iter()
+                    .filter(|m| m.group_key() == group_key)
+                    .all(|m| m.status == MissionStatus::Done);
+                if all_done {
+                    SidebarFilter::Done
+                } else {
+                    SidebarFilter::Active
+                }
+            }
+            None => SidebarFilter::Active,
         };
 
         let sprint_mins = data.settings.default_sprint_minutes.max(1);
@@ -475,6 +486,11 @@ impl ShipDeckApp {
                                         if let Some(origin) = w_actions.toggle_done {
                                             self.action_toggle_done(&ctx, &tokens, Some(origin));
                                         }
+                                        if let Some(source_id) = w_actions.start_next_pass
+                                            && self.start_next_pass(source_id, &tokens).is_some()
+                                        {
+                                            request_form_entry_focus(&ctx);
+                                        }
                                         if w_actions.start_next_pr {
                                             self.open_new_pr_modal(&ctx, None);
                                         }
@@ -809,7 +825,15 @@ impl ShipDeckApp {
 
     fn sync_sidebar_filter_for_mission(&mut self, id: Uuid) {
         if let Some(m) = self.data.missions.iter().find(|m| m.id == id) {
-            match (self.sidebar_filter, m.status == MissionStatus::Done) {
+            let group_key = m.group_key();
+            let group_all_done = self
+                .data
+                .missions
+                .iter()
+                .filter(|other| other.group_key() == group_key)
+                .all(|other| other.status == MissionStatus::Done);
+            self.left_rail_state.expand_series(group_key);
+            match (self.sidebar_filter, group_all_done) {
                 (SidebarFilter::Active, true) => self.sidebar_filter = SidebarFilter::Done,
                 (SidebarFilter::Done, false) => self.sidebar_filter = SidebarFilter::Active,
                 _ => {}
@@ -885,18 +909,38 @@ impl ShipDeckApp {
         if let Some((id, origin)) = actions.toggle_mission_done {
             self.action_toggle_done_for_mission(ctx, id, tokens, Some(origin));
         }
-        if let Some((id, new_title)) = actions.rename_mission
-            && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == id)
-            && m.title != new_title
+        if let Some(source_id) = actions.start_next_pass
+            && self.start_next_pass(source_id, tokens).is_some()
         {
-            m.title = new_title.clone();
-            self.dirty = true;
-            let msg = if new_title.is_empty() {
-                "Mission name cleared".to_string()
-            } else {
-                format!("Renamed: {new_title}")
-            };
-            self.feedback.push_toast(msg, tokens.accent_primary);
+            request_form_entry_focus(ctx);
+        }
+        if let Some((id, new_title)) = actions.rename_mission {
+            let target_info = self
+                .data
+                .missions
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| (m.series_id, m.title.clone()));
+            if let Some((series_id, old_title)) = target_info
+                && old_title != new_title
+            {
+                if let Some(sid) = series_id {
+                    for m in &mut self.data.missions {
+                        if m.series_id == Some(sid) {
+                            m.title = new_title.clone();
+                        }
+                    }
+                } else if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == id) {
+                    m.title = new_title.clone();
+                }
+                self.dirty = true;
+                let msg = if new_title.is_empty() {
+                    "Mission name cleared".to_string()
+                } else {
+                    format!("Renamed: {new_title}")
+                };
+                self.feedback.push_toast(msg, tokens.accent_primary);
+            }
         }
         if let Some(id) = actions.duplicate_mission {
             self.duplicate_pr_review(id, tokens);
@@ -989,6 +1033,19 @@ impl ShipDeckApp {
                     self.dirty = true;
                     self.feedback
                         .push_toast("Item removed", tokens.accent_coral);
+                }
+            }
+            DeleteTarget::CarriedCheck { mission_id, index } => {
+                if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
+                    && index < m.carried_checks.len()
+                {
+                    m.carried_checks.remove(index);
+                    if self.selected_mission_id == Some(mission_id) {
+                        self.wizard_state.on_carried_check_removed(index);
+                    }
+                    self.dirty = true;
+                    self.feedback
+                        .push_toast("Carried item removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::LocalSquad {
@@ -1225,6 +1282,55 @@ impl ShipDeckApp {
         } else {
             self.feedback.push_toast("New Mission", tokens.accent_sky);
         }
+    }
+
+    pub fn start_next_pass(&mut self, source_mission_id: Uuid, tokens: &ThemeTokens) -> Option<Uuid> {
+        let source_idx = self
+            .data
+            .missions
+            .iter()
+            .position(|m| m.id == source_mission_id)?;
+
+        let series_id = self.data.missions[source_idx].group_key();
+        self.data.missions[source_idx].series_id = Some(series_id);
+        if self.data.missions[source_idx].status != MissionStatus::Done {
+            self.data.missions[source_idx].status = MissionStatus::Done;
+            self.data.missions[source_idx].completed_at = Some(Timestamp::now());
+        }
+
+        let max_pass = self
+            .data
+            .missions
+            .iter()
+            .filter(|m| m.group_key() == series_id)
+            .map(Mission::effective_pass_number)
+            .max()
+            .unwrap_or(1);
+        let next_pass_num = max_pass.saturating_add(1).max(2);
+
+        let source_snapshot = self.data.missions[source_idx].clone();
+        let next_mission = source_snapshot.next_pass(next_pass_num, series_id);
+        let new_id = next_mission.id;
+        let label = next_mission.display_label(&self.data.templates, "Mission");
+
+        self.data.missions.insert(0, next_mission);
+        self.set_selected_mission(Some(new_id));
+        self.sidebar_filter = SidebarFilter::Active;
+        self.left_rail_state.expand_series(series_id);
+        self.left_rail_state.cancel_rename();
+        self.left_rail_state.close_menu();
+        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.customize_subagents_open = false;
+        self.wizard_state.pr_squad_editor_open = false;
+        self.wizard_state.reset_step2_editors();
+        self.return_wizard_step = None;
+        self.main_view = MainView::Wizard(WizardStep::Step2Checks);
+        self.dirty = true;
+        self.feedback.push_toast(
+            format!("Started Pass {next_pass_num}: {label}"),
+            tokens.accent_primary,
+        );
+        Some(new_id)
     }
 
     pub fn duplicate_pr_review(&mut self, mission_id: Uuid, tokens: &ThemeTokens) -> Option<Uuid> {
@@ -1472,6 +1578,17 @@ impl ShipDeckApp {
                 self.left_rail_state.close_menu();
                 self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
+            }
+            PaletteAction::StartNextPass => {
+                self.active_app = ActiveApp::SquadDeck;
+                if let Some(m_id) = self.selected_mission_id {
+                    self.start_next_pass(m_id, tokens);
+                    request_form_entry_focus(ctx);
+                    focus_handled = true;
+                } else {
+                    self.feedback
+                        .push_toast("Select a mission first", tokens.accent_amber);
+                }
             }
             PaletteAction::DuplicateCurrentPr => {
                 self.active_app = ActiveApp::SquadDeck;
@@ -1984,7 +2101,9 @@ pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
     match mission.status {
         MissionStatus::Dispatched | MissionStatus::Done => WizardStep::Step3Copy,
         MissionStatus::Queued | MissionStatus::Reviewing => {
-            if mission.is_fast_mode() {
+            if mission.is_follow_up_pass() || !mission.carried_checks.is_empty() {
+                WizardStep::Step2Checks
+            } else if mission.is_fast_mode() {
                 if mission.has_inline_repo_content()
                     || !mission.extra_checks.is_empty()
                     || mission.has_local_steps()

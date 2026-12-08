@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use egui::{
     Color32, CornerRadius, Frame, Margin, Modifiers, Order, Panel, RichText, ScrollArea, Sense,
     Shadow, Shape, Stroke, StrokeKind, Ui,
@@ -22,7 +24,61 @@ use super::widgets::{
 
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
 pub const FOCUS_SLOT_FIRST_PR_CARD: &str = "left_rail_first_pr_card";
-const PR_ACTIONS_MENU_ITEM_COUNT: usize = 4;
+const PR_ACTIONS_MENU_ITEM_COUNT: usize = 5;
+
+struct SidebarGroup<'a> {
+    group_key: Uuid,
+    passes: Vec<&'a Mission>,
+}
+
+impl<'a> SidebarGroup<'a> {
+    fn has_active(&self) -> bool {
+        self.passes
+            .iter()
+            .any(|m| m.status != MissionStatus::Done)
+    }
+
+    fn all_done(&self) -> bool {
+        self.passes
+            .iter()
+            .all(|m| m.status == MissionStatus::Done)
+    }
+
+    fn matches_filter(&self, filter: SidebarFilter) -> bool {
+        match filter {
+            SidebarFilter::Active => self.has_active(),
+            SidebarFilter::Done => self.all_done(),
+            SidebarFilter::All => true,
+        }
+    }
+
+    fn latest_pass(&self) -> &'a Mission {
+        *self.passes.last().expect("SidebarGroup is non-empty")
+    }
+}
+
+fn build_sidebar_groups(missions: &[Mission]) -> Vec<SidebarGroup<'_>> {
+    let mut groups: Vec<SidebarGroup<'_>> = Vec::new();
+    for m in missions {
+        let key = m.group_key();
+        if let Some(existing) = groups.iter_mut().find(|g| g.group_key == key) {
+            existing.passes.push(m);
+        } else {
+            groups.push(SidebarGroup {
+                group_key: key,
+                passes: vec![m],
+            });
+        }
+    }
+    for group in &mut groups {
+        if group.passes.len() > 1 {
+            group
+                .passes
+                .sort_by_key(|m| (m.effective_pass_number(), m.created_at));
+        }
+    }
+    groups
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarFilter {
@@ -43,9 +99,14 @@ pub struct LeftRailState {
     menu_opened_this_frame: bool,
     menu_trigger_id: Option<egui::Id>,
     pub menu_cursor_pos: Option<egui::Pos2>,
+    pub collapsed_series: HashSet<Uuid>,
 }
 
 impl LeftRailState {
+    pub fn expand_series(&mut self, series_id: Uuid) {
+        self.collapsed_series.remove(&series_id);
+    }
+
     pub fn start_rename(&mut self, mission: &Mission) {
         self.close_menu();
         self.renaming_mission_id = Some(mission.id);
@@ -104,6 +165,7 @@ pub struct LeftRailActions {
     pub new_pr_review: bool,
     pub select_mission: Option<Uuid>,
     pub toggle_mission_done: Option<(Uuid, egui::Pos2)>,
+    pub start_next_pass: Option<Uuid>,
     pub rename_mission: Option<(Uuid, String)>,
     pub duplicate_mission: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
@@ -128,6 +190,7 @@ pub fn render_left_rail(
         new_pr_review: false,
         select_mission: None,
         toggle_mission_done: None,
+        start_next_pass: None,
         rename_mission: None,
         duplicate_mission: None,
         request_delete: None,
@@ -184,15 +247,10 @@ pub fn render_left_rail(
             );
             ui.add_space(6.0);
 
-            let active_count = missions
-                .iter()
-                .filter(|m| m.status != MissionStatus::Done)
-                .count();
-            let done_count = missions
-                .iter()
-                .filter(|m| m.status == MissionStatus::Done)
-                .count();
-            let all_count = missions.len();
+            let all_groups = build_sidebar_groups(missions);
+            let active_count = all_groups.iter().filter(|g| g.has_active()).count();
+            let done_count = all_groups.iter().filter(|g| g.all_done()).count();
+            let all_count = all_groups.len();
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -292,13 +350,9 @@ pub fn render_left_rail(
                                 list_transition,
                                 egui::vec2(0.0, 8.0),
                                 |ui| {
-                            let filtered: Vec<&Mission> = missions
+                            let filtered_groups: Vec<&SidebarGroup<'_>> = all_groups
                                 .iter()
-                                .filter(|m| match filter {
-                                    SidebarFilter::Active => m.status != MissionStatus::Done,
-                                    SidebarFilter::Done => m.status == MissionStatus::Done,
-                                    SidebarFilter::All => true,
-                                })
+                                .filter(|g| g.matches_filter(*filter))
                                 .collect();
 
                             let showing_pr_view = !in_repos_view && !in_templates_view;
@@ -306,7 +360,10 @@ pub fn render_left_rail(
                                 showing_pr_view.then_some(selected_mission_id).flatten();
 
                             let hidden_selected = displayed_mission_id.and_then(|sel_id| {
-                                if filtered.iter().any(|m| m.id == sel_id) {
+                                if filtered_groups
+                                    .iter()
+                                    .any(|g| g.passes.iter().any(|m| m.id == sel_id))
+                                {
                                     None
                                 } else {
                                     missions.iter().find(|m| m.id == sel_id)
@@ -446,7 +503,12 @@ pub fn render_left_rail(
                                     );
                                 } else if pin_resp.clicked() {
                                     state.close_menu();
-                                    *filter = if is_open_done {
+                                    state.expand_series(sel_mission.group_key());
+                                    let group_all_done = all_groups
+                                        .iter()
+                                        .find(|g| g.group_key == sel_mission.group_key())
+                                        .map_or(is_open_done, SidebarGroup::all_done);
+                                    *filter = if group_all_done {
                                         SidebarFilter::Done
                                     } else {
                                         SidebarFilter::Active
@@ -466,7 +528,7 @@ pub fn render_left_rail(
                                 ui.add_space(6.0);
                             }
 
-                            if filtered.is_empty() {
+                            if filtered_groups.is_empty() {
                                 let empty_msg = match filter {
                                     SidebarFilter::Active => "No active missions",
                                     SidebarFilter::Done => "No done missions",
@@ -483,7 +545,24 @@ pub fn render_left_rail(
                                 return;
                             }
 
-                            for (card_idx, mission) in filtered.into_iter().enumerate() {
+                            for (card_idx, group) in filtered_groups.into_iter().enumerate() {
+                                if group.passes.len() > 1 {
+                                    render_mission_series_card(
+                                        ui,
+                                        tokens,
+                                        group,
+                                        card_idx == 0,
+                                        repos,
+                                        templates,
+                                        displayed_mission_id,
+                                        state,
+                                        &mut actions,
+                                        &mut active_menu_anchor,
+                                    );
+                                    ui.add_space(6.0);
+                                    continue;
+                                }
+                                let mission = group.passes[0];
                                 // Show the PR as selected in the sidebar only when it is actively
                                 // displayed in the central panel (not when viewing Repos / Templates).
                                 let is_selected = displayed_mission_id == Some(mission.id);
@@ -832,6 +911,36 @@ pub fn render_left_rail(
                                                 );
                                             });
                                     }
+                                    if mission.is_follow_up_pass() {
+                                        Frame::new()
+                                            .fill(color_with_alpha(
+                                                tokens.accent_primary,
+                                                if tokens.is_dark { 36 } else { 24 },
+                                            ))
+                                            .stroke(Stroke::new(
+                                                0.8,
+                                                color_with_alpha(
+                                                    tokens.accent_primary,
+                                                    if tokens.is_dark { 135 } else { 110 },
+                                                ),
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(5, 2))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "Pass {}",
+                                                            mission.effective_pass_number()
+                                                        ))
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(tokens.accent_primary),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            });
+                                    }
                                 });
 
                                 let outer_rect =
@@ -1139,6 +1248,664 @@ pub fn render_left_rail(
     actions
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_mission_series_card(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    group: &SidebarGroup<'_>,
+    is_first_card: bool,
+    repos: &[RepoProfile],
+    templates: &[OrchestrationTemplate],
+    displayed_mission_id: Option<Uuid>,
+    state: &mut LeftRailState,
+    actions: &mut LeftRailActions,
+    active_menu_anchor: &mut Option<(Uuid, String, egui::Rect, egui::Id)>,
+) {
+    let latest = group.latest_pass();
+    let title_text = latest.display_label(templates, "New Mission");
+    let group_has_selected =
+        displayed_mission_id.is_some_and(|sel| group.passes.iter().any(|m| m.id == sel));
+    let renaming_in_group = state
+        .renaming_mission_id
+        .and_then(|rid| group.passes.iter().find(|m| m.id == rid).copied());
+    let is_collapsed =
+        state.collapsed_series.contains(&group.group_key) && renaming_in_group.is_none();
+    let group_dot_col = if group.all_done() {
+        tokens.accent_mint
+    } else {
+        tokens.accent_sky
+    };
+
+    let is_fast = latest.is_fast_mode();
+    let inline_repo_name = if is_fast {
+        latest
+            .inline_repo
+            .as_ref()
+            .map(|r| r.name.trim())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let repo_name = if is_fast {
+        inline_repo_name.unwrap_or("Fast")
+    } else {
+        latest
+            .repo_id
+            .and_then(|id| repos.iter().find(|r| r.id == id))
+            .map(|r| r.name.as_str())
+            .unwrap_or("No repo")
+    };
+
+    let group_fill = if group_has_selected {
+        blend_color(
+            tokens.bg_surface,
+            tokens.accent_primary,
+            if tokens.is_dark { 0.08 } else { 0.05 },
+        )
+    } else {
+        tokens.bg_surface
+    };
+    let group_stroke = if group_has_selected {
+        Stroke::new(
+            1.1,
+            color_with_alpha(
+                tokens.accent_primary,
+                if tokens.is_dark { 125 } else { 105 },
+            ),
+        )
+    } else {
+        Stroke::new(1.0, tokens.border_subtle)
+    };
+
+    Frame::new()
+        .fill(group_fill)
+        .stroke(group_stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin {
+            left: 10,
+            right: 8,
+            top: 8,
+            bottom: 7,
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+
+            // 1. Group Header (Mission title, collapse toggle, repo & pass count)
+            if let Some(renaming_mission) = renaming_in_group {
+                let esc_pressed = consume_escape_in_workspace(ui);
+                let mut save_clicked = false;
+                let mut cancel_clicked = false;
+                let mut enter_pressed = false;
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 14.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.6, group_dot_col);
+                    let edit_resp = ui.add(
+                        egui::TextEdit::singleline(&mut state.rename_buf)
+                            .id_salt(("left_rail_series_rename", group.group_key))
+                            .hint_text("Mission name...")
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(6, 3)),
+                    );
+                    edit_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::TextInput,
+                            ui.is_enabled(),
+                            "Mission name",
+                        )
+                    });
+                    enhance_standard_focus(ui, &edit_resp, 5, tokens);
+                    if state.rename_just_started {
+                        edit_resp.request_focus();
+                        state.rename_just_started = false;
+                    }
+                    if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        enter_pressed = true;
+                    }
+                });
+
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    right_aligned_horizontal(
+                        ui,
+                        ("left_rail_series_rename_actions", group.group_key),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .add(
+                                    StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                                        .font_size(10.5)
+                                        .corner_radius(6)
+                                        .padding(egui::vec2(7.0, 2.0))
+                                        .accessible_label("Cancel mission rename"),
+                                )
+                                .clicked()
+                            {
+                                cancel_clicked = true;
+                            }
+                            if ui
+                                .add(
+                                    StyledButton::new(
+                                        tokens,
+                                        "Save",
+                                        ButtonTone::SoftAccent(tokens.accent_primary),
+                                    )
+                                    .font_size(10.5)
+                                    .strong()
+                                    .selected(true)
+                                    .corner_radius(6)
+                                    .padding(egui::vec2(8.0, 2.0))
+                                    .accessible_label("Save mission name"),
+                                )
+                                .clicked()
+                            {
+                                save_clicked = true;
+                            }
+                        },
+                    );
+                });
+
+                if esc_pressed || cancel_clicked {
+                    state.cancel_rename();
+                } else if save_clicked || enter_pressed {
+                    actions.rename_mission = Some((
+                        renaming_mission.id,
+                        state.rename_buf.trim().to_string(),
+                    ));
+                    state.cancel_rename();
+                }
+            } else {
+                ui.horizontal_top(|ui| {
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.4, group_dot_col);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        let toggle_label = format!("{}p", group.passes.len());
+                        let toggle_resp = ui
+                            .add(
+                                StyledButton::new(tokens, toggle_label, ButtonTone::Ghost)
+                                    .disclosure_chevron(!is_collapsed)
+                                    .font_size(10.0)
+                                    .strong()
+                                    .text_color(tokens.accent_primary)
+                                    .corner_radius(5)
+                                    .padding(egui::vec2(5.0, 2.0))
+                                    .accessible_label(format!(
+                                        "Toggle passes for {title_text}"
+                                    )),
+                            )
+                            .on_hover_text(if is_collapsed {
+                                "Expand passes"
+                            } else {
+                                "Collapse passes"
+                            });
+                        if toggle_resp.clicked() {
+                            if is_collapsed {
+                                state.collapsed_series.remove(&group.group_key);
+                            } else {
+                                state.collapsed_series.insert(group.group_key);
+                            }
+                        }
+
+                        ui.add_space(3.0);
+
+                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                            let hdr_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&title_text)
+                                        .size(12.2)
+                                        .strong()
+                                        .color(if group_has_selected {
+                                            tokens.text_primary
+                                        } else {
+                                            blend_color(
+                                                tokens.text_secondary,
+                                                tokens.text_primary,
+                                                0.55,
+                                            )
+                                        }),
+                                )
+                                .wrap()
+                                .sense(Sense::click()),
+                            );
+                            if hdr_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if hdr_resp.double_clicked() {
+                                actions.select_mission = Some(latest.id);
+                                state.start_rename(latest);
+                            } else if hdr_resp.clicked() {
+                                if is_collapsed {
+                                    state.collapsed_series.remove(&group.group_key);
+                                }
+                                actions.select_mission = Some(latest.id);
+                            }
+                        });
+                    });
+                });
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                Frame::new()
+                    .fill(if is_fast {
+                        color_with_alpha(tokens.accent_mint, if tokens.is_dark { 26 } else { 18 })
+                    } else {
+                        tokens.bg_input
+                    })
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(repo_name)
+                                    .size(10.0)
+                                    .color(if is_fast && inline_repo_name.is_none() {
+                                        tokens.accent_mint
+                                    } else {
+                                        tokens.text_secondary
+                                    }),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                if is_fast && inline_repo_name.is_some() {
+                    Frame::new()
+                        .fill(color_with_alpha(
+                            tokens.accent_mint,
+                            if tokens.is_dark { 30 } else { 20 },
+                        ))
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("FAST")
+                                        .size(9.0)
+                                        .strong()
+                                        .color(tokens.accent_mint),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                }
+            });
+
+            if is_collapsed {
+                return;
+            }
+
+            ui.add_space(6.0);
+
+            // 2. Indented pass sub-items with subtle vertical rail connector
+            let rail_top_y = ui.cursor().top();
+            let rail_x = ui.cursor().left() + 5.0;
+            let rail_slot = ui.painter().add(Shape::Noop);
+            let mut branch_ys: Vec<(f32, f32)> = Vec::with_capacity(group.passes.len());
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    for (sub_idx, pass) in group.passes.iter().enumerate() {
+                let is_selected = displayed_mission_id == Some(pass.id);
+                let pass_done = pass.status == MissionStatus::Done;
+                let pass_dot_col = if pass_done {
+                    tokens.accent_mint
+                } else {
+                    tokens.accent_sky
+                };
+                let pass_num = pass.effective_pass_number();
+                let pass_label = format!("Pass {pass_num}");
+                let pass_status_text = if pass_done { "Done" } else { "Active" };
+                let pass_menu_title = format!("{title_text} — {pass_label}");
+                let sub_radius = CornerRadius::same(7);
+
+                let mut prepared = Frame::new()
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(
+                        if is_selected { 1.3 } else { 0.9 },
+                        Color32::TRANSPARENT,
+                    ))
+                    .corner_radius(sub_radius)
+                    .inner_margin(Margin {
+                        left: 9,
+                        right: 6,
+                        top: 5,
+                        bottom: 5,
+                    })
+                    .begin(ui);
+
+                prepared
+                    .content_ui
+                    .set_min_width(prepared.content_ui.available_width());
+
+                let mut menu_slot_rect = None;
+
+                prepared.content_ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(7.0, 15.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 2.9, pass_dot_col);
+
+                    let label_col = if is_selected {
+                        tokens.text_primary
+                    } else if pass_done {
+                        tokens.text_muted
+                    } else {
+                        blend_color(tokens.text_secondary, tokens.text_primary, 0.5)
+                    };
+
+                    if is_selected {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                            let (menu_slot, _) = ui.allocate_exact_size(
+                                egui::vec2(20.0, 18.0),
+                                Sense::hover(),
+                            );
+                            menu_slot_rect = Some(menu_slot);
+
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&pass_label)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(label_col),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    if pass_done {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("Done")
+                                                    .size(9.5)
+                                                    .color(tokens.accent_mint),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    } else {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&pass_label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(label_col),
+                            )
+                            .selectable(false),
+                        );
+                        if pass_done {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new("Done")
+                                                .size(9.5)
+                                                .color(tokens.accent_mint),
+                                        )
+                                        .selectable(false),
+                                    );
+                                },
+                            );
+                        }
+                    }
+                });
+
+                let subtitle = pass_subitem_summary(pass);
+                if let Some(sub) = subtitle {
+                    prepared.content_ui.add_space(1.0);
+                    prepared.content_ui.add(
+                        egui::Label::new(
+                            RichText::new(sub).size(10.0).color(tokens.text_muted),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                }
+
+                let outer_rect = prepared.frame.outer_rect(prepared.content_ui.min_rect());
+                let sub_resp = ui.allocate_rect(outer_rect, Sense::click());
+                branch_ys.push((sub_resp.rect.center().y, sub_resp.rect.left()));
+
+                let hovered = sub_resp.enabled() && sub_resp.hovered();
+                let pressed = sub_resp.enabled() && sub_resp.is_pointer_button_down_on();
+                let anim_id = egui::Id::unique(("pr_pass_sub_anim", pass.id));
+                let hover_t = anim_bool(ui.ctx(), anim_id.with("hover"), hovered, DURATION_MICRO);
+                let press_t = anim_bool(ui.ctx(), anim_id.with("press"), pressed, 0.075);
+                let sel_t = anim_bool(ui.ctx(), anim_id.with("sel"), is_selected, DURATION_FAST);
+
+                let unsel_fill = blend_color(
+                    tokens.bg_surface_elevated,
+                    tokens.hover_surface(),
+                    hover_t,
+                );
+                let sel_fill = blend_color(
+                    tokens.bg_surface_elevated,
+                    tokens.accent_primary,
+                    if tokens.is_dark { 0.24 } else { 0.15 },
+                );
+                prepared.frame.fill = blend_color(
+                    blend_color(unsel_fill, sel_fill, sel_t),
+                    sel_fill,
+                    press_t * 0.5,
+                );
+                let active_t = sel_t.max(hover_t * 0.65).max(press_t);
+                prepared.frame.stroke = Stroke::new(
+                    0.9 + 0.5 * sel_t,
+                    blend_color(tokens.border_subtle, tokens.accent_primary, active_t),
+                );
+                prepared.paint(ui);
+
+                paint_left_accent_bar(ui.painter(), sub_resp.rect, tokens.accent_primary, sel_t);
+
+                let pass_acc_label = format!(
+                    "Mission: {title_text} — {pass_label} ({repo_name}, {pass_status_text})"
+                );
+                sub_resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        is_selected,
+                        &pass_acc_label,
+                    )
+                });
+                finalize_interactive_response(ui, &sub_resp, sub_radius, tokens, false);
+                if is_first_card && sub_idx == 0 {
+                    claim_focus_slot(ui, &sub_resp, FOCUS_SLOT_FIRST_PR_CARD);
+                }
+
+                let mut menu_interacted = false;
+                let mut trigger_anchor: Option<(egui::Rect, egui::Id)> = None;
+                if let Some(slot) = menu_slot_rect {
+                    let mut menu_ui = ui.new_child(
+                        egui::UiBuilder::new().max_rect(slot).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        ),
+                    );
+                    menu_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                    let menu_btn_id = egui::Id::unique(("pr_actions_menu_btn", pass.id));
+                    let is_menu_open = state.open_menu_mission_id == Some(pass.id);
+                    let menu_resp = pr_actions_menu_trigger(
+                        &mut menu_ui,
+                        tokens,
+                        menu_btn_id,
+                        &pass_menu_title,
+                        is_menu_open,
+                    );
+                    trigger_anchor = Some((menu_resp.rect, menu_btn_id));
+
+                    if menu_resp.secondary_clicked() {
+                        menu_interacted = true;
+                        if state.renaming_mission_id.is_some() {
+                            state.cancel_rename();
+                        }
+                        let cursor_pos =
+                            pointer_cursor_pos(&menu_ui, menu_resp.rect.left_bottom());
+                        state.open_menu_at_cursor(pass.id, menu_btn_id, cursor_pos);
+                    } else if menu_resp.clicked() {
+                        menu_interacted = true;
+                        let pointer_clicked = menu_resp.clicked_by(egui::PointerButton::Primary)
+                            && menu_ui.input(|i| {
+                                i.pointer.primary_clicked()
+                                    || i.pointer.any_released()
+                                    || i.events
+                                        .iter()
+                                        .any(|e| matches!(e, egui::Event::PointerButton { .. }))
+                            });
+                        if is_menu_open && state.menu_cursor_pos.is_none() {
+                            state.close_menu();
+                            if !pointer_clicked {
+                                set_keyboard_focus_visible(menu_ui.ctx(), true);
+                                restore_focus_id(menu_ui.ctx(), menu_btn_id);
+                            }
+                        } else {
+                            let initial_focus = if pointer_clicked { None } else { Some(0) };
+                            state.open_menu(pass.id, menu_btn_id, initial_focus);
+                            if !pointer_clicked {
+                                set_keyboard_focus_visible(menu_ui.ctx(), true);
+                            }
+                        }
+                    } else if !is_menu_open && menu_resp.has_focus() {
+                        let (arrow_down, arrow_up) = menu_ui.input_mut(|i| {
+                            (
+                                i.consume_key(Modifiers::NONE, egui::Key::ArrowDown),
+                                i.consume_key(Modifiers::NONE, egui::Key::ArrowUp),
+                            )
+                        });
+                        if arrow_down {
+                            menu_interacted = true;
+                            state.open_menu(pass.id, menu_btn_id, Some(0));
+                            set_keyboard_focus_visible(menu_ui.ctx(), true);
+                        } else if arrow_up {
+                            menu_interacted = true;
+                            state.open_menu(
+                                pass.id,
+                                menu_btn_id,
+                                Some(PR_ACTIONS_MENU_ITEM_COUNT - 1),
+                            );
+                            set_keyboard_focus_visible(menu_ui.ctx(), true);
+                        }
+                    }
+                }
+
+                if !menu_interacted && sub_resp.secondary_clicked() {
+                    if state.renaming_mission_id.is_some() {
+                        state.cancel_rename();
+                    }
+                    let restore_id = trigger_anchor.map(|(_, id)| id).unwrap_or(sub_resp.id);
+                    let cursor_pos = pointer_cursor_pos(ui, sub_resp.rect.center());
+                    state.open_menu_at_cursor(pass.id, restore_id, cursor_pos);
+                } else if !menu_interacted && sub_resp.clicked() {
+                    if state.renaming_mission_id.is_some() {
+                        state.cancel_rename();
+                    }
+                    if state.open_menu_mission_id != Some(pass.id) {
+                        state.close_menu();
+                    }
+                    actions.select_mission = Some(pass.id);
+                }
+
+                if state.open_menu_mission_id == Some(pass.id) {
+                    let (anchor_rect, restore_id) =
+                        trigger_anchor.unwrap_or((egui::Rect::NOTHING, sub_resp.id));
+                    *active_menu_anchor = Some((pass.id, pass_menu_title, anchor_rect, restore_id));
+                }
+
+                if sub_idx + 1 < group.passes.len() {
+                    ui.add_space(4.0);
+                }
+            }
+                });
+            });
+
+            if let Some(&(last_y, _)) = branch_ys.last() {
+                let rail_stroke = Stroke::new(
+                    1.2,
+                    color_with_alpha(tokens.border_subtle, if tokens.is_dark { 220 } else { 200 }),
+                );
+                let mut shapes = Vec::with_capacity(branch_ys.len() + 1);
+                shapes.push(Shape::line_segment(
+                    [
+                        egui::Pos2::new(rail_x, rail_top_y + 2.0),
+                        egui::Pos2::new(rail_x, last_y),
+                    ],
+                    rail_stroke,
+                ));
+                for (by, left_x) in branch_ys {
+                    shapes.push(Shape::line_segment(
+                        [
+                            egui::Pos2::new(rail_x, by),
+                            egui::Pos2::new((left_x - 2.0).max(rail_x + 2.0), by),
+                        ],
+                        rail_stroke,
+                    ));
+                }
+                ui.painter().set(rail_slot, Shape::Vec(shapes));
+            }
+
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let next_num = latest.effective_pass_number().saturating_add(1);
+                if ui
+                    .add(
+                        StyledButton::new(
+                            tokens,
+                            format!("+ Pass {next_num}"),
+                            ButtonTone::Ghost,
+                        )
+                        .font_size(10.5)
+                        .text_color(tokens.accent_primary)
+                        .corner_radius(6)
+                        .padding(egui::vec2(7.0, 2.5))
+                        .accessible_label(format!(
+                            "Start Pass {next_num} for {title_text}"
+                        )),
+                    )
+                    .on_hover_text(
+                        "Finish current pass and start the next pass carrying over all requirements",
+                    )
+                    .clicked()
+                {
+                    actions.start_next_pass = Some(latest.id);
+                }
+            });
+        });
+}
+
+fn pass_subitem_summary(pass: &Mission) -> Option<String> {
+    let handoff = pass.pass_handoff_note.trim();
+    if !handoff.is_empty() {
+        return Some(handoff.to_string());
+    }
+    let new_count = pass
+        .extra_checks
+        .iter()
+        .filter(|c| !c.trim().is_empty())
+        .count();
+    let standing_count = pass.active_carried_check_count();
+    match (new_count, standing_count) {
+        (0, 0) => None,
+        (n, 0) => Some(format!("{n} req{}", if n == 1 { "" } else { "s" })),
+        (0, s) => Some(format!("{s} standing")),
+        (n, s) => Some(format!("{n} new · {s} standing")),
+    }
+}
+
 fn pointer_cursor_pos(ui: &Ui, fallback: egui::Pos2) -> egui::Pos2 {
     ui.input(|i| {
         i.pointer
@@ -1259,8 +2026,8 @@ fn render_pr_actions_menu_popup(
         ("Mark Done", tokens.accent_mint)
     };
 
-    let menu_w = 126.0;
-    let estimated_menu_h = 145.0;
+    let menu_w = 132.0;
+    let estimated_menu_h = 176.0;
     let content_rect = ctx.content_rect();
     let (x, y) = if let Some(cursor_pos) = state.menu_cursor_pos {
         let x = cursor_pos
@@ -1297,17 +2064,20 @@ fn render_pr_actions_menu_popup(
 
     let menu_area_id = egui::Id::unique(("pr_actions_menu_popup", mission_id));
     let toggle_done_item_id = egui::Id::unique(("pr_actions_menu_toggle_done", mission_id));
+    let new_pass_item_id = egui::Id::unique(("pr_actions_menu_new_pass", mission_id));
     let edit_item_id = egui::Id::unique(("pr_actions_menu_edit_name", mission_id));
     let dup_item_id = egui::Id::unique(("pr_actions_menu_duplicate", mission_id));
     let del_item_id = egui::Id::unique(("pr_actions_menu_delete", mission_id));
     let item_ids: [egui::Id; PR_ACTIONS_MENU_ITEM_COUNT] = [
         toggle_done_item_id,
+        new_pass_item_id,
         edit_item_id,
         dup_item_id,
         del_item_id,
     ];
 
     let mut toggle_done_origin: Option<egui::Pos2> = None;
+    let mut new_pass_clicked = false;
     let mut edit_clicked = false;
     let mut dup_clicked = false;
     let mut del_clicked = false;
@@ -1351,6 +2121,17 @@ fn render_pr_actions_menu_popup(
                     );
                     if toggle_resp.clicked() {
                         toggle_done_origin = Some(toggle_resp.rect.center());
+                    }
+                    if pr_actions_menu_item(
+                        ui,
+                        tokens,
+                        new_pass_item_id,
+                        "New Pass",
+                        tokens.accent_primary,
+                    )
+                    .clicked()
+                    {
+                        new_pass_clicked = true;
                     }
                     if pr_actions_menu_item(
                         ui,
@@ -1408,16 +2189,27 @@ fn render_pr_actions_menu_popup(
         return;
     }
 
+    if new_pass_clicked {
+        state.close_menu();
+        actions.start_next_pass = Some(mission_id);
+        return;
+    }
+
     if edit_clicked {
         state.close_menu();
         if let Some(m) = missions.iter().find(|m| m.id == mission_id) {
-            let visible_in_filter = match *filter {
-                SidebarFilter::Active => m.status != MissionStatus::Done,
-                SidebarFilter::Done => m.status == MissionStatus::Done,
-                SidebarFilter::All => true,
-            };
-            if !visible_in_filter {
-                *filter = if m.status == MissionStatus::Done {
+            state.expand_series(m.group_key());
+            let groups = build_sidebar_groups(missions);
+            let group_matches = groups
+                .iter()
+                .find(|g| g.group_key == m.group_key())
+                .is_some_and(|g| g.matches_filter(*filter));
+            if !group_matches {
+                let all_done = groups
+                    .iter()
+                    .find(|g| g.group_key == m.group_key())
+                    .is_some_and(SidebarGroup::all_done);
+                *filter = if all_done {
                     SidebarFilter::Done
                 } else {
                     SidebarFilter::Active
