@@ -23,6 +23,7 @@ fn default_storage(cli_override: Option<PathBuf>, migrate_legacy: bool) -> Stora
 struct GuiLaunchOptions {
     data_dir: Option<PathBuf>,
     fresh: bool,
+    report_args: Option<Vec<String>>,
 }
 
 fn main() -> eframe::Result<()> {
@@ -56,6 +57,20 @@ fn main() -> eframe::Result<()> {
             process::exit(1);
         }
     };
+
+    if let Some(report_args) = launch_opts.report_args {
+        let storage = default_storage(launch_opts.data_dir, true);
+        match shipdeck::report_cli::run_report_command(&storage, &report_args) {
+            Ok(msg) => {
+                println!("{msg}");
+                process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("Error: {err}");
+                process::exit(1);
+            }
+        }
+    }
 
     let storage = default_storage(launch_opts.data_dir, !launch_opts.fresh);
     if cfg!(debug_assertions) && launch_opts.fresh {
@@ -96,10 +111,14 @@ fn main() -> eframe::Result<()> {
 fn parse_gui_options(args: &[String], is_debug: bool) -> Result<GuiLaunchOptions, String> {
     let mut data_dir: Option<PathBuf> = None;
     let mut fresh = false;
+    let mut report_args: Option<Vec<String>> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if matches!(arg, "--data-dir" | "-d") {
+        if arg == "report" {
+            report_args = Some(args[i + 1..].to_vec());
+            break;
+        } else if matches!(arg, "--data-dir" | "-d") {
             let val = args
                 .get(i + 1)
                 .ok_or_else(|| "--data-dir requires a path".to_string())?;
@@ -128,7 +147,11 @@ fn parse_gui_options(args: &[String], is_debug: bool) -> Result<GuiLaunchOptions
             i += 1;
         }
     }
-    Ok(GuiLaunchOptions { data_dir, fresh })
+    Ok(GuiLaunchOptions {
+        data_dir,
+        fresh,
+        report_args,
+    })
 }
 
 fn print_gui_usage() {
@@ -138,7 +161,10 @@ fn print_gui_usage() {
         ""
     };
     eprintln!(
-        "Usage: shipdeck [options]\n\
+        "Usage: shipdeck [options] [subcommand]\n\
+         \n\
+         Subcommands:\n\
+         \x20 report [options]        Attach an agent report to a mission (`shipdeck report --help`)\n\
          \n\
          Options:\n\
          \x20 -d, --data-dir <PATH>   Override ShipDeck data directory\n\
@@ -166,6 +192,7 @@ mod tests {
             GuiLaunchOptions {
                 data_dir: None,
                 fresh: true,
+                report_args: None,
             }
         );
 
@@ -182,6 +209,7 @@ mod tests {
             GuiLaunchOptions {
                 data_dir: Some(PathBuf::from("/tmp/shipdeck")),
                 fresh: true,
+                report_args: None,
             }
         );
         assert_eq!(
@@ -193,6 +221,19 @@ mod tests {
             GuiLaunchOptions {
                 data_dir: Some(PathBuf::from("/tmp/other")),
                 fresh: true,
+                report_args: None,
+            }
+        );
+        assert_eq!(
+            parse_gui_options(
+                &args(&["--data-dir", "/tmp/sd", "report", "--mission", "abc"]),
+                false,
+            )
+            .unwrap(),
+            GuiLaunchOptions {
+                data_dir: Some(PathBuf::from("/tmp/sd")),
+                fresh: false,
+                report_args: Some(args(&["--mission", "abc"])),
             }
         );
         assert!(parse_gui_options(&args(&["--data-dir"]), true).is_err());

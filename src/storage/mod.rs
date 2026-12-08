@@ -285,6 +285,10 @@ impl StorageManager {
         self.root_dir.join("backups")
     }
 
+    pub fn report_inbox_dir(&self) -> PathBuf {
+        self.root_dir.join("report-inbox")
+    }
+
     pub fn missions_lock_path(&self) -> PathBuf {
         self.root_dir.join(".missions.lock")
     }
@@ -498,6 +502,48 @@ impl StorageManager {
         merged
     }
 
+    /// Scans `<data_dir>/report-inbox/*.toml`, parses valid agent report drop-files, attaches
+    /// them to matching missions in `missions`, and removes successfully ingested files.
+    /// Returns the number of newly ingested reports.
+    pub fn ingest_report_inbox(&self, missions: &mut [Mission]) -> usize {
+        let inbox = self.report_inbox_dir();
+        let Ok(entries) = fs::read_dir(&inbox) else {
+            return 0;
+        };
+
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            })
+            .collect();
+        files.sort();
+
+        let mut ingested = 0;
+        for path in files {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok((mission_query, report)) = crate::report_cli::parse_inbox_report_toml(&raw)
+            else {
+                continue;
+            };
+            if let Ok((_, added)) =
+                crate::report_cli::attach_report_in_memory(missions, &mission_query, report)
+            {
+                let _ = fs::remove_file(&path);
+                if added {
+                    ingested += 1;
+                }
+            }
+        }
+        ingested
+    }
+
     /// Re-reads only `missions.toml` to pick up external disk changes.
     pub fn load_missions(&self) -> Result<Vec<Mission>, String> {
         let mut warnings = Vec::new();
@@ -549,6 +595,7 @@ impl StorageManager {
         }
         remove_file_if_exists(&self.missions_lock_path())?;
         remove_dir_if_exists(&self.root_dir.join("missions"))?;
+        remove_dir_if_exists(&self.report_inbox_dir())?;
         remove_dir_if_exists(&self.backups_dir())?;
 
         let entries = fs::read_dir(&self.root_dir)

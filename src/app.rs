@@ -515,6 +515,99 @@ impl ShipDeckApp {
                                                 tokens.accent_mint,
                                             );
                                         }
+                                        if let Some((mission_id, report_id)) =
+                                            w_actions.create_fix_mission_from_report
+                                            && let Some(source) = self
+                                                .data
+                                                .missions
+                                                .iter()
+                                                .find(|m| m.id == mission_id)
+                                                .cloned()
+                                            && let Some(report) = source
+                                                .reports
+                                                .iter()
+                                                .find(|r| r.id == report_id)
+                                                .cloned()
+                                        {
+                                            let follow_up = source.from_report_findings(
+                                                &report,
+                                                &self.data.templates,
+                                            );
+                                            let new_id = follow_up.id;
+                                            let label = follow_up.display_label(
+                                                &self.data.templates,
+                                                "Fix Mission",
+                                            );
+                                            self.data.missions.insert(0, follow_up);
+                                            self.set_selected_mission(Some(new_id));
+                                            self.wizard_state.reset_step2_editors();
+                                            self.main_view =
+                                                MainView::Wizard(WizardStep::Step2Checks);
+                                            request_form_entry_focus(&ctx);
+                                            self.dirty = true;
+                                            self.feedback.push_toast(
+                                                format!("Created '{label}'"),
+                                                tokens.accent_mint,
+                                            );
+                                        }
+                                        if let Some((mission_id, lesson)) =
+                                            w_actions.save_repo_lesson
+                                        {
+                                            let trimmed = lesson.trim();
+                                            if !trimmed.is_empty()
+                                                && let Some(m) = self
+                                                    .data
+                                                    .missions
+                                                    .iter_mut()
+                                                    .find(|m| m.id == mission_id)
+                                            {
+                                                let bullet = if trimmed.starts_with("- ") {
+                                                    trimmed.to_string()
+                                                } else {
+                                                    format!("- {trimmed}")
+                                                };
+                                                let updated_repo_name = if m.is_fast_mode() {
+                                                    if let Some(inline) = m.inline_repo.as_mut() {
+                                                        append_convention_line(
+                                                            &mut inline.conventions,
+                                                            &bullet,
+                                                        );
+                                                        Some(if inline.name.trim().is_empty() {
+                                                            "inline repo".to_string()
+                                                        } else {
+                                                            inline.name.trim().to_string()
+                                                        })
+                                                    } else {
+                                                        None
+                                                    }
+                                                } else if let Some(rid) = m.repo_id
+                                                    && let Some(repo) = self
+                                                        .data
+                                                        .repos
+                                                        .iter_mut()
+                                                        .find(|r| r.id == rid)
+                                                {
+                                                    append_convention_line(
+                                                        &mut repo.conventions,
+                                                        &bullet,
+                                                    );
+                                                    Some(if repo.name.trim().is_empty() {
+                                                        "repo".to_string()
+                                                    } else {
+                                                        repo.name.trim().to_string()
+                                                    })
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some(rname) = updated_repo_name {
+                                                    self.dirty = true;
+                                                    self.feedback.push_toast(
+                                                        format!("Saved lesson to {rname}"),
+                                                        tokens.accent_mint,
+                                                    );
+                                                }
+                                            }
+                                        }
                                         if let Some(tpl_id) = w_actions.edit_template {
                                             self.templates_state.selected_template_id =
                                                 Some(tpl_id);
@@ -656,6 +749,9 @@ impl ShipDeckApp {
                                         }
                                         if let Some((msg, col)) = t_actions.toast {
                                             self.feedback.push_toast(msg, col);
+                                        }
+                                        if let Some(text) = t_actions.copy_text {
+                                            self.copy_text_safe(&ctx, &text);
                                         }
                                         if t_actions.back_to_pr {
                                             self.return_to_active_pr_wizard();
@@ -1737,6 +1833,16 @@ impl ShipDeckApp {
         }
         self.last_disk_sync = Instant::now();
 
+        let ingested_inbox = self.storage.ingest_report_inbox(&mut self.data.missions);
+        if ingested_inbox > 0 {
+            self.dirty = true;
+            self.feedback.push_toast(
+                format!("Ingested {ingested_inbox} inbox report(s)"),
+                tokens.accent_sky,
+            );
+            return;
+        }
+
         let m_mtime = file_mtime(&self.storage.missions_index_path());
         if m_mtime == self.known_missions_mtime {
             return;
@@ -1841,7 +1947,8 @@ impl ShipDeckApp {
             let storage = &self.storage;
             let missions = &mut self.data.missions;
             let save_res = storage.with_missions_lock(|| {
-                let merged_reports = storage.merge_external_mission_reports(missions);
+                let merged_reports = storage.merge_external_mission_reports(missions)
+                    + storage.ingest_report_inbox(missions);
                 storage.save_missions(missions)?;
                 Ok(merged_reports)
             });
@@ -1906,6 +2013,15 @@ impl eframe::App for ShipDeckApp {
 
     fn on_exit(&mut self) {
         self.focus_menu_bar.clear();
+    }
+}
+
+fn append_convention_line(target: &mut String, line: &str) {
+    if target.trim().is_empty() {
+        *target = line.to_string();
+    } else {
+        let trimmed = target.trim_end().to_string();
+        *target = format!("{trimmed}\n{line}");
     }
 }
 

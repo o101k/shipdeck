@@ -9,10 +9,12 @@ use crate::storage::mission_writer::mission_filename;
 
 pub mod agents_md;
 pub mod full_prompt;
+pub mod harness_export;
 pub mod mission_md;
 pub mod one_liner;
 
-pub use agents_md::render_agents_md;
+pub use agents_md::{AgentsMdOptions, render_agents_md, render_agents_md_with_options};
+pub use harness_export::{render_claude_skill, render_claude_subagents, render_cursor_rule};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMission {
@@ -20,8 +22,6 @@ pub struct CompiledMission {
     pub mission_md: String,
     pub full_prompt: String,
     pub mission_file_path: PathBuf,
-    pub approx_tokens_full: usize,
-    pub approx_words_one_liner: usize,
 }
 
 /// Compiles a `Mission` against its optional `RepoProfile`, `OrchestrationTemplate`,
@@ -57,27 +57,20 @@ pub fn compile_mission(
     let full_prompt = full_prompt::render_full_prompt(
         mission,
         repo,
-        template,
-        &active_chips,
         &mission_md,
         &mission_file_path,
     );
-
-    let approx_words_one_liner = one_liner.split_whitespace().count();
-    let approx_tokens_full = estimate_tokens(&full_prompt);
 
     CompiledMission {
         one_liner,
         mission_md,
         full_prompt,
         mission_file_path,
-        approx_tokens_full,
-        approx_words_one_liner,
     }
 }
 
 /// Resolves a subagent step's effective plain-English `model_name` and `effort`
-/// (layering any per-PR override from `mission` over the template step),
+/// (layering any per-mission override from `mission` over the template step),
 /// with variable substitution applied.
 pub(crate) fn resolved_step_model_and_effort(
     mission: &Mission,
@@ -99,7 +92,7 @@ pub(crate) fn resolved_step_model_and_effort(
 }
 
 /// Resolves a template step's default plain-English `model_name` and `effort`
-/// (without per-PR overrides, e.g. for `AGENTS.md` export).
+/// (without per-mission overrides, e.g. for `AGENTS.md` or harness exports).
 pub(crate) fn resolved_step_defaults(
     step: &SubagentStep,
     mission: &Mission,
@@ -116,17 +109,6 @@ pub(crate) fn resolved_step_defaults(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     (model, effort)
-}
-
-/// Estimates token count cleanly without external tokenizers (~4 chars per token heuristic,
-/// bounded below by word count).
-pub fn estimate_tokens(text: &str) -> usize {
-    if text.trim().is_empty() {
-        return 0;
-    }
-    let chars_est = text.len().div_ceil(4);
-    let words_est = text.split_whitespace().count();
-    chars_est.max(words_est)
 }
 
 /// Substitutes built-in placeholders (`{{REPO_NAME}}`, `{{REPO_SLUG}}`, `{{BRANCH}}`,

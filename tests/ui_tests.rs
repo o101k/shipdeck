@@ -63,6 +63,7 @@ fn fx_step(
         guardrails: "Verify directly in source.".to_string(),
         can_edit_files: false,
         max_iterations: 1,
+        ..Default::default()
     }
 }
 
@@ -4044,6 +4045,133 @@ fn optional_labels_and_step2_next_lock_in_normal_and_fast_modes() {
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step3Copy)
+    );
+    harness.check_accessibility();
+}
+
+#[test]
+fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() {
+    let tmp = TempDir::new("best_practices_ui");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // 1. Open Templates and import an opt-in Starter Squad
+    harness.get_by_label("Templates (6)").click();
+    harness.run();
+    let before_tpl_count = harness.state().data.templates.len();
+    harness.get_by_label("+ Starter Squad").click();
+    harness.run();
+    harness
+        .get_by_label("Plan, Implement & Independent Verify (3 agents)")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().data.templates.len(), before_tpl_count + 1);
+
+    // 2. Return to active mission, open Step 2 Scope/Plan Guardrails
+    harness.get_by_label("Back").click();
+    harness.run();
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+
+    harness
+        .get_by_label("Scope, Files & Plan Guardrails")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Scope, Files & Plan Guardrails")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Confirm plan before editing files")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Confirm plan before editing files")
+        .click();
+    harness.run();
+
+    harness.state_mut().wizard_state.new_non_goal =
+        "No schema breaking changes".to_string();
+    harness.run();
+    harness.get_by_label("Add non-goal").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add non-goal").click();
+    harness.run();
+
+    // 3. Step 3: switch Dispatch Style, toggle report-back CLI, log a report, save a repo lesson
+    harness.get_by_label("3. Prompt").click();
+    harness.run();
+    harness.get_by_label("Auto-Fix & Verify").click();
+    harness.run();
+    harness.get_by_label("Include report-back CLI").click();
+    harness.run();
+    {
+        let compiled = harness.state().compiled_selected().unwrap();
+        assert!(compiled.mission_md.contains("Auto-Fix & Verify"));
+        assert!(compiled.mission_md.contains("No schema breaking changes"));
+        assert!(compiled.mission_md.contains("## Reporting Back to ShipDeck"));
+    }
+
+    // Attach a report with a finding and spin up a follow-up fix mission
+    harness.get_by_label("+ Log Report").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Log Report").click();
+    harness.run();
+    harness.state_mut().wizard_state.draft_report_summary =
+        "Verifier caught a missing edge-case test".to_string();
+    harness.state_mut().wizard_state.draft_report_finding =
+        "major|Missing retry cap test|src/retry.rs:19|Add max-attempt boundary test".to_string();
+    harness.run();
+    harness.get_by_label("Attach Report").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Attach Report").click();
+    harness.run();
+
+    // Save a durable lesson to the linked repo
+    harness.get_by_label("+ Save Lesson").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Save Lesson").click();
+    harness.run();
+    harness.state_mut().wizard_state.lesson_draft =
+        "Always verify retry cap edge cases".to_string();
+    harness.run();
+    harness.get_by_label("Save Rule").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Save Rule").click();
+    harness.run();
+    assert!(harness.state().data.repos.iter().any(|r| {
+        r.conventions
+            .contains("- Always verify retry cap edge cases")
+    }));
+
+    // Create Follow-Up Fix Mission from Findings
+    let missions_before = harness.state().data.missions.len();
+    harness
+        .get_by_label("Create Fix Mission from Findings")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Create Fix Mission from Findings")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().data.missions.len(), missions_before + 1);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    let sel_id = harness.state().selected_mission_id.unwrap();
+    let fix = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == sel_id)
+        .unwrap();
+    assert!(fix.title.starts_with("Fix:"));
+    assert!(
+        fix.extra_checks
+            .iter()
+            .any(|c| c.contains("Missing retry cap test"))
     );
     harness.check_accessibility();
 }

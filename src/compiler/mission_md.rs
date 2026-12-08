@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    AutonomyLevel, DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile,
-    StageKind, SubagentStep,
+    AutonomyLevel, FocusChip, Mission, OrchestrationTemplate, RepoProfile, StageKind, SubagentStep,
 };
 
 use super::substitute_vars;
@@ -32,7 +31,7 @@ pub fn render_mission_markdown(
 
     out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
 
-    // Top orchestration, autonomy, and dispatch style directive
+    // Top orchestration, autonomy, escalation, and dispatch style directive
     out.push_str("## Orchestrator Directive\n\n");
     let autonomy_guidance = match mission.autonomy {
         AutonomyLevel::Autonomous => {
@@ -52,9 +51,37 @@ pub fn render_mission_markdown(
         mission.dispatch_style.description()
     ));
 
+    let escalation_rule = if mission.plan_before_editing {
+        "Present a concise plan and wait for confirmation before editing files. Stop and ask if blocked, requirements conflict, or a breaking change is needed."
+    } else {
+        match mission.autonomy {
+            AutonomyLevel::Autonomous => {
+                "Make reasonable assumptions and proceed; stop and ask only on destructive actions, missing credentials, or breaking schema/API changes."
+            }
+            AutonomyLevel::Guided | AutonomyLevel::Strict => {
+                "Stop and ask if blocked, requirements conflict, or a breaking change is needed instead of guessing."
+            }
+        }
+    };
+    out.push_str(&format!("- **Escalation & Plan:** {escalation_rule}\n"));
+
     out.push_str(
-        "- **Orchestrator & Model Policy:** The model currently selected in this chat is the Lead Orchestrator. For each subagent, use its specified model and effort where listed (falling back to the harness's default model if a requested model does not exist or is unavailable), and never assign any subagent a model higher than the model selected in this chat.\n",
+        "- **Orchestrator & Model Policy:** The model currently selected in this chat is the Lead Orchestrator. For each subagent, use its specified model and effort where listed (fall back to the harness's default model if a requested model does not exist or is unavailable), and never assign any subagent a model higher than the model selected in this chat.\n",
     );
+
+    let active_step_count = template
+        .map(|tpl| {
+            tpl.steps
+                .iter()
+                .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                .count()
+        })
+        .unwrap_or(0);
+    if active_step_count >= 2 {
+        out.push_str(
+            "- **Subagent Handoffs:** Keep each subagent's context focused on its slice; pass concise `file:line`-anchored summaries between waves rather than raw exploration logs.\n",
+        );
+    }
 
     if let Some(tpl) = template {
         let directive = substitute_vars(&tpl.orchestrator_system_directive, mission, repo);
@@ -104,7 +131,24 @@ pub fn render_mission_markdown(
     }
     out.push('\n');
 
-    // Extra Checks (heading & framing tailored to autonomy)
+    // Starting Files / Entrypoints
+    let ref_files: Vec<&str> = mission
+        .reference_files
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !ref_files.is_empty() {
+        out.push_str("### Starting Files & Entrypoints\n\n");
+        for path in ref_files {
+            let resolved = substitute_vars(path, mission, repo);
+            out.push_str(&format!("- `{resolved}`\n"));
+        }
+        out.push('\n');
+    }
+
+    // Extra Checks (emitted once here; verifier steps reference this section rather than duplicating it)
     if !mission.extra_checks.is_empty() {
         let checks_heading = match mission.autonomy {
             AutonomyLevel::Autonomous => "### Mission Goals & Checks",
@@ -124,7 +168,24 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
-    // Active Focus Chips
+    // Out of Scope / Non-Goals
+    let non_goals: Vec<&str> = mission
+        .non_goals
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !non_goals.is_empty() {
+        out.push_str("### Out of Scope / Non-Goals\n\n");
+        for ng in non_goals {
+            let resolved = substitute_vars(ng, mission, repo);
+            out.push_str(&format!("- {resolved}\n"));
+        }
+        out.push('\n');
+    }
+
+    // Active Focus Chips (only emit Route hint when a matching active step exists in the squad)
     if !active_chips.is_empty() {
         let chips_heading = match mission.autonomy {
             AutonomyLevel::Autonomous => "### Suggested Focus Angles",
@@ -136,6 +197,7 @@ pub fn render_mission_markdown(
             let role_note = chip
                 .target_role_hint
                 .as_deref()
+                .filter(|hint| template_has_matching_active_role(template, &mission.disabled_step_ids, hint))
                 .map(|r| format!(" _(Route to: {r})_"))
                 .unwrap_or_default();
             out.push_str(&format!(
@@ -174,17 +236,23 @@ pub fn render_mission_markdown(
         if !r.tech_stack.is_empty() {
             out.push_str(&format!("- **Tech Stack:** {}\n", r.tech_stack.join(", ")));
         }
-        if !r.conventions.trim().is_empty() {
-            out.push_str(&format!(
-                "- **Conventions:**{}\n",
-                format_labeled_value(r.conventions.trim(), "  ")
-            ));
-        }
-        if !r.architecture_notes.trim().is_empty() {
-            out.push_str(&format!(
-                "- **Architecture:**{}\n",
-                format_labeled_value(r.architecture_notes.trim(), "  ")
-            ));
+        if r.has_agents_md {
+            out.push_str(
+                "- **Repo Instructions:** Read the repository's `AGENTS.md` / `CLAUDE.md` for full conventions and architecture notes (omitted here to avoid duplication).\n",
+            );
+        } else {
+            if !r.conventions.trim().is_empty() {
+                out.push_str(&format!(
+                    "- **Conventions:**{}\n",
+                    format_labeled_value(r.conventions.trim(), "  ")
+                ));
+            }
+            if !r.architecture_notes.trim().is_empty() {
+                out.push_str(&format!(
+                    "- **Architecture:**{}\n",
+                    format_labeled_value(r.architecture_notes.trim(), "  ")
+                ));
+            }
         }
         if !r.sensitive_paths.is_empty() {
             out.push_str(&format!(
@@ -196,23 +264,36 @@ pub fn render_mission_markdown(
                     .join(", ")
             ));
         }
-        out.push_str("\n### Verification Guidance\n\n");
-        if !r.verification_notes.trim().is_empty() {
-            let notes = r.verification_notes.trim();
-            if is_rich_block(notes) {
-                out.push_str(&format!(
-                    "{notes}\n\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n"
-                ));
+
+        if !r.environment_constraints.trim().is_empty() {
+            out.push_str("\n### Environment Constraints\n\n");
+            let env_notes = r.environment_constraints.trim();
+            if is_rich_block(env_notes) {
+                out.push_str(&format!("{env_notes}\n"));
             } else {
-                out.push_str(&format!(
-                    "- {notes}\n- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n"
-                ));
+                out.push_str(&format!("- {env_notes}\n"));
             }
-        } else if !r.commands.test.trim().is_empty()
+        }
+
+        out.push_str("\n### Verification Guidance\n\n");
+        let has_notes = !r.verification_notes.trim().is_empty();
+        let has_cmds = !r.commands.test.trim().is_empty()
             || !r.commands.lint.trim().is_empty()
             || !r.commands.typecheck.trim().is_empty()
-            || !r.commands.build.trim().is_empty()
-        {
+            || !r.commands.build.trim().is_empty();
+
+        if has_notes {
+            let notes = r.verification_notes.trim();
+            if is_rich_block(notes) {
+                out.push_str(&format!("{notes}\n"));
+            } else {
+                out.push_str(&format!("- {notes}\n"));
+            }
+        }
+        if has_cmds {
+            if has_notes {
+                out.push('\n');
+            }
             if !r.commands.test.trim().is_empty() {
                 out.push_str(&format!("- **Test:** `{}`\n", r.commands.test.trim()));
             }
@@ -225,7 +306,12 @@ pub fn render_mission_markdown(
             if !r.commands.build.trim().is_empty() {
                 out.push_str(&format!("- **Build:** `{}`\n", r.commands.build.trim()));
             }
-        } else {
+        }
+        if has_notes && !has_cmds {
+            out.push_str(
+                "- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n",
+            );
+        } else if !has_notes && !has_cmds {
             out.push_str("- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable).\n");
         }
         out.push('\n');
@@ -268,20 +354,22 @@ pub fn render_mission_markdown(
                         match (&step_model, &step_effort) {
                             (Some(model), Some(eff)) => {
                                 out.push_str(&format!(
-                                    "  - **Model & Effort:** `{model}` (effort: `{eff}`) _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
+                                    "  - **Model & Effort:** `{model}` · `{eff}`\n"
                                 ));
                             }
                             (Some(model), None) => {
-                                out.push_str(&format!(
-                                    "  - **Model:** `{model}` _(fall back to the harness's default model if unavailable; never higher than the model selected in this chat)_\n"
-                                ));
+                                out.push_str(&format!("  - **Model:** `{model}`\n"));
                             }
                             (None, Some(eff)) => {
-                                out.push_str(&format!(
-                                    "  - **Effort:** `{eff}` _(use the harness's default model; never higher than the model selected in this chat)_\n"
-                                ));
+                                out.push_str(&format!("  - **Effort:** `{eff}`\n"));
                             }
                             (None, None) => {}
+                        }
+                        if !step.owned_paths.trim().is_empty() {
+                            out.push_str(&format!(
+                                "  - **Owned Scope:** `{}`\n",
+                                substitute_vars(step.owned_paths.trim(), mission, repo)
+                            ));
                         }
                         if let Some(step_custom) =
                             mission.step_custom_instructions(tpl.id, step.id)
@@ -332,13 +420,26 @@ pub fn render_mission_markdown(
                         wave_kind.short_badge()
                     ));
 
+                    let parallel_writers = active_steps
+                        .iter()
+                        .filter(|s| s.can_edit_files)
+                        .count();
+                    if wave_kind == StageKind::Parallel && parallel_writers >= 2 {
+                        out.push_str(
+                            "> **Parallel Edit Isolation:** Multiple steps in this parallel wave can edit files. Assign disjoint file sets or separate git worktrees so edits never collide.\n\n",
+                        );
+                    }
+
                     for step in active_steps {
-                        let edit_perm = match (step.can_edit_files, mission.dispatch_style) {
-                            (true, _) => "Edit Allowed",
-                            (false, DispatchStyle::AutoFixAndVerify) => {
-                                "Read-Only Scout (or Auto-Fix if safe & scoped)"
+                        // Preserve strict separation: read-only steps stay read-only regardless of dispatch style.
+                        let edit_perm = if step.can_edit_files {
+                            if step.use_worktree {
+                                "Edit Allowed · Worktree Isolated"
+                            } else {
+                                "Edit Allowed"
                             }
-                            (false, _) => "Read-Only",
+                        } else {
+                            "Read-Only"
                         };
                         let step_name = if step.name.trim().is_empty() {
                             "Agent"
@@ -359,18 +460,20 @@ pub fn render_mission_markdown(
                         let (step_model, step_effort) =
                             super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
                         if let Some(model) = &step_model {
-                            out.push_str(&format!(
-                                "- **Model:** `{model}` _(if it does not exist or is unavailable in your harness, fall back to the harness's default model; never higher than the model selected in this chat)_\n"
-                            ));
+                            out.push_str(&format!("- **Model:** `{model}`\n"));
                         } else {
                             out.push_str(&format!(
-                                "- **Model Hint:** `{}` _(use the harness's default model; never higher than the model selected in this chat)_\n",
+                                "- **Model Hint:** `{}`\n",
                                 step.model_hint.directive_hint()
                             ));
                         }
                         if let Some(eff) = &step_effort {
+                            out.push_str(&format!("- **Effort:** `{eff}`\n"));
+                        }
+                        if !step.owned_paths.trim().is_empty() {
                             out.push_str(&format!(
-                                "- **Effort:** `{eff}` _(apply this effort/reasoning level, or the closest equivalent supported by your harness)_\n"
+                                "- **Owned Scope:** `{}`\n",
+                                substitute_vars(step.owned_paths.trim(), mission, repo)
                             ));
                         }
                         let resolved_objective = substitute_vars(&step.objective, mission, repo);
@@ -407,7 +510,13 @@ pub fn render_mission_markdown(
                             ));
                         }
 
-                        // Inject extra_checks into VerifierLoop steps (or the final wave if no explicit VerifierLoop exists)
+                        if step.stage_kind == StageKind::VerifierLoop {
+                            out.push_str(&format!(
+                                "- **Verification Rules:** Re-run checks fresh after the final edit and cite exact command output. Never skip or weaken tests or silence lints to force green. If still failing after {max_passes} pass(es), stop and report the root cause and remaining blockers.\n"
+                            ));
+                        }
+
+                        // Reference extra_checks in VerifierLoop (or final wave) without duplicating the checklist
                         let is_final_verifier_target = step.stage_kind == StageKind::VerifierLoop
                             || (!has_verifier_step && Some(*wave_num) == last_wave_num);
                         if is_final_verifier_target && !mission.extra_checks.is_empty() {
@@ -419,14 +528,9 @@ pub fn render_mission_markdown(
                                     "Mandatory Requirements & Checks to Verify"
                                 }
                             };
-                            out.push_str(&format!("- **{verifier_checks_label}:**\n"));
-                            for check in &mission.extra_checks {
-                                let resolved = substitute_vars(check.trim(), mission, repo);
-                                out.push_str(&format!(
-                                    "  - [ ] {}\n",
-                                    format_checklist_item_body(&resolved, "    ")
-                                ));
-                            }
+                            out.push_str(&format!(
+                                "- **{verifier_checks_label}:** Verify every item listed under _Requirements & Checks_ above with concrete evidence.\n"
+                            ));
                         }
                         out.push('\n');
                     }
@@ -445,7 +549,40 @@ pub fn render_mission_markdown(
         }
     }
 
+    if mission.include_report_instructions {
+        out.push_str("\n## Reporting Back to ShipDeck\n\n");
+        out.push_str("When finished, record your structured verdict and findings back into ShipDeck:\n\n");
+        out.push_str(&format!(
+            "```bash\nshipdeck report --mission {} --agent \"Lead Orchestrator\" --verdict approve \\\n  --summary \"Concise summary of results\" \\\n  --finding \"major|Short title|path/to/file.rs:42|Details\"\n```\n",
+            mission.id
+        ));
+        out.push_str(
+            "\n_(Verdicts: `approve`, `request_changes`, `comment`, `blocked`. Severities: `blocker`, `major`, `minor`, `nit`, `info`. Repeat `--finding` as needed.)_\n",
+        );
+    }
+
     out
+}
+
+fn template_has_matching_active_role(
+    template: Option<&OrchestrationTemplate>,
+    disabled_step_ids: &[uuid::Uuid],
+    hint: &str,
+) -> bool {
+    let Some(tpl) = template else {
+        return false;
+    };
+    let needle = hint.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    tpl.steps
+        .iter()
+        .filter(|s| !disabled_step_ids.contains(&s.id))
+        .any(|s| {
+            s.name.trim().eq_ignore_ascii_case(&needle)
+                || s.role.trim().eq_ignore_ascii_case(&needle)
+        })
 }
 
 fn is_rich_block(trimmed: &str) -> bool {

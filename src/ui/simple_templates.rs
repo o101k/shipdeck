@@ -1,7 +1,9 @@
 use egui::{Color32, Margin, RichText, ScrollArea, Ui};
 use uuid::Uuid;
 
+use crate::compiler::{render_claude_skill, render_claude_subagents};
 use crate::model::{OrchestrationTemplate, SubagentBlueprint};
+use crate::presets::starter_templates_catalog;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -60,6 +62,7 @@ impl SimpleTemplatesState {
 pub struct SimpleTemplatesActions {
     pub dirty: bool,
     pub toast: Option<(String, Color32)>,
+    pub copy_text: Option<String>,
     pub back_to_pr: bool,
     pub request_delete: Option<DeleteRequest>,
 }
@@ -69,6 +72,7 @@ impl SimpleTemplatesActions {
         Self {
             dirty: false,
             toast: None,
+            copy_text: None,
             back_to_pr: false,
             request_delete: None,
         }
@@ -130,6 +134,20 @@ pub fn render_simple_templates(
                 request_focus_slot(ui.ctx(), FOCUS_SLOT_TPL_NAME);
                 actions.dirty = true;
                 actions.toast = Some(("Template created".to_string(), tokens.accent_mint));
+            }
+
+            if !data.templates.is_empty()
+                && let Some(starter) =
+                    render_starter_squad_menu(ui, tokens, "templates_header_starter_menu")
+            {
+                let id = starter.id;
+                let name = starter.name.clone();
+                data.templates.push(starter);
+                state.selected_template_id = Some(id);
+                state.expanded_step_id = None;
+                state.directive_open = false;
+                actions.dirty = true;
+                actions.toast = Some((format!("Imported '{name}'"), tokens.accent_mint));
             }
 
             if let Some(sel_id) = state.selected_template_id
@@ -202,25 +220,41 @@ pub fn render_simple_templates(
                     .color(tokens.text_secondary),
                 );
                 ui.add_space(14.0);
-                let new_resp = ui.add(
-                    StyledButton::new(tokens, "+ New Template", ButtonTone::Primary)
-                        .font_size(13.0)
-                        .strong()
-                        .corner_radius(9)
-                        .min_size(egui::vec2(148.0, 36.0)),
-                );
-                claim_form_entry_focus(ui, &new_resp);
-                if new_resp.clicked() {
-                    let tpl = make_blank_template();
-                    let id = tpl.id;
-                    data.templates.push(tpl);
-                    state.selected_template_id = Some(id);
-                    state.expanded_step_id = None;
-                    state.directive_open = false;
-                    request_focus_slot(ui.ctx(), FOCUS_SLOT_TPL_NAME);
-                    actions.dirty = true;
-                    actions.toast = Some(("Template created".to_string(), tokens.accent_mint));
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let new_resp = ui.add(
+                        StyledButton::new(tokens, "+ New Template", ButtonTone::Primary)
+                            .font_size(13.0)
+                            .strong()
+                            .corner_radius(9)
+                            .min_size(egui::vec2(148.0, 36.0)),
+                    );
+                    claim_form_entry_focus(ui, &new_resp);
+                    if new_resp.clicked() {
+                        let tpl = make_blank_template();
+                        let id = tpl.id;
+                        data.templates.push(tpl);
+                        state.selected_template_id = Some(id);
+                        state.expanded_step_id = None;
+                        state.directive_open = false;
+                        request_focus_slot(ui.ctx(), FOCUS_SLOT_TPL_NAME);
+                        actions.dirty = true;
+                        actions.toast = Some(("Template created".to_string(), tokens.accent_mint));
+                    }
+
+                    if let Some(starter) =
+                        render_starter_squad_menu(ui, tokens, "templates_empty_starter_menu")
+                    {
+                        let id = starter.id;
+                        let name = starter.name.clone();
+                        data.templates.push(starter);
+                        state.selected_template_id = Some(id);
+                        state.expanded_step_id = None;
+                        state.directive_open = false;
+                        actions.dirty = true;
+                        actions.toast = Some((format!("Imported '{name}'"), tokens.accent_mint));
+                    }
+                });
             });
             ui.add_space(18.0);
         });
@@ -459,6 +493,98 @@ pub fn render_simple_templates(
                             }
                         }
 
+                        // Harness export menu (Claude Skill / Claude Subagents)
+                        let export_btn_id = ui.make_persistent_id(("tpl_harness_export", sel_id));
+                        let export_popup_id = export_btn_id.with("popup");
+                        let export_open = egui::Popup::is_id_open(ui.ctx(), export_popup_id);
+                        let export_resp = ui.add(
+                            StyledButton::new(tokens, "Export Harness", ButtonTone::Secondary)
+                                .id(export_btn_id)
+                                .font_size(11.5)
+                                .selected(export_open)
+                                .disclosure_chevron(export_open)
+                                .corner_radius(7),
+                        );
+                        egui::Popup::menu(&export_resp)
+                            .id(export_popup_id)
+                            .show(|ui| {
+                                if ui.button("Copy Claude Skill (SKILL.md)").clicked() {
+                                    let (rel, content) = render_claude_skill(tpl, None);
+                                    actions.copy_text = Some(content);
+                                    actions.toast = Some((
+                                        format!("Copied {rel}"),
+                                        tokens.accent_mint,
+                                    ));
+                                    ui.close();
+                                }
+                                if ui.button("Save Claude Skill to Folder...").clicked()
+                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    let (rel, content) = render_claude_skill(tpl, None);
+                                    let full = dir.join(&rel);
+                                    let res = full
+                                        .parent()
+                                        .map(std::fs::create_dir_all)
+                                        .transpose()
+                                        .and_then(|_| std::fs::write(&full, content.as_bytes()));
+                                    match res {
+                                        Ok(()) => {
+                                            actions.toast = Some((
+                                                format!("Saved {}", full.display()),
+                                                tokens.accent_mint,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            actions.toast = Some((
+                                                format!("Export failed: {err}"),
+                                                tokens.accent_coral,
+                                            ));
+                                        }
+                                    }
+                                    ui.close();
+                                }
+                                if !tpl.steps.is_empty()
+                                    && ui
+                                        .button("Save Claude Subagents (.claude/agents/)...")
+                                        .clicked()
+                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    let files = render_claude_subagents(tpl, None);
+                                    let mut err_msg = None;
+                                    for (rel, content) in &files {
+                                        let full = dir.join(rel);
+                                        if let Some(parent) = full.parent()
+                                            && let Err(e) = std::fs::create_dir_all(parent)
+                                        {
+                                            err_msg = Some(e.to_string());
+                                            break;
+                                        }
+                                        if let Err(e) = std::fs::write(&full, content.as_bytes()) {
+                                            err_msg = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                    match err_msg {
+                                        None => {
+                                            actions.toast = Some((
+                                                format!(
+                                                    "Saved {} subagent file(s) under .claude/agents/",
+                                                    files.len()
+                                                ),
+                                                tokens.accent_mint,
+                                            ));
+                                        }
+                                        Some(err) => {
+                                            actions.toast = Some((
+                                                format!("Export failed: {err}"),
+                                                tokens.accent_coral,
+                                            ));
+                                        }
+                                    }
+                                    ui.close();
+                                }
+                            });
+
                         // Delete Template button on the right (allowed down to 0)
                         right_aligned_horizontal(ui, "templates_delete_actions", |ui| {
                             let del_resp = ui.add(
@@ -497,4 +623,43 @@ pub fn render_simple_templates(
         });
 
     actions
+}
+
+fn render_starter_squad_menu(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id_salt: &str,
+) -> Option<OrchestrationTemplate> {
+    let mut chosen = None;
+    let btn_id = ui.make_persistent_id(id_salt);
+    let popup_id = btn_id.with("popup");
+    let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let resp = ui.add(
+        StyledButton::new(
+            tokens,
+            "+ Starter Squad",
+            ButtonTone::SoftAccent(tokens.accent_sky),
+        )
+        .id(btn_id)
+        .font_size(12.0)
+        .strong()
+        .selected(is_open)
+        .disclosure_chevron(is_open)
+        .corner_radius(8)
+        .min_size(egui::vec2(128.0, 32.0)),
+    );
+    egui::Popup::menu(&resp).id(popup_id).show(|ui| {
+        for starter in starter_templates_catalog() {
+            let label = format!("{} ({} agents)", starter.name, starter.steps.len());
+            if ui
+                .button(label)
+                .on_hover_text(&starter.description)
+                .clicked()
+            {
+                chosen = Some(starter);
+                ui.close();
+            }
+        }
+    });
+    chosen
 }

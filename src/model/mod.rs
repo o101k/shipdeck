@@ -13,7 +13,7 @@ pub use mission::{
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
 pub use squad::{
     OrchestrationTemplate, ResolvedHarnessModel, SubagentBlueprint, SubagentStep,
-    format_model_effort_summary, resolve_model_for_harness,
+    format_model_effort_summary, parallel_write_conflict_waves, resolve_model_for_harness,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

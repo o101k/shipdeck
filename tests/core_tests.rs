@@ -4,13 +4,18 @@ use std::path::PathBuf;
 use jiff::{Timestamp, ZonedDateTime, civil::Date};
 use uuid::Uuid;
 
-use shipdeck::compiler::{compile_mission, render_agents_md};
-use shipdeck::model::{
-    AutonomyLevel, DispatchStyle, Mission, MissionMode, MissionStatus, ModelHint,
-    OrchestrationTemplate, RepoCommands, RepoProfile, RepoVar, StageKind, SubagentBlueprint,
-    SubagentStep, ThemeMode,
+use shipdeck::compiler::{
+    AgentsMdOptions, compile_mission, render_agents_md, render_agents_md_with_options,
+    render_claude_skill, render_claude_subagents, render_cursor_rule,
 };
-use shipdeck::presets::{focus_chips_catalog, seed_initial_data};
+use shipdeck::model::{
+    AutonomyLevel, DispatchStyle, FindingSeverity, Mission, MissionMode, MissionStatus, ModelHint,
+    OrchestrationTemplate, RepoCommands, RepoProfile, RepoVar, ReportVerdict, StageKind,
+    SubagentBlueprint, SubagentStep, ThemeMode, parallel_write_conflict_waves,
+};
+use shipdeck::presets::{focus_chips_catalog, seed_initial_data, starter_templates_catalog};
+use shipdeck::repo_inspect::inspect_local_repo;
+use shipdeck::report_cli::run_report_command;
 use shipdeck::storage::mission_writer::mission_filename;
 use shipdeck::storage::{
     AppData, StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
@@ -53,6 +58,7 @@ fn sample_step(name: &str, role: &str, badge: &str, wave: u8, stage_kind: StageK
         guardrails: "Verify directly in source.".to_string(),
         can_edit_files: false,
         max_iterations: 1,
+        ..Default::default()
     }
 }
 
@@ -85,6 +91,7 @@ fn sample_rust_repo(default_template_id: Option<Uuid>) -> RepoProfile {
         ],
         default_template_id,
         is_sample: false,
+        ..Default::default()
     }
 }
 
@@ -237,8 +244,6 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     let expected_path_str = compiled.mission_file_path.display().to_string();
     assert!(compiled.one_liner.contains(&expected_path_str));
     assert!(compiled.one_liner.contains("Strict Verifier"));
-    assert!(compiled.approx_words_one_liner > 5);
-    assert!(compiled.approx_tokens_full > 50);
 
     // Built-in & custom vars substituted everywhere, including plain-English Verification Guidance
     assert!(compiled.mission_md.contains("acme-api-rust"));
@@ -276,8 +281,23 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     );
     assert!(!compiled.mission_md.contains("(Mandatory)"));
 
-    // Full prompt respects dispatch style
-    assert!(compiled.full_prompt.contains("OPERATING MODE: STRICT VERIFIER"));
+    // Full prompt carries dispatch style without duplicating the Orchestrator & Model Policy
+    assert!(compiled.full_prompt.contains("Strict Verifier"));
+    assert_eq!(
+        compiled
+            .full_prompt
+            .matches("Orchestrator & Model Policy")
+            .count(),
+        1
+    );
+    assert_eq!(
+        compiled
+            .mission_md
+            .matches("Verify Stripe signature check precedes JSON decode.")
+            .count(),
+        1,
+        "extra_checks should be emitted once instead of duplicated under the verifier wave"
+    );
 
     // Test Concise & AutoFixAndVerify styles in one-liner
     let mut concise_mission = mission.clone();
@@ -910,4 +930,221 @@ fn storage_clear_all_data_wipes_all_shipdeck_state_and_starts_fresh() {
     assert!(fresh.templates.is_empty());
     assert!(fresh.blueprints.is_empty());
     assert!(fresh.missions.is_empty());
+}
+
+#[test]
+fn agent_best_practices_compiler_harness_exports_inspector_and_report_loop() {
+    let tmp = TempDir::new("agent_best_practices");
+    let now: Timestamp = "2026-12-08T12:00:00Z".parse().unwrap();
+
+    // 1. Starter squads catalog is opt-in and generates fresh UUIDs
+    let starters = starter_templates_catalog();
+    assert_eq!(starters.len(), 4);
+    assert!(seed_initial_data().templates.is_empty());
+
+    // 2. Build a repo with both notes + commands, env constraints, and has_agents_md
+    let mut tpl = starters[0].clone(); // Plan, Implement & Independent Verify
+    // Add a second parallel writer in Wave 2 to test parallel write-conflict detection
+    let mut second_writer = SubagentStep {
+        name: "UI Implementer".to_string(),
+        role: "Frontend Writer".to_string(),
+        badge_code: "UI".to_string(),
+        wave: 2,
+        stage_kind: StageKind::Parallel,
+        can_edit_files: true,
+        ..Default::default()
+    };
+    tpl.steps[1].stage_kind = StageKind::Parallel;
+    tpl.steps.insert(2, second_writer.clone());
+    assert_eq!(parallel_write_conflict_waves(&tpl.steps, &[]), vec![2]);
+
+    // Isolating both writers clears the conflict warning
+    tpl.steps[1].owned_paths = "src/compiler/".to_string();
+    tpl.steps[2].use_worktree = true;
+    assert!(parallel_write_conflict_waves(&tpl.steps, &[]).is_empty());
+
+    // Keep second_writer referenced cleanly
+    second_writer.use_worktree = true;
+    assert!(second_writer.use_worktree);
+
+    let mut repo = sample_rust_repo(Some(tpl.id));
+    repo.has_agents_md = true;
+    repo.environment_constraints =
+        "Do not run local builds or tests; push and verify via GitHub Actions CI.".to_string();
+    repo.commands = RepoCommands {
+        test: "cargo test --locked".to_string(),
+        lint: "cargo clippy --all-targets --locked -- -D warnings".to_string(),
+        build: String::new(),
+        typecheck: String::new(),
+    };
+
+    let mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Harden compiler prompt output".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(tpl.id),
+        active_chip_ids: vec!["security-scan".into()], // no Security & Auth Auditor in this squad
+        extra_checks: vec!["Preserve TOML backwards compatibility.".to_string()],
+        non_goals: vec!["Do not change Cargo.toml dependencies.".to_string()],
+        reference_files: vec!["src/compiler/mission_md.rs".to_string()],
+        plan_before_editing: true,
+        include_report_instructions: true,
+        dispatch_style: DispatchStyle::AutoFixAndVerify,
+        ..Default::default()
+    };
+
+    let compiled = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(&tpl),
+        &focus_chips_catalog(),
+        &tmp.path,
+        now,
+    );
+
+    // Policy stated once, not repeated per step
+    assert_eq!(
+        compiled
+            .mission_md
+            .matches("fall back to the harness's default model")
+            .count(),
+        1
+    );
+    assert!(compiled.mission_md.contains("### Starting Files & Entrypoints"));
+    assert!(compiled.mission_md.contains("`src/compiler/mission_md.rs`"));
+    assert!(compiled.mission_md.contains("### Out of Scope / Non-Goals"));
+    assert!(compiled.mission_md.contains("Do not change Cargo.toml dependencies."));
+    assert!(compiled.mission_md.contains("Present a concise plan and wait for confirmation"));
+    assert!(compiled.mission_md.contains("Subagent Handoffs"));
+    assert!(compiled.mission_md.contains("Parallel Edit Isolation"));
+    assert!(compiled.mission_md.contains("Owned Scope"));
+    assert!(compiled.mission_md.contains("Worktree Isolated"));
+    // Strict read-only separation preserved even under AutoFixAndVerify
+    assert!(compiled.mission_md.contains("#### Final Gate Verifier (`Independent Reviewer & Gate` | Read-Only |"));
+    assert!(compiled.mission_md.contains("Never skip or weaken tests"));
+    // Focus chip omits phantom role hint when no matching active step exists
+    assert!(!compiled.mission_md.contains("Route to: Security & Auth Auditor"));
+    // has_agents_md omits repeated conventions; emits both notes + commands + env constraints
+    assert!(compiled.mission_md.contains("omitted here to avoid duplication"));
+    assert!(!compiled.mission_md.contains("Use typed domain errors with thiserror"));
+    assert!(compiled.mission_md.contains("### Environment Constraints"));
+    assert!(compiled.mission_md.contains("cargo test --locked"));
+    assert!(compiled.mission_md.contains("## Reporting Back to ShipDeck"));
+    assert!(compiled.mission_md.contains(&mission.id.to_string()));
+    assert!(compiled.one_liner.contains("Plan first"));
+
+    // 3. Lean AGENTS.md vs squad-included, plus Claude & Cursor exports
+    let lean_agents = render_agents_md_with_options(
+        &repo,
+        Some(&tpl),
+        AgentsMdOptions {
+            include_default_squad: false,
+        },
+    );
+    assert!(!lean_agents.contains("## Default Subagent Squad"));
+    assert!(lean_agents.contains("## Environment Constraints"));
+    assert!(lean_agents.contains("cargo test --locked"));
+
+    let claude_agents = render_claude_subagents(&tpl, Some(&repo));
+    assert_eq!(claude_agents.len(), tpl.steps.len());
+    assert!(claude_agents[0].0.starts_with(".claude/agents/"));
+    assert!(claude_agents[0].1.contains("tools: Read, Grep, Glob, Bash"));
+    assert!(claude_agents[1].1.contains("tools: Read, Grep, Glob, Edit, Write, Bash"));
+
+    let (skill_path, skill_md) = render_claude_skill(&tpl, Some(&repo));
+    assert_eq!(skill_path, ".claude/skills/plan-implement-verify/SKILL.md");
+    assert!(skill_md.contains("name: plan-implement-verify"));
+
+    let (cursor_path, cursor_mdc) = render_cursor_rule(&repo, Some(&tpl), false);
+    assert_eq!(cursor_path, ".cursor/rules/acme-api-rust.mdc");
+    assert!(cursor_mdc.contains("alwaysApply: true"));
+    assert!(!cursor_mdc.contains("## Default Subagent Squad"));
+
+    // 4. Read-only local repo inspector
+    let fake_repo = TempDir::new("fake_repo");
+    fs::create_dir_all(fake_repo.path.join(".git/refs/remotes/origin")).unwrap();
+    fs::write(
+        fake_repo.path.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/main\n",
+    )
+    .unwrap();
+    fs::write(fake_repo.path.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    fs::write(fake_repo.path.join("AGENTS.md"), "# AGENTS\n").unwrap();
+    fs::create_dir_all(fake_repo.path.join(".github/workflows")).unwrap();
+    fs::write(fake_repo.path.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+
+    let inspected = inspect_local_repo(&fake_repo.path).expect("inspect local repo");
+    assert_eq!(inspected.default_base_branch.as_deref(), Some("main"));
+    assert!(inspected.has_agents_md);
+    assert!(inspected.tech_stack.iter().any(|t| t == "Rust"));
+    assert_eq!(inspected.commands.test, "cargo test");
+    assert_eq!(inspected.ci_workflows, vec![".github/workflows/ci.yml"]);
+
+    let mut empty_repo = RepoProfile::default();
+    let applied = inspected.apply_to_repo(&mut empty_repo);
+    assert!(!applied.is_empty());
+    assert!(empty_repo.has_agents_md);
+    assert_eq!(empty_repo.default_base_branch, "main");
+
+    // 5. CLI report command + report-inbox ingestion + follow-up fix mission
+    let store_dir = TempDir::new("report_loop");
+    let storage = StorageManager::with_root(&store_dir.path);
+    storage.save_missions(std::slice::from_ref(&mission)).unwrap();
+
+    let cli_args: Vec<String> = [
+        "--mission",
+        &mission.id.to_string()[..8],
+        "--agent",
+        "Final Gate Verifier",
+        "--verdict",
+        "request_changes",
+        "--summary",
+        "Found 1 major issue in compiler output",
+        "--finding",
+        "major|Missing escape|src/compiler/harness_export.rs:210|Quote colons in YAML",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let cli_msg = run_report_command(&storage, &cli_args).expect("run report CLI");
+    assert!(cli_msg.contains("Request Changes"));
+
+    let mut reloaded = storage.load_missions().expect("reload missions");
+    assert_eq!(reloaded[0].status, MissionStatus::Reviewing);
+    assert_eq!(reloaded[0].reports.len(), 1);
+    assert_eq!(reloaded[0].reports[0].verdict, ReportVerdict::RequestChanges);
+    assert_eq!(reloaded[0].reports[0].findings[0].severity, FindingSeverity::Major);
+    assert_eq!(
+        reloaded[0].reports[0].findings[0].file.as_deref(),
+        Some("src/compiler/harness_export.rs")
+    );
+    assert_eq!(reloaded[0].reports[0].findings[0].line, Some(210));
+
+    // Drop a TOML file in report-inbox/ and confirm automatic ingestion + file removal
+    fs::create_dir_all(storage.report_inbox_dir()).unwrap();
+    let inbox_file = storage.report_inbox_dir().join("001-verifier.toml");
+    fs::write(
+        &inbox_file,
+        format!(
+            "mission_id = \"{}\"\nagent = \"Security Auditor\"\nverdict = \"approve\"\nsummary = \"All clear\"\n",
+            mission.id
+        ),
+    )
+    .unwrap();
+    let ingested = storage.ingest_report_inbox(&mut reloaded);
+    assert_eq!(ingested, 1);
+    assert!(!inbox_file.exists());
+    assert_eq!(reloaded[0].reports.len(), 2);
+
+    // Create follow-up fix mission from the first report's findings
+    let fix_mission = reloaded[0].from_report_findings(&reloaded[0].reports[0], &[tpl]);
+    assert!(fix_mission.title.starts_with("Fix:"));
+    assert_eq!(fix_mission.dispatch_style, DispatchStyle::AutoFixAndVerify);
+    assert!(fix_mission.extra_checks[0].contains("Missing escape"));
+    assert!(
+        fix_mission
+            .reference_files
+            .iter()
+            .any(|f| f == "src/compiler/harness_export.rs")
+    );
 }

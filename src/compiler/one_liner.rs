@@ -53,12 +53,18 @@ pub fn render_one_liner(
     if let Some(wt) = &mission.worktree_path {
         extras.push(format!("Worktree: {}", wt.display()));
     }
+    if mission.plan_before_editing {
+        extras.push("Plan first".to_string());
+    }
     if !active_chips.is_empty() {
         let chip_names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
         extras.push(format!("Focus: {}", chip_names.join(", ")));
     }
     if !mission.extra_checks.is_empty() {
         extras.push(format!("Requirements: {}", mission.extra_checks.len()));
+    }
+    if !mission.non_goals.is_empty() {
+        extras.push(format!("Non-goals: {}", mission.non_goals.len()));
     }
     if let Some(tpl) = template {
         let custom_steps = mission.customized_step_count(tpl);
@@ -73,7 +79,7 @@ pub fn render_one_liner(
         format!(" [{}]", extras.join(" | "))
     };
 
-    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat; no subagent model should be higher than the model selected in this chat (fall back to the harness's default model if a requested model does not exist).";
+    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat and follow the mission brief's model/escalation policy.";
 
     let raw = match mission.autonomy {
         AutonomyLevel::Autonomous => {

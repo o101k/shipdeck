@@ -6,6 +6,8 @@ pub mod menu_bar;
 pub mod model;
 pub mod ports;
 pub mod presets;
+pub mod repo_inspect;
+pub mod report_cli;
 pub mod storage;
 pub mod ui;
 
