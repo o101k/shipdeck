@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,24 @@ pub struct Mission {
     pub base_branch: String,
     #[serde(default)]
     pub worktree_path: Option<PathBuf>,
+    /// Optional local repository folder explicitly attached to this mission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_repo_path: Option<PathBuf>,
+    /// Human-friendly repository/folder name for `attached_repo_path`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub attached_repo_name: String,
+    /// Detected agent instruction files in the attached workspace (e.g. `AGENTS.md`, `CLAUDE.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_agents_files: Vec<String>,
+    /// Detected tech stack tags from the attached workspace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_tech_stack: Vec<String>,
+    /// Detected CI workflow paths in the attached workspace (e.g. `.github/workflows/ci.yml`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_ci_workflows: Vec<String>,
+    /// True when the selected checkout for this mission is a detached HEAD commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attached_is_detached: bool,
     pub repo_id: Option<Uuid>,
     pub template_id: Option<Uuid>,
     pub status: MissionStatus,
@@ -159,6 +177,12 @@ impl Default for Mission {
             branch: String::new(),
             base_branch: String::new(),
             worktree_path: None,
+            attached_repo_path: None,
+            attached_repo_name: String::new(),
+            attached_agents_files: Vec::new(),
+            attached_tech_stack: Vec::new(),
+            attached_ci_workflows: Vec::new(),
+            attached_is_detached: false,
             repo_id: None,
             template_id: None,
             status: MissionStatus::Queued,
@@ -189,6 +213,89 @@ impl Mission {
     /// Returns true when this PR uses self-contained Fast Mode (no saved repo or template links).
     pub fn is_fast_mode(&self) -> bool {
         self.mode.is_fast()
+    }
+
+    /// Returns true when a local repository folder (or worktree) is attached to this mission.
+    pub fn has_attached_local_repo(&self) -> bool {
+        self.attached_repo_path.is_some() || self.worktree_path.is_some()
+    }
+
+    /// Returns the human-friendly name of the attached local repository or folder, if any.
+    pub fn attached_repo_display_name(&self) -> Option<&str> {
+        let trimmed = self.attached_repo_name.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+        self.attached_repo_path
+            .as_deref()
+            .or(self.worktree_path.as_deref())
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Returns the effective working directory path on disk for this mission, preferring
+    /// `worktree_path`, then `attached_repo_path`, then `repo.local_path`.
+    pub fn effective_working_dir<'a>(&'a self, repo: Option<&'a RepoProfile>) -> Option<&'a Path> {
+        self.worktree_path
+            .as_deref()
+            .or(self.attached_repo_path.as_deref())
+            .or_else(|| repo.and_then(|r| r.local_path.as_deref()))
+    }
+
+    /// Returns a compact `(badge, label)` summary for sidebar display when a local repo is attached:
+    /// - `("WT", "<branch or folder>")` when targeting a linked git worktree
+    /// - `("GIT", "<branch>")` when targeting the main checkout's current branch
+    /// - `("DIR", "<folder>")` when targeting a non-git folder or unpinned directory
+    pub fn attached_target_badge_and_label(&self) -> Option<(&'static str, String)> {
+        if !self.has_attached_local_repo() {
+            return None;
+        }
+        let branch = self.branch.trim();
+        if let Some(wt) = &self.worktree_path {
+            let label = if !branch.is_empty() {
+                if self.attached_is_detached {
+                    format!("detached @ {branch}")
+                } else {
+                    branch.to_string()
+                }
+            } else {
+                wt.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "worktree".to_string())
+            };
+            return Some(("WT", label));
+        }
+        if !branch.is_empty() {
+            let label = if self.attached_is_detached {
+                format!("detached @ {branch}")
+            } else {
+                branch.to_string()
+            };
+            return Some(("GIT", label));
+        }
+        let folder = self
+            .attached_repo_display_name()
+            .unwrap_or("Local folder")
+            .to_string();
+        Some(("DIR", folder))
+    }
+
+    /// Detaches any local repo folder and clears its detected branch/worktree metadata.
+    pub fn clear_attached_local_repo(&mut self) {
+        self.attached_repo_path = None;
+        self.attached_repo_name.clear();
+        self.worktree_path = None;
+        self.branch.clear();
+        self.base_branch.clear();
+        self.attached_agents_files.clear();
+        self.attached_tech_stack.clear();
+        self.attached_ci_workflows.clear();
+        self.attached_is_detached = false;
     }
 
     /// Returns true if this mission has inline Fast Mode repo/project context filled in.
@@ -368,6 +475,12 @@ impl Mission {
             branch: self.branch.clone(),
             base_branch: self.base_branch.clone(),
             worktree_path: self.worktree_path.clone(),
+            attached_repo_path: self.attached_repo_path.clone(),
+            attached_repo_name: self.attached_repo_name.clone(),
+            attached_agents_files: self.attached_agents_files.clone(),
+            attached_tech_stack: self.attached_tech_stack.clone(),
+            attached_ci_workflows: self.attached_ci_workflows.clone(),
+            attached_is_detached: self.attached_is_detached,
             repo_id: self.repo_id,
             template_id,
             status: MissionStatus::Queued,
@@ -778,6 +891,9 @@ impl Mission {
         }
         if !self.branch.trim().is_empty() {
             return self.branch.trim().to_string();
+        }
+        if let Some(attached_name) = self.attached_repo_display_name() {
+            return format!("{attached_name} Mission");
         }
         fallback.to_string()
     }
