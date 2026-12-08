@@ -1364,7 +1364,7 @@ fn local_repo_worktree_detection_prompt_compilation_and_toml_compat() {
 schema_version = 1
 
 [data]
-missions = [
+items = [
   { id = "00000001-0000-4000-8000-000000000099", title = "Legacy Mission", pr_ref = "", branch = "feat/old", base_branch = "main", status = "Queued", active_chip_ids = [], disabled_step_ids = [], extra_checks = [], dispatch_style = "Concise", notes = "", created_at = "2026-11-01T10:00:00Z" }
 ]
 "#;
