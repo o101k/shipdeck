@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::model::{FocusChip, Mission, OrchestrationTemplate, RepoProfile, SubagentStep};
 use crate::presets::focus_chips_catalog;
-use crate::storage::mission_writer::mission_filename;
+use crate::storage::mission_writer::{mission_filename, sanitize_slug_segment};
 
 pub mod agents_md;
 pub mod full_prompt;
@@ -119,11 +119,24 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
     let repo_name = repo
         .map(|r| r.name.as_str())
         .filter(|s| !s.is_empty())
+        .or_else(|| mission.attached_repo_display_name())
         .unwrap_or("target-repo");
-    let repo_slug = repo
-        .map(|r| r.slug.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("target-repo");
+    let attached_slug;
+    let repo_slug = match repo.map(|r| r.slug.as_str()).filter(|s| !s.is_empty()) {
+        Some(slug) => slug,
+        None => {
+            if let Some(attached_name) = mission.attached_repo_display_name() {
+                attached_slug = sanitize_slug_segment(attached_name);
+                if attached_slug.is_empty() {
+                    "target-repo"
+                } else {
+                    attached_slug.as_str()
+                }
+            } else {
+                "target-repo"
+            }
+        }
+    };
     let branch = if mission.branch.trim().is_empty() {
         "the current branch"
     } else {
@@ -142,9 +155,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         mission.pr_ref.trim()
     };
     let worktree_path = mission
-        .worktree_path
-        .as_ref()
-        .or_else(|| repo.and_then(|r| r.local_path.as_ref()))
+        .effective_working_dir(repo)
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "the current working directory".to_string());
 

@@ -14,7 +14,7 @@ use shipdeck::model::{
     SubagentBlueprint, SubagentStep, ThemeMode, parallel_write_conflict_waves,
 };
 use shipdeck::presets::{focus_chips_catalog, seed_initial_data, starter_templates_catalog};
-use shipdeck::repo_inspect::inspect_local_repo;
+use shipdeck::repo_inspect::{inspect_git_workspace, inspect_local_repo};
 use shipdeck::report_cli::run_report_command;
 use shipdeck::storage::mission_writer::mission_filename;
 use shipdeck::storage::{
@@ -1147,4 +1147,236 @@ fn agent_best_practices_compiler_harness_exports_inspector_and_report_loop() {
             .iter()
             .any(|f| f == "src/compiler/harness_export.rs")
     );
+}
+
+#[test]
+fn local_repo_worktree_detection_prompt_compilation_and_toml_compat() {
+    let root_tmp = TempDir::new("git_workspace_root");
+    let main_repo = root_tmp.path.join("demo-repo");
+    let wt_feature = root_tmp.path.join("wt-feature");
+    let wt_detached = root_tmp.path.join("wt-detached");
+    let wt_pruned = root_tmp.path.join("wt-pruned-missing");
+    let nested_subdir = main_repo.join("src/nested");
+
+    // Create main checkout (.git directory + refs/remotes/origin/HEAD + HEAD -> main)
+    fs::create_dir_all(main_repo.join(".git/refs/remotes/origin")).unwrap();
+    fs::create_dir_all(main_repo.join(".git/refs/heads")).unwrap();
+    fs::create_dir_all(&nested_subdir).unwrap();
+    fs::write(main_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(
+        main_repo.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/main\n",
+    )
+    .unwrap();
+    fs::write(main_repo.join("Cargo.toml"), "[package]\nname = \"demo-repo\"\n").unwrap();
+    fs::write(main_repo.join("AGENTS.md"), "# Agent Rules\n").unwrap();
+    fs::create_dir_all(main_repo.join(".github/workflows")).unwrap();
+    fs::write(main_repo.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+
+    // Linked worktree 1: named feature branch
+    let wt1_admin = main_repo.join(".git/worktrees/feat-payments");
+    fs::create_dir_all(&wt1_admin).unwrap();
+    fs::create_dir_all(&wt_feature).unwrap();
+    fs::write(wt_feature.join(".git"), format!("gitdir: {}\n", wt1_admin.display())).unwrap();
+    fs::write(wt1_admin.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        wt1_admin.join("gitdir"),
+        format!("{}\n", wt_feature.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(wt1_admin.join("HEAD"), "ref: refs/heads/feat/payments\n").unwrap();
+    fs::write(wt_feature.join("Cargo.toml"), "[package]\nname = \"demo-repo\"\n").unwrap();
+    fs::write(wt_feature.join("AGENTS.md"), "# Agent Rules\n").unwrap();
+    fs::create_dir_all(wt_feature.join(".github/workflows")).unwrap();
+    fs::write(wt_feature.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+
+    // Linked worktree 2: detached HEAD
+    let wt2_admin = main_repo.join(".git/worktrees/detached-exp");
+    fs::create_dir_all(&wt2_admin).unwrap();
+    fs::create_dir_all(&wt_detached).unwrap();
+    fs::write(wt_detached.join(".git"), format!("gitdir: {}\n", wt2_admin.display())).unwrap();
+    fs::write(wt2_admin.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        wt2_admin.join("gitdir"),
+        format!("{}\n", wt_detached.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(
+        wt2_admin.join("HEAD"),
+        "abc1234567890abcdef1234567890abcdef12345\n",
+    )
+    .unwrap();
+
+    // Stale/pruned worktree entry pointing to non-existent directory (must be ignored)
+    let wt3_admin = main_repo.join(".git/worktrees/stale-gone");
+    fs::create_dir_all(&wt3_admin).unwrap();
+    fs::write(wt3_admin.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        wt3_admin.join("gitdir"),
+        format!("{}\n", wt_pruned.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(wt3_admin.join("HEAD"), "ref: refs/heads/stale/deleted\n").unwrap();
+
+    // 1. Inspect from main repo root
+    let from_main = inspect_git_workspace(&main_repo).expect("inspect main repo");
+    assert!(from_main.is_git_repo);
+    assert_eq!(from_main.repo_name, "demo-repo");
+    assert_eq!(from_main.default_base_branch.as_deref(), Some("main"));
+    assert_eq!(from_main.worktrees.len(), 3);
+    assert!(from_main.worktrees[0].is_main);
+    assert_eq!(from_main.worktrees[0].branch.as_deref(), Some("main"));
+    assert_eq!(from_main.attached_checkout_idx, Some(0));
+
+    // 2. Inspect directly from a linked worktree folder -> resolves main repo name & pre-selects that worktree
+    let from_wt = inspect_git_workspace(&wt_feature).expect("inspect linked worktree");
+    assert!(from_wt.is_git_repo);
+    assert_eq!(from_wt.repo_name, "demo-repo");
+    assert_eq!(from_wt.worktrees.len(), 3);
+    let default_wt = from_wt.default_checkout().expect("default checkout");
+    assert!(!default_wt.is_main);
+    assert_eq!(default_wt.branch.as_deref(), Some("feat/payments"));
+
+    // 3. Inspect from a nested subfolder inside the main repo
+    let from_sub = inspect_git_workspace(&nested_subdir).expect("inspect nested subdir");
+    assert!(from_sub.is_git_repo);
+    assert_eq!(from_sub.repo_name, "demo-repo");
+    assert_eq!(from_sub.worktrees.len(), 3);
+
+    // 4. Inspect a plain non-git folder
+    let plain_dir = root_tmp.path.join("plain-notes");
+    fs::create_dir_all(&plain_dir).unwrap();
+    let non_git = inspect_git_workspace(&plain_dir).expect("inspect non-git folder");
+    assert!(!non_git.is_git_repo);
+    assert_eq!(non_git.repo_name, "plain-notes");
+    assert!(non_git.worktrees.is_empty());
+
+    // 5. Attach worktree to a Mission (with NO saved RepoProfile) & compile prompt
+    let mut mission = Mission {
+        title: "Harden payment webhooks".to_string(),
+        extra_checks: vec!["Check {{REPO_NAME}} in {{WORKTREE_PATH}}".to_string()],
+        ..Default::default()
+    };
+    from_wt.apply_to_mission(&mut mission, &wt_feature, None);
+    assert!(mission.has_attached_local_repo());
+    assert_eq!(mission.attached_repo_display_name(), Some("demo-repo"));
+    assert_eq!(mission.branch, "feat/payments");
+    assert_eq!(mission.base_branch, "main");
+    assert!(mission.worktree_path.is_some());
+    assert_eq!(
+        mission.attached_target_badge_and_label(),
+        Some(("WT", "feat/payments".to_string()))
+    );
+
+    let now: Timestamp = "2026-12-08T15:00:00Z".parse().unwrap();
+    let compiled_dir = TempDir::new("compiled_attached");
+    let compiled = compile_mission(
+        &mission,
+        None,
+        None,
+        &focus_chips_catalog(),
+        &compiled_dir.path,
+        now,
+    );
+    assert!(
+        compiled
+            .mission_file_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("-demo-repo-")
+    );
+    assert!(compiled.mission_md.contains("Working Directory (Worktree)"));
+    assert!(
+        compiled
+            .mission_md
+            .contains(&wt_feature.display().to_string())
+    );
+    assert!(compiled.mission_md.contains("Main Repo Path"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("`feat/payments` -> `main` _(compare against `main`, e.g. `git diff main...HEAD`)_")
+    );
+    assert!(compiled.mission_md.contains("## Repository Context: `demo-repo`"));
+    assert!(compiled.mission_md.contains("Tech Stack (Detected):** Rust"));
+    assert!(compiled.mission_md.contains("`AGENTS.md`"));
+    assert!(compiled.mission_md.contains("`.github/workflows/ci.yml`"));
+    assert!(!compiled.mission_md.contains("Auto-detect the current branch"));
+    assert!(compiled.mission_md.contains("Check demo-repo in"));
+    assert!(compiled.one_liner.contains("demo-repo"));
+    assert!(compiled.one_liner.contains("branch feat/payments -> main"));
+    assert!(compiled.one_liner.contains("Worktree:"));
+
+    // 6. Switch target to main checkout -> worktree_path cleared, no redundant main -> main
+    from_wt.apply_checkout_to_mission(&mut mission, &from_wt.worktrees[0]);
+    assert!(mission.worktree_path.is_none());
+    assert_eq!(mission.branch, "main");
+    assert!(mission.base_branch.is_empty());
+    assert_eq!(
+        mission.attached_target_badge_and_label(),
+        Some(("GIT", "main".to_string()))
+    );
+    let compiled_main = compile_mission(
+        &mission,
+        None,
+        None,
+        &focus_chips_catalog(),
+        &compiled_dir.path,
+        now,
+    );
+    assert!(compiled_main.mission_md.contains("Working Directory:**"));
+    assert!(compiled_main.mission_md.contains("`main` _(current branch)_"));
+    assert!(!compiled_main.mission_md.contains("`main` -> `main`"));
+    assert!(compiled_main.one_liner.contains("Repo:"));
+
+    // 7. Switch target to detached worktree
+    let detached_wt = from_wt
+        .worktrees
+        .iter()
+        .find(|w| w.is_detached())
+        .expect("detached worktree");
+    from_wt.apply_checkout_to_mission(&mut mission, detached_wt);
+    assert!(mission.attached_is_detached);
+    assert_eq!(mission.branch, "abc1234");
+    assert_eq!(
+        mission.attached_target_badge_and_label(),
+        Some(("WT", "detached @ abc1234".to_string()))
+    );
+
+    // 8. Duplicate preserves attached repo fields; clear removes them
+    let dup = mission.duplicated(&[]);
+    assert_eq!(dup.attached_repo_path, mission.attached_repo_path);
+    assert_eq!(dup.attached_repo_name, mission.attached_repo_name);
+    assert_eq!(dup.worktree_path, mission.worktree_path);
+    assert_eq!(dup.attached_is_detached, mission.attached_is_detached);
+
+    // 9. TOML persistence round-trip & legacy TOML backwards compatibility
+    let store_tmp = TempDir::new("attached_repo_store");
+    let storage = StorageManager::with_root(&store_tmp.path);
+    storage
+        .save_missions(std::slice::from_ref(&mission))
+        .expect("save mission with attached repo");
+    let reloaded = storage.load_missions().expect("reload mission");
+    assert_eq!(reloaded[0], mission);
+
+    let legacy_toml = r#"
+schema_version = 1
+
+[data]
+items = [
+  { id = "00000001-0000-4000-8000-000000000099", title = "Legacy Mission", pr_ref = "", branch = "feat/old", base_branch = "main", status = "Queued", active_chip_ids = [], disabled_step_ids = [], extra_checks = [], dispatch_style = "Concise", notes = "", created_at = "2026-11-01T10:00:00Z" }
+]
+"#;
+    fs::write(storage.missions_index_path(), legacy_toml).expect("write legacy missions.toml");
+    let legacy_loaded = storage.load_missions().expect("load legacy missions.toml");
+    assert_eq!(legacy_loaded.len(), 1);
+    assert_eq!(legacy_loaded[0].title, "Legacy Mission");
+    assert!(legacy_loaded[0].attached_repo_path.is_none());
+    assert!(legacy_loaded[0].attached_repo_name.is_empty());
+    assert!(!legacy_loaded[0].attached_is_detached);
+
+    mission.clear_attached_local_repo();
+    assert!(!mission.has_attached_local_repo());
+    assert!(mission.attached_target_badge_and_label().is_none());
 }

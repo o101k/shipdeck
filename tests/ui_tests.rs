@@ -4175,3 +4175,161 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     );
     harness.check_accessibility();
 }
+
+#[test]
+fn attach_local_repo_worktree_picker_sidebar_badge_and_prompt() {
+    let tmp = TempDir::new("attach_local_repo_ui");
+    let git_tmp = TempDir::new("attach_local_git_fixture");
+    let main_repo = git_tmp.path.join("shipdeck-demo");
+    let wt_branch = git_tmp.path.join("wt-attach-feature");
+
+    fs::create_dir_all(main_repo.join(".git/refs/remotes/origin")).unwrap();
+    fs::write(main_repo.join(".git/HEAD"), "ref: refs/heads/master\n").unwrap();
+    fs::write(
+        main_repo.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/master\n",
+    )
+    .unwrap();
+    fs::write(main_repo.join("Cargo.toml"), "[package]\nname = \"shipdeck-demo\"\n").unwrap();
+    fs::write(main_repo.join("AGENTS.md"), "# Demo Agents\n").unwrap();
+
+    let wt_admin = main_repo.join(".git/worktrees/feat-attach");
+    fs::create_dir_all(&wt_admin).unwrap();
+    fs::create_dir_all(&wt_branch).unwrap();
+    fs::write(wt_branch.join(".git"), format!("gitdir: {}\n", wt_admin.display())).unwrap();
+    fs::write(wt_admin.join("commondir"), "../..\n").unwrap();
+    fs::write(
+        wt_admin.join("gitdir"),
+        format!("{}\n", wt_branch.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(wt_admin.join("HEAD"), "ref: refs/heads/feat/attach-local-repo\n").unwrap();
+    fs::write(wt_branch.join("Cargo.toml"), "[package]\nname = \"shipdeck-demo\"\n").unwrap();
+    fs::write(wt_branch.join("AGENTS.md"), "# Demo Agents\n").unwrap();
+
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // Start a brand-new Normal Mode mission (no saved repo selected -> optional!)
+    harness.get_by_label("+ New Mission").click();
+    harness.run();
+    harness.get_by_label("Normal Mode").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+    assert!(harness.query_by_label("Local Repo Folder").is_some());
+
+    // Enter local repo path and click Attach
+    harness.state_mut().wizard_state.attached_repo_path_buf = main_repo.display().to_string();
+    harness.run();
+    harness.get_by_label("Attach local repo folder").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Attach local repo folder").click();
+    harness.run();
+
+    // Verify main checkout is initially active and reflected in sidebar
+    let mission_id = harness.state().selected_mission_id.unwrap();
+    {
+        let mission = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(mission.attached_repo_display_name(), Some("shipdeck-demo"));
+        assert_eq!(mission.branch, "master");
+        assert!(mission.worktree_path.is_none());
+    }
+    assert!(
+        harness
+            .query_by_label("Mission: master (shipdeck-demo, GIT master, Active)")
+            .is_some(),
+        "Sidebar card should display attached repo name and GIT branch badge"
+    );
+
+    // Choose the detected linked worktree target on Step 1
+    let wt_card_label = format!(
+        "Select target WORKTREE: feat/attach-local-repo ({})",
+        wt_branch.display()
+    );
+    harness.get_by_label(wt_card_label.as_str()).scroll_to_me();
+    harness.run();
+    harness.get_by_label(wt_card_label.as_str()).click();
+    harness.run();
+
+    {
+        let mission = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert_eq!(mission.branch, "feat/attach-local-repo");
+        assert_eq!(mission.base_branch, "master");
+        assert!(mission.worktree_path.is_some());
+    }
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: feat/attach-local-repo (shipdeck-demo, WT feat/attach-local-repo, Active)"
+            )
+            .is_some(),
+        "Sidebar card should update to show WT badge and worktree branch"
+    );
+
+    // Proceed to Step 2 -> add a requirement -> Step 3 prompt includes attached worktree info
+    harness.get_by_label("Next: Plan").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Plan").click();
+    harness.run();
+    harness.state_mut().wizard_state.new_extra_check =
+        "Verify worktree prompt output".to_string();
+    harness.run();
+    harness.get_by_label("Add").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    harness.get_by_label("Next: Prompt").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
+
+    {
+        let compiled = harness.state().compiled_selected().unwrap();
+        assert!(compiled.mission_md.contains("Working Directory (Worktree)"));
+        assert!(compiled.mission_md.contains("feat/attach-local-repo"));
+        assert!(compiled.mission_md.contains("`AGENTS.md`"));
+        assert!(compiled.one_liner.contains("shipdeck-demo"));
+        assert!(compiled.one_liner.contains("Worktree:"));
+    }
+
+    // Return to Step 1 and detach -> reverts cleanly because local repo is optional
+    harness.get_by_label("1. Repo").click();
+    harness.run();
+    harness.get_by_label("Detach local repo folder").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Detach local repo folder").click();
+    harness.run();
+
+    {
+        let mission = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        assert!(!mission.has_attached_local_repo());
+    }
+    assert!(
+        harness
+            .query_by_label("Mission: Verify worktree prompt output (No repo, Active)")
+            .is_some(),
+        "Sidebar card should revert cleanly after detaching local repo"
+    );
+    harness.check_accessibility();
+}
