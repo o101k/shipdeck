@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use egui::{
     Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Sense, Shape, Stroke,
     StrokeKind, Ui,
@@ -10,6 +12,7 @@ use crate::model::{
     Mission, MissionStatus, OrchestrationTemplate, OutputTab, RepoProfile, ReportVerdict,
     SubagentStep, format_model_effort_summary,
 };
+use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
 use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 
@@ -175,6 +178,10 @@ pub struct WizardState {
     pub draft_report_finding: String,
     pub save_lesson_open: bool,
     pub lesson_draft: String,
+    pub attached_repo_path_buf: String,
+    attached_repo_buf_mission: Option<Uuid>,
+    attached_git_cache_key: Option<(Uuid, PathBuf)>,
+    attached_git_cache: Option<Result<GitWorkspaceInfo, String>>,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -366,7 +373,11 @@ pub fn render_wizard(
         .resolve_repo(&data.repos)
         .map(|r| r.name.trim())
         .filter(|s| !s.is_empty())
+        .or_else(|| data.missions[m_idx].attached_repo_display_name())
         .map(str::to_string);
+    let active_pr_attached_target = data.missions[m_idx]
+        .attached_target_badge_and_label()
+        .map(|(badge, label)| format!("{badge}: {label}"));
     let active_pr_status = data.missions[m_idx].status;
     let active_pr_pass = data.missions[m_idx].effective_pass_number();
     let step3_lock_reason = step2_lock_reason(
@@ -382,6 +393,7 @@ pub fn render_wizard(
         step,
         &active_pr_title,
         active_pr_repo.as_deref(),
+        active_pr_attached_target.as_deref(),
         active_pr_is_fast,
         active_pr_status,
         active_pr_pass,
@@ -464,6 +476,7 @@ fn render_stepper_bar(
     current: WizardStep,
     pr_title: &str,
     repo_name: Option<&str>,
+    attached_target: Option<&str>,
     is_fast_mode: bool,
     status: MissionStatus,
     pass_number: u16,
@@ -639,10 +652,16 @@ fn render_stepper_bar(
                         String::new()
                     };
                     let repo_fallback = if is_fast_mode { "Fast" } else { "No repo" };
-                    let tooltip = format!(
-                        "{pr_title}{mode_tag}{pass_tag} · {}",
-                        repo_name.unwrap_or(repo_fallback)
-                    );
+                    let tooltip = match attached_target {
+                        Some(target) => format!(
+                            "{pr_title}{mode_tag}{pass_tag} · {} · {target}",
+                            repo_name.unwrap_or(repo_fallback)
+                        ),
+                        None => format!(
+                            "{pr_title}{mode_tag}{pass_tag} · {}",
+                            repo_name.unwrap_or(repo_fallback)
+                        ),
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let pill_resp = Frame::new()
                             .fill(blend_color(
@@ -706,7 +725,7 @@ fn render_step1_repo(
     actions: &mut WizardActions,
 ) {
     if data.missions[m_idx].is_fast_mode() {
-        render_step1_fast_repo(ui, tokens, data, m_idx, actions);
+        render_step1_fast_repo(ui, tokens, data, m_idx, state, actions);
         return;
     }
 
@@ -850,8 +869,25 @@ fn render_step1_repo(
                             state.reset_step2_editors();
                             state.pr_squad_editor_open = false;
                         }
+                        let mut stay_for_worktree_choice = false;
+                        if let Some(saved_local) = &repo.local_path
+                            && mission.attached_repo_path.is_none()
+                            && saved_local.is_dir()
+                            && let Some(wt_count) = attach_local_folder_to_mission(
+                                mission,
+                                saved_local,
+                                state,
+                                tokens,
+                                actions,
+                            )
+                            && wt_count > 1
+                        {
+                            stay_for_worktree_choice = true;
+                        }
                         actions.dirty = true;
-                        actions.next_step = Some(WizardStep::Step2Checks);
+                        if !stay_for_worktree_choice {
+                            actions.next_step = Some(WizardStep::Step2Checks);
+                        }
                     }
                 }
             });
@@ -1027,6 +1063,27 @@ fn render_step1_repo(
                 });
             });
 
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Optional local folder attachment + worktree / current branch selector
+        let saved_repo_local_hint = data.missions[m_idx].repo_id.and_then(|rid| {
+            repos_snapshot.iter().find(|r| r.id == rid).and_then(|r| {
+                r.local_path
+                    .clone()
+                    .map(|p| (r.name.trim().to_string(), p))
+            })
+        });
+        render_local_repo_attachment_section(
+            ui,
+            tokens,
+            &mut data.missions[m_idx],
+            saved_repo_local_hint.as_ref().map(|(n, p)| (n.as_str(), p.as_path())),
+            state,
+            actions,
+        );
+
         ui.add_space(14.0);
 
         // Bottom navigation bar
@@ -1055,18 +1112,9 @@ fn render_step1_fast_repo(
     tokens: &ThemeTokens,
     data: &mut AppData,
     m_idx: usize,
+    state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
-    let mission = &mut data.missions[m_idx];
-    let Mission {
-        id: mission_id,
-        title,
-        inline_repo,
-        ..
-    } = mission;
-    let mission_id = *mission_id;
-    let repo = inline_repo.get_or_insert_with(RepoProfile::default);
-
     section_card(ui, tokens, |ui| {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
@@ -1082,95 +1130,122 @@ fn render_step1_fast_repo(
         });
         ui.add_space(12.0);
 
-        ui.columns(2, |cols| {
-            let repo_lbl = optional_field_label(&mut cols[0], tokens, "Repo", 12.0, true);
-            cols[0].add_space(3.0);
-            let repo_resp = cols[0]
-                .add(
-                    egui::TextEdit::singleline(&mut repo.name)
-                        .id_salt(("wizard_fast_repo_name", mission_id))
-                        .hint_text("Auto-detect from workspace")
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 7)),
-                )
-                .labelled_by(repo_lbl.id);
-            enhance_standard_focus(&cols[0], &repo_resp, 6, tokens);
-            claim_form_entry_focus(&cols[0], &repo_resp);
-            if repo_resp.changed() {
-                repo.slug = if repo.name.trim().is_empty() {
-                    String::new()
-                } else {
-                    slugify_simple(&repo.name)
-                };
-                actions.dirty = true;
-            }
-
-            let pr_lbl = optional_field_label(&mut cols[1], tokens, "Mission Title", 12.0, true);
-            cols[1].add_space(3.0);
-            let pr_resp = cols[1]
-                .add(
-                    egui::TextEdit::singleline(title)
-                        .id_salt(("wizard_fast_pr_name", mission_id))
-                        .hint_text("Auto-named if blank")
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 7)),
-                )
-                .labelled_by(pr_lbl.id);
-            enhance_standard_focus(&cols[1], &pr_resp, 6, tokens);
-            if pr_resp.changed() {
-                actions.dirty = true;
-            }
-        });
-
-        ui.add_space(12.0);
-        optional_field_label(ui, tokens, "Context & Verification", 12.0, true);
-        ui.add_space(4.0);
-        if rich_text_editor(
-            ui,
-            tokens,
-            ("wizard_fast_repo_guidance", mission_id),
-            &mut repo.verification_notes,
-            RichEditorConfig::new("Tests, lint, key conventions...", 4)
-                .with_accessible_label("Fast Repo Verification Guidance"),
-        )
-        .changed
         {
-            actions.dirty = true;
-        }
+            let mission = &mut data.missions[m_idx];
+            let Mission {
+                id: mission_id,
+                title,
+                inline_repo,
+                ..
+            } = mission;
+            let mission_id = *mission_id;
+            let repo = inline_repo.get_or_insert_with(RepoProfile::default);
 
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for label in [
-                "+ Run tests",
-                "+ Lint & types",
-                "+ Build check",
-                "+ Verify migrations",
-            ] {
-                let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                let has_phrase = repo
-                    .verification_notes
-                    .to_lowercase()
-                    .contains(&phrase.to_lowercase());
-                if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
-                    && !has_phrase
-                {
-                    let trimmed = repo
-                        .verification_notes
-                        .trim()
-                        .trim_end_matches(';')
-                        .trim_end();
-                    if trimmed.is_empty() {
-                        repo.verification_notes = phrase.to_string();
-                    } else if is_multiline_or_block_markdown(trimmed) {
-                        repo.verification_notes = format!("{trimmed}\n- {phrase}");
+            ui.columns(2, |cols| {
+                let repo_lbl = optional_field_label(&mut cols[0], tokens, "Repo", 12.0, true);
+                cols[0].add_space(3.0);
+                let repo_resp = cols[0]
+                    .add(
+                        egui::TextEdit::singleline(&mut repo.name)
+                            .id_salt(("wizard_fast_repo_name", mission_id))
+                            .hint_text("Auto-detect from workspace")
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(10, 7)),
+                    )
+                    .labelled_by(repo_lbl.id);
+                enhance_standard_focus(&cols[0], &repo_resp, 6, tokens);
+                claim_form_entry_focus(&cols[0], &repo_resp);
+                if repo_resp.changed() {
+                    repo.slug = if repo.name.trim().is_empty() {
+                        String::new()
                     } else {
-                        repo.verification_notes = format!("{trimmed}; {phrase}");
-                    }
+                        slugify_simple(&repo.name)
+                    };
                     actions.dirty = true;
                 }
+
+                let pr_lbl =
+                    optional_field_label(&mut cols[1], tokens, "Mission Title", 12.0, true);
+                cols[1].add_space(3.0);
+                let pr_resp = cols[1]
+                    .add(
+                        egui::TextEdit::singleline(title)
+                            .id_salt(("wizard_fast_pr_name", mission_id))
+                            .hint_text("Auto-named if blank")
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(10, 7)),
+                    )
+                    .labelled_by(pr_lbl.id);
+                enhance_standard_focus(&cols[1], &pr_resp, 6, tokens);
+                if pr_resp.changed() {
+                    actions.dirty = true;
+                }
+            });
+
+            ui.add_space(12.0);
+            optional_field_label(ui, tokens, "Context & Verification", 12.0, true);
+            ui.add_space(4.0);
+            if rich_text_editor(
+                ui,
+                tokens,
+                ("wizard_fast_repo_guidance", mission_id),
+                &mut repo.verification_notes,
+                RichEditorConfig::new("Tests, lint, key conventions...", 4)
+                    .with_accessible_label("Fast Repo Verification Guidance"),
+            )
+            .changed
+            {
+                actions.dirty = true;
             }
-        });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for label in [
+                    "+ Run tests",
+                    "+ Lint & types",
+                    "+ Build check",
+                    "+ Verify migrations",
+                ] {
+                    let phrase = label.strip_prefix("+ ").unwrap_or(label);
+                    let has_phrase = repo
+                        .verification_notes
+                        .to_lowercase()
+                        .contains(&phrase.to_lowercase());
+                    if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
+                        && !has_phrase
+                    {
+                        let trimmed = repo
+                            .verification_notes
+                            .trim()
+                            .trim_end_matches(';')
+                            .trim_end();
+                        if trimmed.is_empty() {
+                            repo.verification_notes = phrase.to_string();
+                        } else if is_multiline_or_block_markdown(trimmed) {
+                            repo.verification_notes = format!("{trimmed}\n- {phrase}");
+                        } else {
+                            repo.verification_notes = format!("{trimmed}; {phrase}");
+                        }
+                        actions.dirty = true;
+                    }
+                }
+            });
+        }
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Optional local folder attachment + worktree / current branch selector
+        render_local_repo_attachment_section(
+            ui,
+            tokens,
+            &mut data.missions[m_idx],
+            None,
+            state,
+            actions,
+        );
 
         ui.add_space(14.0);
 
@@ -1193,6 +1268,540 @@ fn render_step1_fast_repo(
             });
         });
     });
+}
+
+/// Attaches `folder` to `mission`, inspects git worktrees/branch read-only, updates cache,
+/// and returns the number of detected checkouts on success.
+fn attach_local_folder_to_mission(
+    mission: &mut Mission,
+    folder: &Path,
+    state: &mut WizardState,
+    tokens: &ThemeTokens,
+    actions: &mut WizardActions,
+) -> Option<usize> {
+    match inspect_git_workspace(folder) {
+        Ok(info) => {
+            info.apply_to_mission(mission, folder, None);
+            let stored_path = mission
+                .attached_repo_path
+                .clone()
+                .unwrap_or_else(|| folder.to_path_buf());
+            state.attached_repo_path_buf = stored_path.display().to_string();
+            state.attached_repo_buf_mission = Some(mission.id);
+            let wt_count = info.worktrees.len();
+            let toast_msg = if info.is_git_repo && wt_count > 1 {
+                format!(
+                    "Attached '{}' — {} checkouts detected, choose target below",
+                    info.repo_name, wt_count
+                )
+            } else if info.is_git_repo {
+                if let Some(wt) = info.default_checkout() {
+                    format!("Attached '{}' ({})", info.repo_name, wt.branch_label())
+                } else {
+                    format!("Attached '{}'", info.repo_name)
+                }
+            } else {
+                format!("Attached local folder '{}'", info.repo_name)
+            };
+            state.attached_git_cache_key = Some((mission.id, stored_path));
+            state.attached_git_cache = Some(Ok(info));
+            actions.dirty = true;
+            actions.toast = Some((toast_msg, tokens.accent_mint));
+            Some(wt_count)
+        }
+        Err(err) => {
+            actions.toast = Some((err, tokens.accent_coral));
+            None
+        }
+    }
+}
+
+/// Renders the optional "Attach Local Repo" panel on Step 1 (shared by Normal & Fast Mode),
+/// detecting git worktrees and the current branch so the user can choose which one the mission targets.
+fn render_local_repo_attachment_section(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    saved_repo_local_hint: Option<(&str, &Path)>,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    // Sync path draft buffer whenever switching missions
+    if state.attached_repo_buf_mission != Some(mission.id) {
+        state.attached_repo_buf_mission = Some(mission.id);
+        state.attached_repo_path_buf = mission
+            .attached_repo_path
+            .as_ref()
+            .or(mission.worktree_path.as_ref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+    }
+
+    let is_attached = mission.has_attached_local_repo();
+
+    // Header row: Local Repo Folder (Optional) + contextual actions
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            RichText::new("Local Repo Folder")
+                .size(13.0)
+                .strong()
+                .color(tokens.text_primary),
+        );
+        optional_tag(ui, tokens);
+
+        right_aligned_horizontal(ui, ("wizard_local_repo_hdr", mission.id), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if is_attached {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Refresh", ButtonTone::Ghost)
+                            .font_size(11.5)
+                            .corner_radius(7)
+                            .padding(egui::vec2(8.0, 3.0))
+                            .accessible_label("Refresh local repo worktrees and branch"),
+                    )
+                    .on_hover_text("Re-scan folder for worktrees and current branch")
+                    .clicked()
+                    && let Some(scan_path) = mission
+                        .attached_repo_path
+                        .clone()
+                        .or_else(|| mission.worktree_path.clone())
+                {
+                    state.attached_git_cache_key = None;
+                    match inspect_git_workspace(&scan_path) {
+                        Ok(info) => {
+                            let matched_idx = info.selected_checkout_index(mission);
+                            if let Some(idx) = matched_idx
+                                && let Some(wt) = info.worktrees.get(idx)
+                            {
+                                info.apply_checkout_to_mission(mission, wt);
+                            } else {
+                                info.apply_to_mission(mission, &scan_path, None);
+                            }
+                            let key_path = mission
+                                .attached_repo_path
+                                .clone()
+                                .unwrap_or(scan_path);
+                            state.attached_repo_path_buf = key_path.display().to_string();
+                            state.attached_git_cache_key = Some((mission.id, key_path));
+                            state.attached_git_cache = Some(Ok(info));
+                            actions.dirty = true;
+                            actions.toast =
+                                Some(("Refreshed local repo".to_string(), tokens.accent_sky));
+                        }
+                        Err(err) => {
+                            state.attached_git_cache_key = Some((mission.id, scan_path));
+                            state.attached_git_cache = Some(Err(err.clone()));
+                            actions.toast = Some((err, tokens.accent_coral));
+                        }
+                    }
+                }
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Detach", ButtonTone::Ghost)
+                            .font_size(11.5)
+                            .corner_radius(7)
+                            .padding(egui::vec2(8.0, 3.0))
+                            .accessible_label("Detach local repo folder"),
+                    )
+                    .on_hover_text("Remove attached local folder from this mission")
+                    .clicked()
+                {
+                    mission.clear_attached_local_repo();
+                    state.attached_repo_path_buf.clear();
+                    state.attached_git_cache_key = None;
+                    state.attached_git_cache = None;
+                    actions.dirty = true;
+                    actions.toast = Some(("Detached local repo".to_string(), tokens.accent_sky));
+                }
+            } else if let Some((repo_name, saved_path)) = saved_repo_local_hint {
+                let short_name = if repo_name.is_empty() {
+                    "saved repo"
+                } else {
+                    repo_name
+                };
+                if ui
+                    .add(
+                        StyledButton::new(
+                            tokens,
+                            format!("Use {short_name} folder"),
+                            ButtonTone::SoftAccent(tokens.accent_sky),
+                        )
+                        .font_size(11.5)
+                        .corner_radius(7)
+                        .padding(egui::vec2(8.0, 3.0)),
+                    )
+                    .on_hover_text(saved_path.display().to_string())
+                    .clicked()
+                {
+                    attach_local_folder_to_mission(mission, saved_path, state, tokens, actions);
+                }
+            }
+        });
+    });
+    ui.add_space(3.0);
+    ui.label(
+        RichText::new(
+            "Attach a local folder to detect its current branch or git worktrees and include its workspace context in the prompt.",
+        )
+        .size(11.5)
+        .color(tokens.text_muted),
+    );
+    ui.add_space(6.0);
+
+    // Folder path input + Attach + Browse...
+    let mut trigger_attach_from_buf = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let path_resp = ui.add(
+            egui::TextEdit::singleline(&mut state.attached_repo_path_buf)
+                .id_salt(("wizard_attached_repo_path", mission.id))
+                .hint_text("/path/to/local/repo")
+                .desired_width((ui.available_width() - 166.0).max(160.0))
+                .margin(Margin::symmetric(10, 6)),
+        );
+        path_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::TextInput,
+                ui.is_enabled(),
+                "Local Repo Folder Path",
+            )
+        });
+        enhance_standard_focus(ui, &path_resp, 6, tokens);
+        if path_resp.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && !state.attached_repo_path_buf.trim().is_empty()
+        {
+            trigger_attach_from_buf = true;
+        }
+
+        let trimmed_buf = state.attached_repo_path_buf.trim();
+        let path_differs = !trimmed_buf.is_empty()
+            && mission
+                .attached_repo_path
+                .as_ref()
+                .is_none_or(|existing| !paths_match(existing, Path::new(trimmed_buf)));
+        if ui
+            .add_enabled(
+                path_differs,
+                StyledButton::new(
+                    tokens,
+                    "Attach",
+                    ButtonTone::SoftAccent(tokens.accent_primary),
+                )
+                .font_size(12.0)
+                .strong()
+                .corner_radius(7)
+                .min_size(egui::vec2(68.0, 28.0))
+                .accessible_label("Attach local repo folder"),
+            )
+            .on_disabled_hover_text("Enter a local folder path to attach")
+            .clicked()
+        {
+            trigger_attach_from_buf = true;
+        }
+
+        if ui
+            .add(
+                StyledButton::new(tokens, "Browse...", ButtonTone::Secondary)
+                    .font_size(12.0)
+                    .corner_radius(7)
+                    .min_size(egui::vec2(84.0, 28.0))
+                    .accessible_label("Browse for local repo folder"),
+            )
+            .clicked()
+            && let Some(picked) = rfd::FileDialog::new().pick_folder()
+        {
+            attach_local_folder_to_mission(mission, &picked, state, tokens, actions);
+        }
+    });
+
+    if trigger_attach_from_buf {
+        let candidate = PathBuf::from(state.attached_repo_path_buf.trim());
+        attach_local_folder_to_mission(mission, &candidate, state, tokens, actions);
+    }
+
+    // Populate lazy cache once if mission already has an attached repo path (e.g. loaded from disk)
+    let Some(attached_path) = mission
+        .attached_repo_path
+        .clone()
+        .or_else(|| mission.worktree_path.clone())
+    else {
+        return;
+    };
+
+    let cache_key = (mission.id, attached_path.clone());
+    if state.attached_git_cache_key.as_ref() != Some(&cache_key) {
+        state.attached_git_cache = Some(inspect_git_workspace(&attached_path));
+        state.attached_git_cache_key = Some(cache_key);
+    }
+
+    ui.add_space(8.0);
+    let cached_snapshot = state.attached_git_cache.clone();
+
+    Frame::new()
+        .fill(tokens.bg_surface_elevated)
+        .stroke(Stroke::new(
+            1.0,
+            color_with_alpha(tokens.accent_sky, if tokens.is_dark { 105 } else { 85 }),
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(11))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+
+            // Summary header: repo name + detected metadata pills
+            let display_name = mission
+                .attached_repo_display_name()
+                .unwrap_or("Local Folder");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                badge_pill(ui, "ATTACHED", tokens.accent_sky);
+                ui.label(
+                    RichText::new(display_name)
+                        .size(12.5)
+                        .strong()
+                        .color(tokens.text_primary),
+                );
+                for tag in mission.attached_tech_stack.iter().take(3) {
+                    Frame::new()
+                        .fill(tokens.bg_input)
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tag)
+                                    .size(10.5)
+                                    .color(tokens.text_secondary),
+                            );
+                        });
+                }
+                if !mission.attached_agents_files.is_empty() {
+                    Frame::new()
+                        .fill(color_with_alpha(
+                            tokens.accent_mint,
+                            if tokens.is_dark { 24 } else { 18 },
+                        ))
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(mission.attached_agents_files.join(", "))
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(tokens.accent_mint),
+                            );
+                        });
+                }
+                if !mission.attached_ci_workflows.is_empty() {
+                    let count = mission.attached_ci_workflows.len();
+                    let ci_lbl = if count == 1 {
+                        "1 CI workflow".to_string()
+                    } else {
+                        format!("{count} CI workflows")
+                    };
+                    Frame::new()
+                        .fill(tokens.bg_input)
+                        .corner_radius(CornerRadius::same(5))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(ci_lbl)
+                                    .size(10.0)
+                                    .color(tokens.text_muted),
+                            );
+                        });
+                }
+            });
+
+            match cached_snapshot {
+                Some(Ok(info)) if info.is_git_repo && !info.worktrees.is_empty() => {
+                    ui.add_space(8.0);
+                    let heading = if info.worktrees.len() > 1 {
+                        format!(
+                            "Choose target for this mission ({} detected)",
+                            info.worktrees.len()
+                        )
+                    } else {
+                        "Detected current branch".to_string()
+                    };
+                    ui.label(
+                        RichText::new(heading)
+                            .size(11.5)
+                            .strong()
+                            .color(tokens.text_secondary),
+                    );
+                    ui.add_space(5.0);
+
+                    let selected_idx = info.selected_checkout_index(mission);
+                    for (idx, wt) in info.worktrees.iter().enumerate() {
+                        let is_selected = selected_idx == Some(idx);
+                        let badge_label = if wt.is_main { "MAIN" } else { "WORKTREE" };
+                        let badge_col = if wt.is_main {
+                            tokens.accent_primary
+                        } else {
+                            tokens.accent_mint
+                        };
+                        let branch_text = wt.branch_label();
+                        let short_path = compact_path_display(&wt.path);
+                        let acc_label = format!(
+                            "Select target {badge_label}: {branch_text} ({})",
+                            wt.path.display()
+                        );
+
+                        let card_resp = interactive_card(
+                            ui,
+                            tokens,
+                            InteractiveCardStyle::new(badge_col)
+                                .selected(is_selected)
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .idle_fill(tokens.bg_surface)
+                                .selected_stroke_width(1.5),
+                            &acc_label,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    Frame::new()
+                                        .fill(color_with_alpha(badge_col, 34))
+                                        .stroke(Stroke::new(1.0, color_with_alpha(badge_col, 120)))
+                                        .corner_radius(CornerRadius::same(5))
+                                        .inner_margin(Margin::symmetric(6, 2))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(badge_label)
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(badge_col),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&branch_text)
+                                                .size(12.0)
+                                                .strong()
+                                                .monospace()
+                                                .color(tokens.text_primary),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    if is_selected {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new("Active target")
+                                                            .size(10.5)
+                                                            .strong()
+                                                            .color(badge_col),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            },
+                                        );
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&short_path)
+                                            .size(10.5)
+                                            .monospace()
+                                            .color(tokens.text_muted),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            },
+                        )
+                        .on_hover_text(wt.path.display().to_string());
+
+                        if card_resp.clicked() && !is_selected {
+                            info.apply_checkout_to_mission(mission, wt);
+                            actions.dirty = true;
+                            let kind = if wt.is_main {
+                                "main branch"
+                            } else {
+                                "worktree"
+                            };
+                            actions.toast = Some((
+                                format!("Target set to {kind} '{branch_text}'"),
+                                badge_col,
+                            ));
+                        }
+                        if idx + 1 < info.worktrees.len() {
+                            ui.add_space(5.0);
+                        }
+                    }
+
+                    // Optional base branch override for diffs/reviews
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let base_lbl =
+                            optional_field_label(ui, tokens, "Compare against base", 11.5, false);
+                        let base_hint = info
+                            .default_base_branch
+                            .as_deref()
+                            .unwrap_or("e.g. main");
+                        let base_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut mission.base_branch)
+                                    .id_salt(("wizard_attached_base_branch", mission.id))
+                                    .hint_text(base_hint)
+                                    .desired_width(150.0)
+                                    .margin(Margin::symmetric(8, 4)),
+                            )
+                            .labelled_by(base_lbl.id);
+                        enhance_standard_focus(ui, &base_resp, 5, tokens);
+                        if base_resp.changed() {
+                            actions.dirty = true;
+                        }
+                    });
+                }
+                Some(Ok(_non_git)) => {
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Folder path `{}` attached (no git repository detected). Its path will be included in the prompt.",
+                            attached_path.display()
+                        ))
+                        .size(11.5)
+                        .color(tokens.text_secondary),
+                    );
+                }
+                Some(Err(err)) => {
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Could not scan folder ({err}). Check the path, Refresh, or Detach."
+                        ))
+                        .size(11.5)
+                        .color(tokens.accent_amber),
+                    );
+                }
+                None => {}
+            }
+        });
+}
+
+fn compact_path_display(path: &Path) -> String {
+    let raw = path.display().to_string();
+    const MAX_LEN: usize = 68;
+    let char_count = raw.chars().count();
+    if char_count <= MAX_LEN {
+        return raw;
+    }
+    let tail: String = raw
+        .chars()
+        .skip(char_count.saturating_sub(MAX_LEN - 3))
+        .collect();
+    format!("...{tail}")
 }
 
 fn render_step2_checks(

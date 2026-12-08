@@ -47,6 +47,8 @@ pub fn mission_filename(
                 r.name.as_str()
             }
         })
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| mission.attached_repo_display_name())
         .unwrap_or("general");
     let repo_part = {
         let s = sanitize_slug_segment(repo_raw);

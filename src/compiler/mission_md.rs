@@ -19,9 +19,13 @@ pub fn render_mission_markdown(
     let title = if !mission.title.trim().is_empty() {
         mission.title.trim().to_string()
     } else {
+        let effective_repo_name = repo
+            .map(|r| r.name.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| mission.attached_repo_display_name());
         match (
             template.map(|t| t.name.trim()).filter(|s| !s.is_empty()),
-            repo.map(|r| r.name.trim()).filter(|s| !s.is_empty()),
+            effective_repo_name,
         ) {
             (Some(t), Some(r)) => format!("{t} — {r}"),
             (Some(t), None) => t.to_string(),
@@ -130,11 +134,31 @@ pub fn render_mission_markdown(
     }
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
-    if pr_ref.is_empty() && branch.is_empty() {
+    if pr_ref.is_empty() && branch.is_empty() && !mission.has_attached_local_repo() {
         out.push_str("- **Workspace:** Auto-detect the current branch, repository state, and any relevant changes or PR context directly from the active workspace.\n");
     }
     if !pr_ref.is_empty() {
         out.push_str(&format!("- **PR Reference:** `{pr_ref}`\n"));
+    }
+    if let Some(wt) = &mission.worktree_path {
+        out.push_str(&format!(
+            "- **Working Directory (Worktree):** `{}` _(git worktree — inspect files, make edits, and run commands here; do not `git checkout` this branch in the main repo)_\n",
+            wt.display()
+        ));
+        let main_path = mission
+            .attached_repo_path
+            .as_deref()
+            .or_else(|| repo.and_then(|r| r.local_path.as_deref()));
+        if let Some(main) = main_path
+            && main != wt.as_path()
+        {
+            out.push_str(&format!("- **Main Repo Path:** `{}`\n", main.display()));
+        }
+    } else if let Some(local) = &mission.attached_repo_path {
+        out.push_str(&format!(
+            "- **Working Directory:** `{}` _(local repo checkout — inspect files and run commands directly in this directory)_\n",
+            local.display()
+        ));
     }
     if !branch.is_empty() {
         let base = if !mission.base_branch.trim().is_empty() {
@@ -143,17 +167,25 @@ pub fn render_mission_markdown(
             repo.map(|r| r.default_base_branch.trim())
                 .filter(|s| !s.is_empty())
         };
-        if let Some(base) = base {
-            out.push_str(&format!("- **Branch:** `{branch}` -> `{base}`\n"));
+        if mission.attached_is_detached {
+            if let Some(base) = base {
+                out.push_str(&format!(
+                    "- **HEAD:** `{branch}` _(detached HEAD; base: `{base}`)_\n"
+                ));
+            } else {
+                out.push_str(&format!("- **HEAD:** `{branch}` _(detached HEAD)_\n"));
+            }
+        } else if let Some(base) = base
+            && base != branch
+        {
+            out.push_str(&format!(
+                "- **Branch:** `{branch}` -> `{base}` _(compare against `{base}`, e.g. `git diff {base}...HEAD`)_\n"
+            ));
         } else {
-            out.push_str(&format!("- **Branch:** `{branch}`\n"));
+            out.push_str(&format!("- **Branch:** `{branch}` _(current branch)_\n"));
         }
-    }
-    if let Some(wt) = &mission.worktree_path {
-        out.push_str(&format!(
-            "- **Worktree Path:** `{}` _(git worktree — inspect files and run commands here; do not `git checkout` this branch in the main repo)_\n",
-            wt.display()
-        ));
+    } else if mission.attached_repo_path.is_some() && pr_ref.is_empty() {
+        out.push_str("- **Workspace Scope:** Inspect the attached local directory directly (check `git status` / active changes if it is a git repository).\n");
     }
     if !mission.pass_handoff_note.trim().is_empty() {
         let resolved_handoff = substitute_vars(mission.pass_handoff_note.trim(), mission, repo);
@@ -327,20 +359,14 @@ pub fn render_mission_markdown(
     if let Some(r) = repo {
         if !r.name.trim().is_empty() {
             out.push_str(&format!("## Repository Context: `{}`\n\n", r.name.trim()));
+        } else if let Some(attached_name) = mission.attached_repo_display_name() {
+            out.push_str(&format!("## Repository Context: `{attached_name}`\n\n"));
         } else {
             out.push_str("## Repository Context\n\n");
         }
-        if let Some(wt) = &mission.worktree_path {
-            out.push_str(&format!(
-                "- **Working Directory (Worktree):** `{}`\n",
-                wt.display()
-            ));
-            if let Some(local) = &r.local_path
-                && local != wt
-            {
-                out.push_str(&format!("- **Main Repo Path:** `{}`\n", local.display()));
-            }
-        } else if let Some(local) = &r.local_path {
+        if !mission.has_attached_local_repo()
+            && let Some(local) = &r.local_path
+        {
             out.push_str(&format!("- **Local Path:** `{}`\n", local.display()));
         }
         if !r.remote_url.is_empty() {
@@ -348,12 +374,30 @@ pub fn render_mission_markdown(
         }
         if !r.tech_stack.is_empty() {
             out.push_str(&format!("- **Tech Stack:** {}\n", r.tech_stack.join(", ")));
+        } else if !mission.attached_tech_stack.is_empty() {
+            out.push_str(&format!(
+                "- **Tech Stack (Detected):** {}\n",
+                mission.attached_tech_stack.join(", ")
+            ));
         }
         if r.has_agents_md {
-            out.push_str(
-                "- **Repo Instructions:** Read the repository's `AGENTS.md` / `CLAUDE.md` for full conventions and architecture notes (omitted here to avoid duplication).\n",
-            );
+            if mission.attached_agents_files.is_empty() {
+                out.push_str(
+                    "- **Repo Instructions:** Read the repository's `AGENTS.md` / `CLAUDE.md` for full conventions and architecture notes (omitted here to avoid duplication).\n",
+                );
+            } else {
+                out.push_str(&format!(
+                    "- **Repo Instructions:** Read {} in the workspace for full conventions and architecture notes (omitted here to avoid duplication).\n",
+                    format_inline_code_list(&mission.attached_agents_files)
+                ));
+            }
         } else {
+            if !mission.attached_agents_files.is_empty() {
+                out.push_str(&format!(
+                    "- **Repo Instructions:** Read {} in the workspace for project rules and conventions.\n",
+                    format_inline_code_list(&mission.attached_agents_files)
+                ));
+            }
             if !r.conventions.trim().is_empty() {
                 out.push_str(&format!(
                     "- **Conventions:**{}\n",
@@ -370,11 +414,7 @@ pub fn render_mission_markdown(
         if !r.sensitive_paths.is_empty() {
             out.push_str(&format!(
                 "- **Sensitive Paths:** {}\n",
-                r.sensitive_paths
-                    .iter()
-                    .map(|p| format!("`{p}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                format_inline_code_list(&r.sensitive_paths)
             ));
         }
 
@@ -425,7 +465,43 @@ pub fn render_mission_markdown(
                 "- _Figure out the exact commands from the repository's config, scripts, or CI setup._\n",
             );
         } else if !has_notes && !has_cmds {
-            out.push_str("- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable).\n");
+            if !mission.attached_ci_workflows.is_empty() {
+                out.push_str(&format!(
+                    "- Auto-detect and run the repository's standard verification checks (check CI config in {}).\n",
+                    format_inline_code_list(&mission.attached_ci_workflows)
+                ));
+            } else {
+                out.push_str("- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable).\n");
+            }
+        }
+        out.push('\n');
+    } else if mission.has_attached_local_repo()
+        && (!mission.attached_tech_stack.is_empty()
+            || !mission.attached_agents_files.is_empty()
+            || !mission.attached_ci_workflows.is_empty())
+    {
+        if let Some(attached_name) = mission.attached_repo_display_name() {
+            out.push_str(&format!("## Repository Context: `{attached_name}`\n\n"));
+        } else {
+            out.push_str("## Repository Context\n\n");
+        }
+        if !mission.attached_tech_stack.is_empty() {
+            out.push_str(&format!(
+                "- **Tech Stack (Detected):** {}\n",
+                mission.attached_tech_stack.join(", ")
+            ));
+        }
+        if !mission.attached_agents_files.is_empty() {
+            out.push_str(&format!(
+                "- **Repo Instructions:** Read {} in the workspace first for conventions, rules, and architecture notes.\n",
+                format_inline_code_list(&mission.attached_agents_files)
+            ));
+        }
+        if !mission.attached_ci_workflows.is_empty() {
+            out.push_str(&format!(
+                "- **CI Workflows:** {} _(match CI checks when verifying changes)_\n",
+                format_inline_code_list(&mission.attached_ci_workflows)
+            ));
         }
         out.push('\n');
     }
@@ -683,6 +759,14 @@ pub fn render_mission_markdown(
     }
 
     out
+}
+
+fn format_inline_code_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| format!("`{item}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn template_has_matching_active_role(

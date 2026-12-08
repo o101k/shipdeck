@@ -601,14 +601,19 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         } else {
             base_title
         };
+        let status = if m.status == MissionStatus::Done {
+            "Done"
+        } else {
+            "Active"
+        };
+        let subtitle = match m.attached_target_badge_and_label() {
+            Some((badge, label)) => format!("{status} · {badge} {label}"),
+            None => status.to_string(),
+        };
         out.push(PaletteEntry {
             category: "MISSION",
             title,
-            subtitle: if m.status == MissionStatus::Done {
-                "Done".to_string()
-            } else {
-                "Active".to_string()
-            },
+            subtitle,
             action: PaletteAction::SelectMission(m.id),
         });
     }

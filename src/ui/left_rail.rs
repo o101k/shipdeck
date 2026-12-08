@@ -442,6 +442,17 @@ pub fn render_left_rail(
                                         },
                                     );
                                 });
+                                if let Some((badge, label)) =
+                                    sel_mission.attached_target_badge_and_label()
+                                {
+                                    prepared.content_ui.add_space(4.0);
+                                    render_attached_target_line(
+                                        &mut prepared.content_ui,
+                                        tokens,
+                                        badge,
+                                        &label,
+                                    );
+                                }
                                 let outer_rect =
                                     prepared.frame.outer_rect(prepared.content_ui.min_rect());
                                 let pin_resp = ui.allocate_rect(outer_rect, Sense::click());
@@ -575,6 +586,8 @@ pub fn render_left_rail(
                                 };
                                 let title_text = mission.display_label(templates, "New Mission");
                                 let is_fast = mission.is_fast_mode();
+                                let attached_repo_name = mission.attached_repo_display_name();
+                                let attached_target = mission.attached_target_badge_and_label();
                                 let inline_repo_name = if is_fast {
                                     mission
                                         .inline_repo
@@ -584,13 +597,19 @@ pub fn render_left_rail(
                                 } else {
                                     None
                                 };
+                                let has_fast_repo_label =
+                                    inline_repo_name.is_some() || attached_repo_name.is_some();
                                 let repo_name = if is_fast {
-                                    inline_repo_name.unwrap_or("Fast")
+                                    inline_repo_name
+                                        .or(attached_repo_name)
+                                        .unwrap_or("Fast")
                                 } else {
                                     mission
                                         .repo_id
                                         .and_then(|id| repos.iter().find(|r| r.id == id))
                                         .map(|r| r.name.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                        .or(attached_repo_name)
                                         .unwrap_or("No repo")
                                 };
                                 let status_text = if is_done { "Done" } else { "Active" };
@@ -853,7 +872,7 @@ pub fn render_left_rail(
                                                     if tokens.is_dark { 125 } else { 105 },
                                                 ),
                                             ),
-                                            if inline_repo_name.is_some() {
+                                            if has_fast_repo_label {
                                                 tokens.text_secondary
                                             } else {
                                                 tokens.accent_mint
@@ -891,7 +910,7 @@ pub fn render_left_rail(
                                                 .selectable(false),
                                             );
                                         });
-                                    if is_fast && inline_repo_name.is_some() {
+                                    if is_fast && has_fast_repo_label {
                                         Frame::new()
                                             .fill(color_with_alpha(
                                                 tokens.accent_mint,
@@ -942,6 +961,17 @@ pub fn render_left_rail(
                                             });
                                     }
                                 });
+
+                                // Line 3 (optional): attached local repo worktree / current branch badge
+                                if let Some((badge, label)) = &attached_target {
+                                    prepared.content_ui.add_space(4.0);
+                                    render_attached_target_line(
+                                        &mut prepared.content_ui,
+                                        tokens,
+                                        badge,
+                                        label,
+                                    );
+                                }
 
                                 let outer_rect =
                                     prepared.frame.outer_rect(prepared.content_ui.min_rect());
@@ -1039,8 +1069,13 @@ pub fn render_left_rail(
                                     );
                                 }
 
-                                let card_acc_label =
-                                    format!("Mission: {title_text} ({repo_name}, {status_text})");
+                                let card_acc_label = if let Some((badge, label)) = &attached_target {
+                                    format!(
+                                        "Mission: {title_text} ({repo_name}, {badge} {label}, {status_text})"
+                                    )
+                                } else {
+                                    format!("Mission: {title_text} ({repo_name}, {status_text})")
+                                };
                                 card_resp.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::Role::Button,
@@ -1050,6 +1085,24 @@ pub fn render_left_rail(
                                     )
                                 });
                                 finalize_interactive_response(ui, &card_resp, radius, tokens, false);
+                                let card_resp = if let Some((badge, label)) = &attached_target {
+                                    let kind_text = match *badge {
+                                        "WT" => "Worktree",
+                                        "GIT" => "Branch",
+                                        _ => "Local folder",
+                                    };
+                                    let path_line = mission
+                                        .worktree_path
+                                        .as_deref()
+                                        .or(mission.attached_repo_path.as_deref())
+                                        .map(|p| format!("\n{}", p.display()))
+                                        .unwrap_or_default();
+                                    card_resp.on_hover_text(format!(
+                                        "{kind_text}: {label}{path_line}"
+                                    ))
+                                } else {
+                                    card_resp
+                                };
                                 if card_idx == 0 {
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
@@ -1286,13 +1339,17 @@ fn render_mission_series_card(
     } else {
         None
     };
+    let attached_repo_name = latest.attached_repo_display_name();
+    let attached_target = latest.attached_target_badge_and_label();
+    let has_fast_repo_label = inline_repo_name.is_some() || attached_repo_name.is_some();
     let repo_name = if is_fast {
-        inline_repo_name.unwrap_or("Fast")
+        inline_repo_name.or(attached_repo_name).unwrap_or("Fast")
     } else {
         latest
             .repo_id
             .and_then(|id| repos.iter().find(|r| r.id == id))
             .map(|r| r.name.as_str())
+            .or(attached_repo_name)
             .unwrap_or("No repo")
     };
 
@@ -1506,7 +1563,7 @@ fn render_mission_series_card(
                             egui::Label::new(
                                 RichText::new(repo_name)
                                     .size(10.0)
-                                    .color(if is_fast && inline_repo_name.is_none() {
+                                    .color(if is_fast && !has_fast_repo_label {
                                         tokens.accent_mint
                                     } else {
                                         tokens.text_secondary
@@ -1515,7 +1572,7 @@ fn render_mission_series_card(
                             .selectable(false),
                         );
                     });
-                if is_fast && inline_repo_name.is_some() {
+                if is_fast && has_fast_repo_label {
                     Frame::new()
                         .fill(color_with_alpha(
                             tokens.accent_mint,
@@ -1536,6 +1593,11 @@ fn render_mission_series_card(
                         });
                 }
             });
+
+            if let Some((badge, label)) = &attached_target {
+                ui.add_space(4.0);
+                render_attached_target_line(ui, tokens, badge, label);
+            }
 
             if is_collapsed {
                 return;
@@ -2489,6 +2551,50 @@ fn pr_actions_menu_danger_item(
         });
     }
     resp
+}
+
+fn render_attached_target_line(ui: &mut Ui, tokens: &ThemeTokens, badge: &str, label: &str) {
+    let accent = if badge == "WT" {
+        tokens.accent_mint
+    } else {
+        tokens.accent_sky
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        Frame::new()
+            .fill(color_with_alpha(
+                accent,
+                if tokens.is_dark { 28 } else { 20 },
+            ))
+            .stroke(Stroke::new(
+                0.8,
+                color_with_alpha(accent, if tokens.is_dark { 115 } else { 95 }),
+            ))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(4, 1))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(badge)
+                            .size(9.0)
+                            .strong()
+                            .monospace()
+                            .color(accent),
+                    )
+                    .selectable(false),
+                );
+            });
+        ui.add(
+            egui::Label::new(
+                RichText::new(label)
+                    .size(10.5)
+                    .monospace()
+                    .color(tokens.text_secondary),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    });
 }
 
 fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> egui::Response {

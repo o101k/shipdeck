@@ -24,28 +24,44 @@ pub fn render_one_liner(
                 None
             }
         })
+        .or_else(|| mission.attached_repo_display_name())
         .unwrap_or("target repo");
 
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
+    let base_branch = if !mission.base_branch.trim().is_empty() {
+        Some(mission.base_branch.trim())
+    } else {
+        repo.map(|r| r.default_base_branch.trim())
+            .filter(|s| !s.is_empty())
+    };
     let title = mission.title.trim();
     let target_desc = if !pr_ref.is_empty() && !branch.is_empty() {
         format!("{pr_ref} ({branch})")
     } else if !pr_ref.is_empty() {
         pr_ref.to_string()
     } else if !branch.is_empty() {
-        format!("branch {branch}")
+        if mission.attached_is_detached {
+            format!("detached HEAD {branch}")
+        } else if let Some(base) = base_branch
+            && base != branch
+        {
+            format!("branch {branch} -> {base}")
+        } else {
+            format!("branch {branch}")
+        }
     } else if !title.is_empty() {
         title.to_string()
     } else {
         "this task".to_string()
     };
 
-    let auto_detect_hint = if pr_ref.is_empty() && branch.is_empty() {
-        " Auto-detect the active branch, repository context, and any relevant changes from this workspace."
-    } else {
-        ""
-    };
+    let auto_detect_hint =
+        if pr_ref.is_empty() && branch.is_empty() && !mission.has_attached_local_repo() {
+            " Auto-detect the active branch, repository context, and any relevant changes from this workspace."
+        } else {
+            ""
+        };
 
     let squad_name = template.map(|t| t.name.trim()).filter(|s| !s.is_empty());
 
@@ -59,6 +75,8 @@ pub fn render_one_liner(
     }
     if let Some(wt) = &mission.worktree_path {
         extras.push(format!("Worktree: {}", wt.display()));
+    } else if let Some(local) = &mission.attached_repo_path {
+        extras.push(format!("Repo: {}", local.display()));
     }
     if mission.plan_before_editing {
         extras.push("Plan first".to_string());
