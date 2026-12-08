@@ -1156,13 +1156,13 @@ fn legacy_missions_toml_without_pass_fields_loads_cleanly() {
     let storage = StorageManager::with_root(&tmp.path);
     let legacy_id = Uuid::new_v4();
     let legacy_toml = format!(
-        r#"schema_version = 1
+        r##"schema_version = 1
 
 [data]
 items = [
   {{ id = "{legacy_id}", title = "Legacy PR #12", pr_ref = "#12", branch = "feat/legacy", base_branch = "main", status = "Queued", active_chip_ids = [], disabled_step_ids = [], extra_checks = ["Check edge cases"], dispatch_style = "Concise", autonomy = "Guided", mode = "Normal", notes = "Legacy note", created_at = "2026-11-25T18:00:00Z" }}
 ]
-"#
+"##
     );
     fs::write(storage.missions_index_path(), legacy_toml).expect("write legacy missions.toml");
 

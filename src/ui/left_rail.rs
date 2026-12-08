@@ -53,7 +53,7 @@ impl<'a> SidebarGroup<'a> {
     }
 
     fn latest_pass(&self) -> &'a Mission {
-        *self.passes.last().expect("SidebarGroup is non-empty")
+        self.passes.last().expect("SidebarGroup is non-empty")
     }
 }
 
