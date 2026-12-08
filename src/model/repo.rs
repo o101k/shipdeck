@@ -35,6 +35,10 @@ pub struct RepoProfile {
     #[serde(default)]
     pub verification_notes: String,
     #[serde(default)]
+    pub environment_constraints: String,
+    #[serde(default)]
+    pub has_agents_md: bool,
+    #[serde(default)]
     pub commands: RepoCommands,
     pub custom_vars: Vec<RepoVar>,
     pub default_template_id: Option<Uuid>,
@@ -55,6 +59,8 @@ impl Default for RepoProfile {
             architecture_notes: String::new(),
             sensitive_paths: Vec::new(),
             verification_notes: String::new(),
+            environment_constraints: String::new(),
+            has_agents_md: false,
             commands: RepoCommands::default(),
             custom_vars: Vec::new(),
             default_template_id: None,

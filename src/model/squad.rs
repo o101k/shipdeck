@@ -91,6 +91,12 @@ pub struct SubagentStep {
     pub output_contract: String,
     pub guardrails: String,
     pub can_edit_files: bool,
+    /// Optional path/scope ownership hint (e.g. `"src/compiler/, tests/"`) for parallel edit isolation.
+    #[serde(default)]
+    pub owned_paths: String,
+    /// Hint that this step should run in an isolated git worktree when editing in parallel.
+    #[serde(default)]
+    pub use_worktree: bool,
     pub max_iterations: u8,
 }
 
@@ -112,9 +118,50 @@ impl Default for SubagentStep {
             output_contract: String::new(),
             guardrails: String::new(),
             can_edit_files: false,
+            owned_paths: String::new(),
+            use_worktree: false,
             max_iterations: 1,
         }
     }
+}
+
+/// Returns wave numbers where a `Parallel` wave has 2+ active editing steps that are not all
+/// isolated via `use_worktree` or explicit `owned_paths`.
+pub fn parallel_write_conflict_waves(
+    steps: &[SubagentStep],
+    disabled_step_ids: &[Uuid],
+) -> Vec<u8> {
+    use std::collections::BTreeMap;
+
+    let mut waves: BTreeMap<u8, Vec<&SubagentStep>> = BTreeMap::new();
+    for step in steps {
+        if !disabled_step_ids.contains(&step.id) {
+            waves.entry(step.wave).or_default().push(step);
+        }
+    }
+
+    let mut conflicts = Vec::new();
+    for (wave_num, active_steps) in waves {
+        let is_parallel = active_steps
+            .first()
+            .is_some_and(|s| s.stage_kind == StageKind::Parallel);
+        if !is_parallel {
+            continue;
+        }
+        let writers: Vec<&&SubagentStep> = active_steps
+            .iter()
+            .filter(|s| s.can_edit_files)
+            .collect();
+        if writers.len() >= 2 {
+            let all_isolated = writers
+                .iter()
+                .all(|s| s.use_worktree || !s.owned_paths.trim().is_empty());
+            if !all_isolated {
+                conflicts.push(wave_num);
+            }
+        }
+    }
+    conflicts
 }
 
 impl SubagentStep {

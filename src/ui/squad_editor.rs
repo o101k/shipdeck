@@ -1,7 +1,9 @@
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Shadow, Stroke, Ui};
 use uuid::Uuid;
 
-use crate::model::{ModelHint, StageKind, SubagentBlueprint, SubagentStep};
+use crate::model::{
+    ModelHint, StageKind, SubagentBlueprint, SubagentStep, parallel_write_conflict_waves,
+};
 
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_bool_eased,
@@ -72,6 +74,8 @@ pub fn make_step_from_blueprint(bp: &SubagentBlueprint, wave: u8) -> SubagentSte
         output_contract: bp.output_contract.clone(),
         guardrails: bp.guardrails.clone(),
         can_edit_files: bp.can_edit_files,
+        owned_paths: String::new(),
+        use_worktree: false,
         max_iterations: if bp.default_stage_kind == StageKind::VerifierLoop {
             2
         } else {
@@ -98,6 +102,8 @@ pub fn make_fast_step(wave: u8) -> SubagentStep {
         output_contract: String::new(),
         guardrails: String::new(),
         can_edit_files: false,
+        owned_paths: String::new(),
+        use_worktree: false,
         max_iterations: 1,
     }
 }
@@ -120,6 +126,8 @@ pub fn make_custom_step(wave: u8) -> SubagentStep {
         output_contract: String::new(),
         guardrails: String::new(),
         can_edit_files: false,
+        owned_paths: String::new(),
+        use_worktree: false,
         max_iterations: 1,
     }
 }
@@ -145,6 +153,38 @@ pub fn render_squad_steps_list(
     ordered_indices.sort_by_key(|&i| steps[i].wave);
 
     let mut duplicate_step_idx: Option<usize> = None;
+
+    let disabled_slice: &[Uuid] = disabled_step_ids
+        .as_deref()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let conflict_waves = parallel_write_conflict_waves(steps, disabled_slice);
+    if !conflict_waves.is_empty() {
+        let wave_labels: Vec<String> = conflict_waves
+            .iter()
+            .map(|w| format!("Wave {w}"))
+            .collect();
+        Frame::new()
+            .fill(color_with_alpha(tokens.accent_amber, 24))
+            .stroke(Stroke::new(1.0, color_with_alpha(tokens.accent_amber, 130)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Parallel edit warning ({}): 2+ parallel steps can edit files. Set Owned Scope or Worktree isolation under Advanced to avoid file collisions.",
+                            wave_labels.join(", ")
+                        ))
+                        .size(11.5)
+                        .color(tokens.accent_amber),
+                    )
+                    .wrap(),
+                );
+            });
+        ui.add_space(6.0);
+    }
 
     if ordered_indices.is_empty() {
         Frame::new()
@@ -562,7 +602,44 @@ pub fn render_squad_steps_list(
                                     if edit_cb.changed() {
                                         outcome.dirty = true;
                                     }
+
+                                    if step.can_edit_files {
+                                        let wt_cb = ui.checkbox(
+                                            &mut step.use_worktree,
+                                            "Worktree isolated",
+                                        );
+                                        enhance_checkbox_focus(ui, &wt_cb, tokens);
+                                        if wt_cb.changed() {
+                                            outcome.dirty = true;
+                                        }
+                                    }
                                 });
+
+                                if step.can_edit_files {
+                                    ui.add_space(6.0);
+                                    let scope_lbl = optional_field_label(
+                                        ui,
+                                        tokens,
+                                        "Owned Scope",
+                                        11.5,
+                                        false,
+                                    );
+                                    ui.add_space(3.0);
+                                    let scope_resp = ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut step.owned_paths)
+                                                .hint_text(
+                                                    "Disjoint paths for parallel safety (e.g. src/compiler/, tests/)",
+                                                )
+                                                .desired_width(f32::INFINITY)
+                                                .margin(Margin::symmetric(8, 5)),
+                                        )
+                                        .labelled_by(scope_lbl.id);
+                                    enhance_standard_focus(ui, &scope_resp, 6, tokens);
+                                    if scope_resp.changed() {
+                                        outcome.dirty = true;
+                                    }
+                                }
 
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {

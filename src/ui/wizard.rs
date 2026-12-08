@@ -6,9 +6,11 @@ use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
 use crate::model::{
-    AutonomyLevel, FindingSeverity, FocusChip, Mission, MissionStatus, OrchestrationTemplate,
-    OutputTab, RepoProfile, ReportVerdict, SubagentStep, format_model_effort_summary,
+    AgentReport, AutonomyLevel, DispatchStyle, FindingSeverity, FocusChip, Mission, MissionStatus,
+    OrchestrationTemplate, OutputTab, RepoProfile, ReportVerdict, SubagentStep,
+    format_model_effort_summary,
 };
+use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -28,10 +30,11 @@ use super::squad_editor::{
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
-    claim_form_entry_focus, consume_escape_in_workspace, enhance_standard_focus,
-    handle_horizontal_group_arrows, interactive_card, interactive_card_labelled_by,
-    optional_field_label, optional_tag, pill_chip, request_focus_slot, restore_focus_id,
-    right_aligned_horizontal, section_card, shortcut_label, stage_color,
+    claim_form_entry_focus, consume_escape_in_workspace, enhance_checkbox_focus,
+    enhance_standard_focus, handle_horizontal_group_arrows, interactive_card,
+    interactive_card_labelled_by, optional_field_label, optional_tag, pill_chip,
+    request_focus_slot, restore_focus_id, right_aligned_horizontal, section_card, shortcut_label,
+    stage_color,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -158,6 +161,15 @@ pub struct WizardState {
     pub expanded_local_step_id: Option<Uuid>,
     pub local_step_advanced_open: bool,
     pub local_squad_directive_open: bool,
+    pub scope_guardrails_open: bool,
+    pub new_non_goal: String,
+    pub new_reference_file: String,
+    pub add_report_open: bool,
+    pub draft_report_agent: String,
+    pub draft_report_verdict: ReportVerdict,
+    pub draft_report_summary: String,
+    pub draft_report_finding: String,
+    pub lesson_draft: String,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -202,6 +214,8 @@ pub struct WizardActions {
     pub create_new_template: bool,
     pub edit_template: Option<Uuid>,
     pub save_local_as_template: Option<Uuid>,
+    pub create_fix_mission_from_report: Option<(Uuid, Uuid)>,
+    pub save_repo_lesson: Option<(Uuid, String)>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -221,6 +235,8 @@ impl WizardActions {
             create_new_template: false,
             edit_template: None,
             save_local_as_template: None,
+            create_fix_mission_from_report: None,
+            save_repo_lesson: None,
             request_delete: None,
         }
     }
@@ -409,6 +425,7 @@ pub fn render_wizard(
                     m_idx,
                     output_tab,
                     compiled,
+                    state,
                     &mut actions,
                 );
             }
@@ -2393,6 +2410,9 @@ fn render_step2_checks(
             true,
         );
 
+        ui.add_space(10.0);
+        render_scope_guardrails_section(ui, tokens, mission, state, actions);
+
         ui.add_space(12.0);
 
         // Bottom navigation bar
@@ -2661,6 +2681,9 @@ fn render_step2_fast_checks(
                     },
                 );
             });
+
+        ui.add_space(10.0);
+        render_scope_guardrails_section(ui, tokens, mission, state, actions);
 
         ui.add_space(12.0);
 
@@ -3146,6 +3169,7 @@ fn render_extra_checks_section(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_step3_copy(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -3153,6 +3177,7 @@ fn render_step3_copy(
     m_idx: usize,
     output_tab: &mut OutputTab,
     compiled: Option<&CompiledMission>,
+    state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
     let is_fast = data.missions[m_idx].is_fast_mode();
@@ -3331,7 +3356,81 @@ fn render_step3_copy(
 
         ui.add_space(12.0);
 
-        // Prompt Mode toggle (gliding segmented switch)
+        // Dispatch Style (3-pill selector)
+        ui.label(
+            RichText::new("Dispatch Style")
+                .size(12.5)
+                .strong()
+                .color(tokens.text_secondary),
+        );
+        ui.add_space(6.0);
+
+        let mut dispatch_items = Vec::with_capacity(3);
+        ui.columns(3, |cols| {
+            let options = [
+                (
+                    DispatchStyle::Concise,
+                    "Concise",
+                    "High-signal summary",
+                    tokens.accent_primary,
+                ),
+                (
+                    DispatchStyle::StrictVerifier,
+                    "Strict Verifier",
+                    "Proof & exact output",
+                    tokens.accent_amber,
+                ),
+                (
+                    DispatchStyle::AutoFixAndVerify,
+                    "Auto-Fix & Verify",
+                    "Fix & re-verify green",
+                    tokens.accent_mint,
+                ),
+            ];
+            for (idx, (style, title, sub, accent)) in options.into_iter().enumerate() {
+                let ui = &mut cols[idx];
+                let active = mission.dispatch_style == style;
+                let resp = interactive_card_labelled_by(
+                    ui,
+                    tokens,
+                    InteractiveCardStyle::new(accent)
+                        .selected(active)
+                        .corner_radius(9)
+                        .inner_margin(Margin::symmetric(10, 7)),
+                    |ui| {
+                        let title_id = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(title).size(12.5).strong().color(if active {
+                                        tokens.text_primary
+                                    } else {
+                                        tokens.text_secondary
+                                    }),
+                                )
+                                .selectable(false),
+                            )
+                            .id;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub).size(10.5).color(tokens.text_muted),
+                            )
+                            .selectable(false),
+                        );
+                        title_id
+                    },
+                );
+                dispatch_items.push((resp.id, resp.enabled()));
+                if resp.clicked() && mission.dispatch_style != style {
+                    mission.dispatch_style = style;
+                    actions.dirty = true;
+                }
+            }
+        });
+        handle_horizontal_group_arrows(ui, &dispatch_items);
+
+        ui.add_space(10.0);
+
+        // Prompt Mode toggle (gliding segmented switch) + report-back opt-in
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
             Frame::new()
@@ -3394,6 +3493,19 @@ fn render_step3_copy(
                         handle_horizontal_group_arrows(ui, &mode_items);
                     });
                 });
+
+            let report_cb = ui
+                .checkbox(
+                    &mut mission.include_report_instructions,
+                    "Include report-back CLI",
+                )
+                .on_hover_text(
+                    "Adds a `shipdeck report` command at the end of the brief so the agent can send structured verdicts & findings back.",
+                );
+            enhance_checkbox_focus(ui, &report_cb, tokens);
+            if report_cb.changed() {
+                actions.dirty = true;
+            }
         });
 
         ui.add_space(10.0);
@@ -3492,25 +3604,71 @@ fn render_step3_copy(
         }
     });
 
-    // Agent Reports card (shown when a mission has attached reports)
+    // Agent Reports card & manual report logger
+    let mission_id = data.missions[m_idx].id;
+    let has_repo_for_lesson = data.missions[m_idx].resolve_repo(&data.repos).is_some();
     if !data.missions[m_idx].reports.is_empty() {
         ui.add_space(12.0);
         let reports_t = transition_progress(
             ui.ctx(),
-            egui::Id::unique(("wizard_agent_reports_enter", data.missions[m_idx].id)),
+            egui::Id::unique(("wizard_agent_reports_enter", mission_id)),
             data.missions[m_idx].reports.len() as u64,
             DURATION_MEDIUM,
         );
         with_slide_fade(ui, reports_t, egui::vec2(0.0, 10.0), |ui| {
-            render_agent_reports_card(ui, tokens, &data.missions[m_idx].reports);
+            render_agent_reports_card(
+                ui,
+                tokens,
+                mission_id,
+                &data.missions[m_idx].reports,
+                actions,
+            );
         });
     }
+
+    ui.add_space(10.0);
+    render_log_report_card(ui, tokens, &mut data.missions[m_idx], state, actions);
 
     ui.add_space(12.0);
 
     // Bottom Completion Card
     let is_done = data.missions[m_idx].status == MissionStatus::Done;
     section_card(ui, tokens, |ui| {
+        if has_repo_for_lesson {
+            let lesson_lbl = optional_field_label(ui, tokens, "Save Lesson to Repo", 11.5, false);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let lesson_resp = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut state.lesson_draft)
+                            .id_salt(("wizard_repo_lesson", mission_id))
+                            .hint_text("Turn an agent mistake into a permanent repo rule...")
+                            .desired_width((ui.available_width() - 96.0).max(180.0))
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .labelled_by(lesson_lbl.id);
+                enhance_standard_focus(ui, &lesson_resp, 6, tokens);
+                let enter_lesson =
+                    lesson_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let can_save = !state.lesson_draft.trim().is_empty();
+                let save_clicked = ui
+                    .add_enabled(
+                        can_save,
+                        StyledButton::new(tokens, "Save Rule", ButtonTone::Secondary)
+                            .font_size(11.5)
+                            .corner_radius(7)
+                            .min_size(egui::vec2(86.0, 28.0)),
+                    )
+                    .clicked();
+                if (save_clicked || enter_lesson) && can_save {
+                    actions.save_repo_lesson =
+                        Some((mission_id, state.lesson_draft.trim().to_string()));
+                    state.lesson_draft.clear();
+                }
+            });
+            ui.add_space(10.0);
+        }
+
         ui.horizontal(|ui| {
             if ui
                 .add(
@@ -3575,10 +3733,390 @@ fn render_step3_copy(
     });
 }
 
+fn render_scope_guardrails_section(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    let badge_count = mission.non_goals.len()
+        + mission.reference_files.len()
+        + usize::from(mission.plan_before_editing);
+    let label = if badge_count > 0 {
+        format!("Scope, Files & Plan Guardrails ({badge_count})")
+    } else {
+        "Scope, Files & Plan Guardrails".to_string()
+    };
+
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                StyledButton::new(tokens, label, ButtonTone::Ghost)
+                    .disclosure_chevron(state.scope_guardrails_open)
+                    .font_size(11.5)
+                    .selected(state.scope_guardrails_open)
+                    .corner_radius(6)
+                    .padding(egui::vec2(7.0, 3.0)),
+            )
+            .clicked()
+        {
+            state.scope_guardrails_open = !state.scope_guardrails_open;
+        }
+        optional_tag(ui, tokens);
+    });
+
+    animated_disclosure(
+        ui,
+        ("wizard_scope_guardrails", mission.id),
+        state.scope_guardrails_open,
+        |ui| {
+            ui.add_space(6.0);
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+
+                    let plan_cb = ui
+                        .checkbox(
+                            &mut mission.plan_before_editing,
+                            "Confirm plan before editing files",
+                        )
+                        .on_hover_text(
+                            "Instructs the agent to present a concise plan and wait for confirmation before making edits.",
+                        );
+                    enhance_checkbox_focus(ui, &plan_cb, tokens);
+                    if plan_cb.changed() {
+                        actions.dirty = true;
+                    }
+
+                    ui.add_space(8.0);
+                    let files_lbl =
+                        optional_field_label(ui, tokens, "Starting Files / Entrypoints", 11.5, false);
+                    ui.add_space(3.0);
+                    if !mission.reference_files.is_empty() {
+                        let mut remove_ref = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                            for (idx, path) in mission.reference_files.iter().enumerate() {
+                                Frame::new()
+                                    .fill(tokens.bg_input)
+                                    .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.label(
+                                                RichText::new(path)
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .color(tokens.text_primary),
+                                            );
+                                            if ui
+                                                .add(
+                                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                        .font_size(11.0)
+                                                        .padding(egui::vec2(3.0, 0.0))
+                                                        .accessible_label(format!(
+                                                            "Remove starting file {path}"
+                                                        )),
+                                                )
+                                                .clicked()
+                                            {
+                                                remove_ref = Some(idx);
+                                            }
+                                        });
+                                    });
+                            }
+                        });
+                        if let Some(idx) = remove_ref {
+                            mission.reference_files.remove(idx);
+                            actions.dirty = true;
+                        }
+                        ui.add_space(4.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let ref_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.new_reference_file)
+                                    .id_salt(("wizard_new_ref_file", mission.id))
+                                    .hint_text("e.g. src/compiler/mission_md.rs")
+                                    .desired_width((ui.available_width() - 78.0).max(150.0))
+                                    .margin(Margin::symmetric(8, 5)),
+                            )
+                            .labelled_by(files_lbl.id);
+                        enhance_standard_focus(ui, &ref_resp, 6, tokens);
+                        let enter_ref =
+                            ref_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let can_add_ref = !state.new_reference_file.trim().is_empty();
+                        if (ui
+                            .add_enabled(
+                                can_add_ref,
+                                StyledButton::new(tokens, "+ Add", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(6)
+                                    .min_size(egui::vec2(66.0, 26.0))
+                                    .accessible_label("Add starting file"),
+                            )
+                            .clicked()
+                            || enter_ref)
+                            && can_add_ref
+                        {
+                            mission
+                                .reference_files
+                                .push(state.new_reference_file.trim().to_string());
+                            state.new_reference_file.clear();
+                            actions.dirty = true;
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    let ng_lbl =
+                        optional_field_label(ui, tokens, "Out of Scope / Non-Goals", 11.5, false);
+                    ui.add_space(3.0);
+                    if !mission.non_goals.is_empty() {
+                        let mut remove_ng = None;
+                        for (idx, ng) in mission.non_goals.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("• {ng}"))
+                                        .size(11.5)
+                                        .color(tokens.text_secondary),
+                                );
+                                right_aligned_horizontal(
+                                    ui,
+                                    ("wizard_ng_rm", mission.id, idx),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                    .font_size(11.0)
+                                                    .padding(egui::vec2(4.0, 1.0))
+                                                    .accessible_label(format!(
+                                                        "Remove non-goal {}",
+                                                        idx + 1
+                                                    )),
+                                            )
+                                            .clicked()
+                                        {
+                                            remove_ng = Some(idx);
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(idx) = remove_ng {
+                            mission.non_goals.remove(idx);
+                            actions.dirty = true;
+                        }
+                        ui.add_space(4.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let ng_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.new_non_goal)
+                                    .id_salt(("wizard_new_non_goal", mission.id))
+                                    .hint_text("e.g. Do not refactor unrelated modules or alter TOML schema")
+                                    .desired_width((ui.available_width() - 78.0).max(150.0))
+                                    .margin(Margin::symmetric(8, 5)),
+                            )
+                            .labelled_by(ng_lbl.id);
+                        enhance_standard_focus(ui, &ng_resp, 6, tokens);
+                        let enter_ng =
+                            ng_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let can_add_ng = !state.new_non_goal.trim().is_empty();
+                        if (ui
+                            .add_enabled(
+                                can_add_ng,
+                                StyledButton::new(tokens, "+ Add", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(6)
+                                    .min_size(egui::vec2(66.0, 26.0))
+                                    .accessible_label("Add non-goal"),
+                            )
+                            .clicked()
+                            || enter_ng)
+                            && can_add_ng
+                        {
+                            mission.non_goals.push(state.new_non_goal.trim().to_string());
+                            state.new_non_goal.clear();
+                            actions.dirty = true;
+                        }
+                    });
+                });
+        },
+    );
+}
+
+fn render_log_report_card(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                StyledButton::new(tokens, "+ Log Agent Report", ButtonTone::Ghost)
+                    .disclosure_chevron(state.add_report_open)
+                    .font_size(11.5)
+                    .selected(state.add_report_open)
+                    .corner_radius(6)
+                    .padding(egui::vec2(8.0, 4.0)),
+            )
+            .clicked()
+        {
+            state.add_report_open = !state.add_report_open;
+        }
+    });
+
+    animated_disclosure(
+        ui,
+        ("wizard_log_report_disclosure", mission.id),
+        state.add_report_open,
+        |ui| {
+            ui.add_space(6.0);
+            section_card(ui, tokens, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let agent_lbl = ui.label(
+                        RichText::new("Agent:")
+                            .size(11.5)
+                            .color(tokens.text_secondary),
+                    );
+                    let agent_resp = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut state.draft_report_agent)
+                                .id_salt(("wizard_report_agent", mission.id))
+                                .hint_text("Lead Orchestrator")
+                                .desired_width(150.0)
+                                .margin(Margin::symmetric(8, 5)),
+                        )
+                        .labelled_by(agent_lbl.id);
+                    enhance_standard_focus(ui, &agent_resp, 6, tokens);
+
+                    let verdict_lbl = ui.label(
+                        RichText::new("Verdict:")
+                            .size(11.5)
+                            .color(tokens.text_secondary),
+                    );
+                    let verdict_resp = egui::ComboBox::from_id_salt(("wizard_report_verdict", mission.id))
+                        .selected_text(state.draft_report_verdict.label())
+                        .width(145.0)
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                ReportVerdict::Approve,
+                                ReportVerdict::RequestChanges,
+                                ReportVerdict::Comment,
+                                ReportVerdict::Blocked,
+                            ] {
+                                ui.selectable_value(&mut state.draft_report_verdict, v, v.label());
+                            }
+                        })
+                        .response
+                        .labelled_by(verdict_lbl.id);
+                    enhance_standard_focus(ui, &verdict_resp, 6, tokens);
+                });
+
+                ui.add_space(6.0);
+                let summary_lbl = ui.label(
+                    RichText::new("Summary")
+                        .size(11.5)
+                        .color(tokens.text_secondary),
+                );
+                ui.add_space(2.0);
+                let summary_resp = ui
+                    .add(
+                        egui::TextEdit::multiline(&mut state.draft_report_summary)
+                            .id_salt(("wizard_report_summary", mission.id))
+                            .hint_text("Paste agent verdict summary or verification result...")
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .labelled_by(summary_lbl.id);
+                enhance_standard_focus(ui, &summary_resp, 6, tokens);
+
+                ui.add_space(6.0);
+                let finding_lbl =
+                    optional_field_label(ui, tokens, "Finding (severity|title|file:line|details)", 11.5, false);
+                ui.add_space(2.0);
+                let finding_resp = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut state.draft_report_finding)
+                            .id_salt(("wizard_report_finding", mission.id))
+                            .hint_text("e.g. major|Missing signature check|src/auth.rs:42|Verify HMAC before decode")
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(8, 5)),
+                    )
+                    .labelled_by(finding_lbl.id);
+                enhance_standard_focus(ui, &finding_resp, 6, tokens);
+
+                ui.add_space(8.0);
+                let can_attach = !state.draft_report_summary.trim().is_empty()
+                    || !state.draft_report_finding.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        can_attach,
+                        StyledButton::new(tokens, "Attach Report", ButtonTone::Primary)
+                            .font_size(12.0)
+                            .strong()
+                            .corner_radius(7),
+                    )
+                    .clicked()
+                {
+                    let mut findings = Vec::new();
+                    let raw_finding = state.draft_report_finding.trim();
+                    let mut parse_err = None;
+                    if !raw_finding.is_empty() {
+                        match parse_finding_spec(raw_finding) {
+                            Ok(f) => findings.push(f),
+                            Err(err) => parse_err = Some(err),
+                        }
+                    }
+                    if let Some(err) = parse_err {
+                        actions.toast = Some((err, tokens.accent_coral));
+                    } else {
+                        let agent = if state.draft_report_agent.trim().is_empty() {
+                            "Agent".to_string()
+                        } else {
+                            state.draft_report_agent.trim().to_string()
+                        };
+                        mission.reports.push(AgentReport {
+                            agent,
+                            verdict: state.draft_report_verdict,
+                            summary: state.draft_report_summary.trim().to_string(),
+                            findings,
+                            ..Default::default()
+                        });
+                        if matches!(
+                            mission.status,
+                            MissionStatus::Queued | MissionStatus::Dispatched
+                        ) {
+                            mission.status = MissionStatus::Reviewing;
+                        }
+                        state.draft_report_summary.clear();
+                        state.draft_report_finding.clear();
+                        state.add_report_open = false;
+                        actions.dirty = true;
+                        actions.toast = Some(("Report attached".to_string(), tokens.accent_sky));
+                    }
+                }
+            });
+        },
+    );
+}
+
 fn render_agent_reports_card(
     ui: &mut Ui,
     tokens: &ThemeTokens,
+    mission_id: Uuid,
     reports: &[crate::model::AgentReport],
+    actions: &mut WizardActions,
 ) {
     section_card(ui, tokens, |ui| {
         ui.horizontal(|ui| {
@@ -3703,6 +4241,32 @@ fn render_agent_reports_card(
                                 });
                             ui.add_space(4.0);
                         }
+                    }
+
+                    let actionable = !report.findings.is_empty()
+                        || matches!(
+                            report.verdict,
+                            ReportVerdict::RequestChanges | ReportVerdict::Blocked
+                        );
+                    if actionable {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    StyledButton::new(
+                                        tokens,
+                                        "Create Fix Mission from Findings",
+                                        ButtonTone::SoftAccent(tokens.accent_amber),
+                                    )
+                                    .font_size(11.5)
+                                    .corner_radius(7),
+                                )
+                                .clicked()
+                            {
+                                actions.create_fix_mission_from_report =
+                                    Some((mission_id, report.id));
+                            }
+                        });
                     }
                 });
         }

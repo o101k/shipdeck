@@ -38,6 +38,7 @@ fn make_audit_step(name: &str, badge: &str, wave: u8) -> SubagentStep {
         guardrails: "Verify directly in source.".to_string(),
         can_edit_files: wave == 2,
         max_iterations: 1,
+        ..Default::default()
     }
 }
 

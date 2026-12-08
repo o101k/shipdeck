@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use egui::{Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Stroke, Ui};
 use uuid::Uuid;
 
-use crate::compiler::render_agents_md;
+use crate::compiler::{AgentsMdOptions, render_agents_md_with_options, render_cursor_rule};
 use crate::model::{RepoProfile, RepoVar};
+use crate::repo_inspect::inspect_local_repo;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -16,8 +17,9 @@ use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
-    consume_escape_in_workspace, enhance_standard_focus, optional_field_label, optional_tag,
-    pill_chip, request_focus_slot, right_aligned_horizontal, section_card,
+    consume_escape_in_workspace, enhance_checkbox_focus, enhance_standard_focus,
+    optional_field_label, optional_tag, pill_chip, request_focus_slot, right_aligned_horizontal,
+    section_card,
 };
 
 pub const FOCUS_SLOT_REPO_NAME: &str = "repos_name_input";
@@ -40,6 +42,7 @@ pub fn make_blank_repo() -> RepoProfile {
 pub struct SimpleReposState {
     pub selected_repo_id: Option<Uuid>,
     pub advanced_open: bool,
+    pub include_squad_in_agents_md: bool,
     pub new_stack_tag: String,
     pub new_sensitive_path: String,
     pub new_var_key: String,
@@ -504,7 +507,7 @@ pub fn render_simple_repos(
                             .add(
                                 egui::TextEdit::singleline(&mut path_str)
                                     .hint_text("/path/to/local/checkout")
-                                    .desired_width((ui.available_width() - 96.0).max(180.0))
+                                    .desired_width((ui.available_width() - 180.0).max(160.0))
                                     .margin(Margin::symmetric(10, 6)),
                             )
                             .labelled_by(folder_lbl.id);
@@ -523,7 +526,7 @@ pub fn render_simple_repos(
                                 StyledButton::new(tokens, "Browse...", ButtonTone::Secondary)
                                     .font_size(12.0)
                                     .corner_radius(6)
-                                    .min_size(egui::vec2(86.0, 28.0)),
+                                    .min_size(egui::vec2(82.0, 28.0)),
                             )
                             .clicked()
                             && let Some(picked) = rfd::FileDialog::new().pick_folder()
@@ -531,7 +534,84 @@ pub fn render_simple_repos(
                             repo.local_path = Some(picked);
                             actions.dirty = true;
                         }
+                        let has_folder = repo
+                            .local_path
+                            .as_ref()
+                            .is_some_and(|p| p.is_dir());
+                        if ui
+                            .add_enabled(
+                                has_folder,
+                                StyledButton::new(
+                                    tokens,
+                                    "Detect",
+                                    ButtonTone::SoftAccent(tokens.accent_sky),
+                                )
+                                .font_size(12.0)
+                                .corner_radius(6)
+                                .min_size(egui::vec2(72.0, 28.0)),
+                            )
+                            .on_hover_text(
+                                "Read-only scan for stack, default branch, AGENTS.md, CI workflows, and commands",
+                            )
+                            .on_disabled_hover_text("Set an existing Local Folder first")
+                            .clicked()
+                            && let Some(local) = repo.local_path.clone()
+                        {
+                            match inspect_local_repo(&local) {
+                                Ok(info) => {
+                                    let applied = info.apply_to_repo(repo);
+                                    if applied.is_empty() {
+                                        actions.toast = Some((
+                                            "Repo already up to date with folder".to_string(),
+                                            tokens.accent_sky,
+                                        ));
+                                    } else {
+                                        actions.dirty = true;
+                                        actions.toast = Some((
+                                            format!("Detected: {}", applied.join(", ")),
+                                            tokens.accent_mint,
+                                        ));
+                                    }
+                                }
+                                Err(err) => {
+                                    actions.toast = Some((err, tokens.accent_coral));
+                                }
+                            }
+                        }
                     });
+
+                    ui.add_space(8.0);
+                    let agents_cb = ui
+                        .checkbox(
+                            &mut repo.has_agents_md,
+                            "Repo already has AGENTS.md / CLAUDE.md (keep mission briefs concise)",
+                        )
+                        .on_hover_text(
+                            "When enabled, compiled mission briefs reference the repo's AGENTS.md instead of repeating full conventions.",
+                        );
+                    enhance_checkbox_focus(ui, &agents_cb, tokens);
+                    if agents_cb.changed() {
+                        actions.dirty = true;
+                    }
+
+                    ui.add_space(8.0);
+                    optional_field_label(ui, tokens, "Environment Constraints", 11.5, false);
+                    ui.add_space(3.0);
+                    if rich_text_editor(
+                        ui,
+                        tokens,
+                        ("repo_env_constraints", repo.id),
+                        &mut repo.environment_constraints,
+                        RichEditorConfig::new(
+                            "e.g. Do not run local builds/tests — push and verify via GitHub Actions CI...",
+                            2,
+                        )
+                        .with_accessible_label("Environment Constraints"),
+                    )
+                    .changed
+                    {
+                        actions.dirty = true;
+                    }
 
                     ui.add_space(10.0);
 
@@ -1381,6 +1461,19 @@ pub fn render_simple_repos(
                         repo.name.trim()
                     };
 
+                    let export_opts = AgentsMdOptions {
+                        include_default_squad: state.include_squad_in_agents_md,
+                    };
+                    if tpl.is_some() {
+                        let squad_cb = ui
+                            .checkbox(
+                                &mut state.include_squad_in_agents_md,
+                                "Include default squad in exported AGENTS.md (off = lean evergreen root file)",
+                            );
+                        enhance_checkbox_focus(ui, &squad_cb, tokens);
+                        ui.add_space(6.0);
+                    }
+
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                         let copy_btn = ui.add(
@@ -1390,7 +1483,7 @@ pub fn render_simple_repos(
                                 .corner_radius(7),
                         );
                         if copy_btn.clicked() {
-                            let md = render_agents_md(repo, tpl);
+                            let md = render_agents_md_with_options(repo, tpl, export_opts);
                             actions.copy_text = Some(md);
                             actions.toast = Some((
                                 format!("Copied AGENTS.md for {display_name}"),
@@ -1414,7 +1507,7 @@ pub fn render_simple_repos(
                             )
                             .clicked()
                         {
-                            let md = render_agents_md(repo, tpl);
+                            let md = render_agents_md_with_options(repo, tpl, export_opts);
                             let target = if let Some(local) = &repo.local_path
                                 && local.is_dir()
                             {
@@ -1440,6 +1533,30 @@ pub fn render_simple_repos(
                                     }
                                 }
                             }
+                        }
+
+                        if ui
+                            .add(
+                                StyledButton::new(
+                                    tokens,
+                                    "Copy Cursor Rule (.mdc)",
+                                    ButtonTone::Secondary,
+                                )
+                                .font_size(12.0)
+                                .corner_radius(7),
+                            )
+                            .clicked()
+                        {
+                            let (rel_path, mdc) = render_cursor_rule(
+                                repo,
+                                tpl,
+                                state.include_squad_in_agents_md,
+                            );
+                            actions.copy_text = Some(mdc);
+                            actions.toast = Some((
+                                format!("Copied {rel_path}"),
+                                tokens.accent_sky,
+                            ));
                         }
 
                         right_aligned_horizontal(ui, "repos_delete_actions", |ui| {

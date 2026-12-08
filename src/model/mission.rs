@@ -112,6 +112,18 @@ pub struct Mission {
     pub active_chip_ids: Vec<String>,
     pub disabled_step_ids: Vec<Uuid>,
     pub extra_checks: Vec<String>,
+    /// Explicit out-of-scope boundaries / non-goals to prevent scope creep.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_goals: Vec<String>,
+    /// Optional starting files, directories, or symbols so agents skip blind exploration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_files: Vec<String>,
+    /// When true, instructs the agent to present a concise plan and wait for confirmation before editing.
+    #[serde(default)]
+    pub plan_before_editing: bool,
+    /// When true, includes CLI/inbox instructions for writing a structured `AgentReport` back to ShipDeck.
+    #[serde(default)]
+    pub include_report_instructions: bool,
     pub dispatch_style: DispatchStyle,
     #[serde(default)]
     pub autonomy: AutonomyLevel,
@@ -153,6 +165,10 @@ impl Default for Mission {
             active_chip_ids: Vec::new(),
             disabled_step_ids: Vec::new(),
             extra_checks: Vec::new(),
+            non_goals: Vec::new(),
+            reference_files: Vec::new(),
+            plan_before_editing: false,
+            include_report_instructions: false,
             dispatch_style: DispatchStyle::Concise,
             autonomy: AutonomyLevel::Guided,
             mode: MissionMode::Normal,
@@ -358,6 +374,10 @@ impl Mission {
             active_chip_ids: self.active_chip_ids.clone(),
             disabled_step_ids,
             extra_checks: self.extra_checks.clone(),
+            non_goals: self.non_goals.clone(),
+            reference_files: self.reference_files.clone(),
+            plan_before_editing: self.plan_before_editing,
+            include_report_instructions: self.include_report_instructions,
             dispatch_style: self.dispatch_style,
             autonomy: self.autonomy,
             mode: self.mode,
@@ -660,6 +680,80 @@ impl Mission {
         }
     }
 
+    /// Spins up a targeted follow-up fix mission preloaded with findings from an `AgentReport`.
+    pub fn from_report_findings(
+        &self,
+        report: &AgentReport,
+        shared_templates: &[OrchestrationTemplate],
+    ) -> Self {
+        let mut follow_up = self.duplicated(shared_templates);
+        let base_label = self.display_label(shared_templates, "Mission");
+        follow_up.title = format!("Fix: {base_label}");
+        follow_up.dispatch_style = DispatchStyle::AutoFixAndVerify;
+
+        let mut checks = Vec::new();
+        let mut refs = Vec::new();
+        for finding in &report.findings {
+            let loc = match (&finding.file, finding.line) {
+                (Some(f), Some(l)) if !f.trim().is_empty() => {
+                    let trimmed = f.trim();
+                    if !refs.iter().any(|r: &String| r == trimmed) {
+                        refs.push(trimmed.to_string());
+                    }
+                    format!(" ({trimmed}:{l})")
+                }
+                (Some(f), None) if !f.trim().is_empty() => {
+                    let trimmed = f.trim();
+                    if !refs.iter().any(|r: &String| r == trimmed) {
+                        refs.push(trimmed.to_string());
+                    }
+                    format!(" ({trimmed})")
+                }
+                _ => String::new(),
+            };
+            let title = finding.title.trim();
+            let details = finding.details.trim();
+            let item = match (title.is_empty(), details.is_empty()) {
+                (false, false) => format!("[{}] {title}{loc}: {details}", finding.severity.label()),
+                (false, true) => format!("[{}] {title}{loc}", finding.severity.label()),
+                (true, false) => format!("[{}]{loc} {details}", finding.severity.label()),
+                (true, true) => continue,
+            };
+            checks.push(item);
+        }
+
+        if checks.is_empty() && !report.summary.trim().is_empty() {
+            checks.push(format!("Address report feedback: {}", report.summary.trim()));
+        }
+
+        follow_up.extra_checks = checks;
+        for r in refs {
+            if !follow_up.reference_files.iter().any(|existing| existing == &r) {
+                follow_up.reference_files.push(r);
+            }
+        }
+
+        let agent_label = if report.agent.trim().is_empty() {
+            "Agent"
+        } else {
+            report.agent.trim()
+        };
+        let summary_note = if report.summary.trim().is_empty() {
+            format!(
+                "Follow-up fix mission generated from {agent_label} report ({}).",
+                report.verdict.label()
+            )
+        } else {
+            format!(
+                "Follow-up fix mission from {agent_label} report ({}): {}",
+                report.verdict.label(),
+                report.summary.trim()
+            )
+        };
+        follow_up.notes = summary_note;
+        follow_up
+    }
+
     /// Human-readable label for sidebars, command palette, and toasts.
     pub fn display_label(&self, templates: &[OrchestrationTemplate], fallback: &str) -> String {
         if !self.title.trim().is_empty() {
@@ -692,6 +786,8 @@ impl Mission {
 fn repo_profile_has_content(repo: &RepoProfile) -> bool {
     !repo.name.trim().is_empty()
         || !repo.verification_notes.trim().is_empty()
+        || !repo.environment_constraints.trim().is_empty()
+        || repo.has_agents_md
         || !repo.conventions.trim().is_empty()
         || !repo.architecture_notes.trim().is_empty()
         || !repo.tech_stack.is_empty()
