@@ -4186,7 +4186,9 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
 
 #[test]
 fn mission_manual_pass_and_grouped_next_pass_workflow() {
-    let (_tmp, mut harness) = build_harness();
+    let tmp = TempDir::new("mission_passes");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
     let pass1_id = harness.state().selected_mission_id.expect("selected mission");
 
     // 1. On Step 2, manually bump Pass 1 -> Pass 2 -> Pass 1
