@@ -232,8 +232,8 @@ pub struct WizardActions {
     pub copy_prompt_and_write: Option<Pos2>,
     pub copy_full_prompt: Option<Pos2>,
     pub copy_file_path: bool,
+    pub copy_text: Option<String>,
     pub toggle_done: Option<Pos2>,
-    pub start_next_pass: Option<Uuid>,
     pub start_next_pr: bool,
     pub open_repos: bool,
     pub open_templates: bool,
@@ -254,8 +254,8 @@ impl WizardActions {
             copy_prompt_and_write: None,
             copy_full_prompt: None,
             copy_file_path: false,
+            copy_text: None,
             toggle_done: None,
-            start_next_pass: None,
             start_next_pr: false,
             open_repos: false,
             open_templates: false,
@@ -1848,10 +1848,6 @@ fn render_step2_checks(
         );
         ui.add_space(10.0);
 
-        // Pass control (manual Pass 1 / Pass N selector + follow-up handoff context)
-        render_pass_control_section(ui, tokens, mission, actions);
-        ui.add_space(10.0);
-
         // 1. Squad selector + clear distinction between Reusable Templates and Mission-Only Squads
         let has_any_squad = !templates_snapshot.is_empty() || !mission.local_templates.is_empty();
         ui.horizontal(|ui| {
@@ -3045,29 +3041,20 @@ fn render_step2_checks(
 
         ui.add_space(10.0);
 
-        // 3. Requirements & Checks (plus carried-over items from previous passes)
-        let checks_heading = if mission.is_follow_up_pass() || !mission.carried_checks.is_empty() {
-            format!("New for Pass {}", mission.effective_pass_number())
-        } else {
-            "Requirements & Checks".to_string()
-        };
-        let checks_hint = if mission.is_follow_up_pass() {
-            "Add a new requirement, follow-up check, or fix to verify for this pass..."
-        } else {
-            "Add a requirement, task, or check..."
-        };
+        // 3. Requirements & Checks (plus items & notes from previous passes)
         render_extra_checks_section(
             ui,
             tokens,
             mission,
             state,
             actions,
-            &checks_heading,
-            checks_hint,
+            "Requirements & Checks",
+            "Add a requirement, task, or check...",
             false,
             true,
         );
         render_carried_checks_section(ui, tokens, mission, state, actions);
+        render_carried_notes_section(ui, tokens, mission, actions);
 
         ui.add_space(10.0);
         render_scope_guardrails_section(ui, tokens, mission, state, actions);
@@ -3164,34 +3151,20 @@ fn render_step2_fast_checks(
         );
         ui.add_space(10.0);
 
-        // Pass control (manual Pass 1 / Pass N selector + follow-up handoff context)
-        render_pass_control_section(ui, tokens, mission, actions);
-        ui.add_space(10.0);
-
         // 1. Requirements & Checks — immediately ready to type
-        let fast_checks_heading =
-            if mission.is_follow_up_pass() || !mission.carried_checks.is_empty() {
-                format!("New for Pass {}", mission.effective_pass_number())
-            } else {
-                "Requirements & Checks".to_string()
-            };
-        let fast_checks_hint = if mission.is_follow_up_pass() {
-            "Add a new requirement, follow-up check, or fix to verify for this pass..."
-        } else {
-            "Add a requirement, task, or check..."
-        };
         render_extra_checks_section(
             ui,
             tokens,
             mission,
             state,
             actions,
-            &fast_checks_heading,
-            fast_checks_hint,
+            "Requirements & Checks",
+            "Add a requirement, task, or check...",
             true,
             true,
         );
         render_carried_checks_section(ui, tokens, mission, state, actions);
+        render_carried_notes_section(ui, tokens, mission, actions);
 
         ui.add_space(12.0);
 
@@ -3421,16 +3394,44 @@ fn render_extra_checks_section(
     claim_entry_focus: bool,
     is_optional: bool,
 ) {
-    if is_optional {
-        optional_field_label(ui, tokens, heading, 12.5, true);
-    } else {
-        ui.label(
-            RichText::new(heading)
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
-    }
+    ui.horizontal(|ui| {
+        if is_optional {
+            optional_field_label(ui, tokens, heading, 12.5, true);
+        } else {
+            ui.label(
+                RichText::new(heading)
+                    .size(12.5)
+                    .strong()
+                    .color(tokens.text_secondary),
+            );
+        }
+        if !mission.extra_checks.is_empty() {
+            right_aligned_horizontal(ui, ("wizard_extra_checks_hdr_copy", mission.id), |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Copy all", ButtonTone::Ghost)
+                            .font_size(10.5)
+                            .text_color(tokens.text_muted)
+                            .selected_accent(tokens.accent_primary)
+                            .corner_radius(6)
+                            .padding(egui::vec2(6.0, 2.0))
+                            .accessible_label("Copy all requirements"),
+                    )
+                    .on_hover_text("Copy all requirements from this pass")
+                    .clicked()
+                {
+                    let joined = mission
+                        .extra_checks
+                        .iter()
+                        .map(|c| format!("- {}", c.trim()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    actions.copy_text = Some(joined);
+                    actions.toast = Some(("Copied requirements".to_string(), tokens.accent_sky));
+                }
+            });
+        }
+    });
     ui.add_space(5.0);
 
     if state
@@ -3643,7 +3644,7 @@ fn render_extra_checks_section(
                                         .color(tokens.accent_amber),
                                 );
                             }
-                            let content_w = (ui.available_width() - 126.0).max(150.0);
+                            let content_w = (ui.available_width() - 170.0).max(130.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(content_w, 0.0),
                                 egui::Layout::top_down(egui::Align::LEFT),
@@ -3653,6 +3654,27 @@ fn render_extra_checks_section(
                             );
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
+                                            .font_size(11.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_sky)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(38.0, 22.0))
+                                            .padding(egui::vec2(6.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Copy item {}",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Copy")
+                                    .clicked()
+                                {
+                                    actions.copy_text = Some(check.clone());
+                                    actions.toast =
+                                        Some(("Copied".to_string(), tokens.accent_sky));
+                                }
                                 if ui
                                     .add_enabled(
                                         idx > 0,
@@ -4309,30 +4331,6 @@ fn render_step3_copy(
             right_aligned_horizontal(ui, "wizard_step3_completion_actions", |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
-                let next_pass_num = data.missions[m_idx]
-                    .effective_pass_number()
-                    .saturating_add(1);
-                if ui
-                    .add(
-                        StyledButton::new(
-                            tokens,
-                            format!("+ Pass {next_pass_num}"),
-                            ButtonTone::SoftAccent(tokens.accent_primary),
-                        )
-                        .font_size(12.5)
-                        .strong()
-                        .corner_radius(9)
-                        .min_size(egui::vec2(96.0, 36.0))
-                        .accessible_label(format!("Start Pass {next_pass_num}")),
-                    )
-                    .on_hover_text(
-                        "Finish this pass and start the next pass grouped under this mission, carrying over all requirements",
-                    )
-                    .clicked()
-                {
-                    actions.start_next_pass = Some(mission_id);
-                }
-
                 let done_label = if is_done {
                     "Reopen".to_string()
                 } else {
@@ -4426,265 +4424,6 @@ fn render_step3_copy(
     });
 }
 
-fn render_pass_control_section(
-    ui: &mut Ui,
-    tokens: &ThemeTokens,
-    mission: &mut Mission,
-    actions: &mut WizardActions,
-) {
-    let pass_num = mission.effective_pass_number();
-    let is_follow_up = mission.is_follow_up_pass();
-    let show_follow_up_box = is_follow_up
-        || !mission.pass_handoff_note.trim().is_empty()
-        || !mission.since_ref.trim().is_empty()
-        || !mission.carried_notes.is_empty();
-
-    Frame::new()
-        .fill(if is_follow_up {
-            blend_color(
-                tokens.bg_surface_elevated,
-                tokens.accent_primary,
-                if tokens.is_dark { 0.12 } else { 0.06 },
-            )
-        } else {
-            tokens.bg_surface_elevated
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if is_follow_up {
-                color_with_alpha(
-                    tokens.accent_primary,
-                    if tokens.is_dark { 130 } else { 110 },
-                )
-            } else {
-                tokens.border_subtle
-            },
-        ))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                ui.label(
-                    RichText::new("Pass")
-                        .size(12.0)
-                        .strong()
-                        .color(tokens.text_secondary),
-                );
-                if ui
-                    .add_enabled(
-                        pass_num > 1,
-                        StyledButton::new(tokens, "−", ButtonTone::Secondary)
-                            .font_size(12.0)
-                            .strong()
-                            .corner_radius(6)
-                            .min_size(egui::vec2(24.0, 22.0))
-                            .padding(egui::vec2(4.0, 1.0))
-                            .accessible_label("Decrease pass number"),
-                    )
-                    .on_hover_text("Decrease pass number")
-                    .on_disabled_hover_text("Already on Pass 1")
-                    .clicked()
-                {
-                    mission.pass_number = pass_num.saturating_sub(1).max(1);
-                    actions.dirty = true;
-                }
-
-                let pill_col = if is_follow_up {
-                    tokens.accent_primary
-                } else {
-                    tokens.text_secondary
-                };
-                Frame::new()
-                    .fill(if is_follow_up {
-                        color_with_alpha(
-                            tokens.accent_primary,
-                            if tokens.is_dark { 40 } else { 26 },
-                        )
-                    } else {
-                        tokens.bg_input
-                    })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if is_follow_up {
-                            color_with_alpha(tokens.accent_primary, 150)
-                        } else {
-                            tokens.border_subtle
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("Pass {pass_num}"))
-                                .size(11.5)
-                                .strong()
-                                .color(if is_follow_up {
-                                    pill_col
-                                } else {
-                                    tokens.text_primary
-                                }),
-                        );
-                    });
-
-                if ui
-                    .add(
-                        StyledButton::new(tokens, "+", ButtonTone::Secondary)
-                            .font_size(12.0)
-                            .strong()
-                            .corner_radius(6)
-                            .min_size(egui::vec2(24.0, 22.0))
-                            .padding(egui::vec2(4.0, 1.0))
-                            .accessible_label("Increase pass number"),
-                    )
-                    .on_hover_text("Mark as a follow-up pass (Pass 2, Pass 3, ...)")
-                    .clicked()
-                {
-                    mission.pass_number = pass_num.saturating_add(1);
-                    actions.dirty = true;
-                }
-
-                if is_follow_up {
-                    badge_pill(ui, "FOLLOW-UP", tokens.accent_primary);
-                    ui.label(
-                        RichText::new(
-                            "Agent knows this is an iterative pass, not a fresh Pass 1.",
-                        )
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new(
-                            "First pass — bump to Pass 2+ manually if continuing prior work.",
-                        )
-                        .size(11.0)
-                        .color(tokens.text_muted),
-                    );
-                }
-            });
-
-            if show_follow_up_box {
-                ui.add_space(8.0);
-                ui.columns(2, |cols| {
-                    let handoff_lbl = optional_field_label(
-                        &mut cols[0],
-                        tokens,
-                        "What changed since previous pass",
-                        11.0,
-                        false,
-                    );
-                    cols[0].add_space(2.0);
-                    let handoff_resp = cols[0]
-                        .add(
-                            egui::TextEdit::singleline(&mut mission.pass_handoff_note)
-                                .id_salt(("wizard_pass_handoff", mission.id))
-                                .hint_text("e.g. Author addressed retry lock & updated tests")
-                                .desired_width(f32::INFINITY)
-                                .margin(Margin::symmetric(8, 5)),
-                        )
-                        .labelled_by(handoff_lbl.id);
-                    enhance_standard_focus(&cols[0], &handoff_resp, 6, tokens);
-                    if handoff_resp.changed() {
-                        actions.dirty = true;
-                    }
-
-                    let since_lbl = optional_field_label(
-                        &mut cols[1],
-                        tokens,
-                        "Incremental diff ref (git)",
-                        11.0,
-                        false,
-                    );
-                    cols[1].add_space(2.0);
-                    let since_resp = cols[1]
-                        .add(
-                            egui::TextEdit::singleline(&mut mission.since_ref)
-                                .id_salt(("wizard_pass_since_ref", mission.id))
-                                .hint_text("e.g. a1b2c3d or HEAD~2")
-                                .desired_width(f32::INFINITY)
-                                .margin(Margin::symmetric(8, 5)),
-                        )
-                        .labelled_by(since_lbl.id);
-                    enhance_standard_focus(&cols[1], &since_resp, 6, tokens);
-                    if since_resp.changed() {
-                        actions.dirty = true;
-                    }
-                });
-
-                if !mission.carried_notes.is_empty() {
-                    ui.add_space(7.0);
-                    ui.label(
-                        RichText::new("Notes from Previous Pass(es)")
-                            .size(11.0)
-                            .strong()
-                            .color(tokens.text_secondary),
-                    );
-                    ui.add_space(3.0);
-                    let mut remove_note_idx = None;
-                    for (idx, note) in mission.carried_notes.iter().enumerate() {
-                        Frame::new()
-                            .fill(tokens.bg_input)
-                            .stroke(Stroke::new(0.8, tokens.border_subtle))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(8, 4))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    badge_pill(
-                                        ui,
-                                        &format!("Pass {}", note.from_pass.max(1)),
-                                        tokens.accent_sky,
-                                    );
-                                    let text_w = (ui.available_width() - 32.0).max(120.0);
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(text_w, 0.0),
-                                        egui::Layout::top_down(egui::Align::LEFT),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(note.text.trim())
-                                                        .size(11.5)
-                                                        .color(tokens.text_secondary),
-                                                )
-                                                .wrap(),
-                                            );
-                                        },
-                                    );
-                                    if ui
-                                        .add(
-                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                                .font_size(11.5)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_coral)
-                                                .corner_radius(5)
-                                                .min_size(egui::vec2(20.0, 20.0))
-                                                .padding(egui::vec2(3.0, 1.0))
-                                                .accessible_label(format!(
-                                                    "Remove previous pass note {}",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Remove carried note")
-                                        .clicked()
-                                    {
-                                        remove_note_idx = Some(idx);
-                                    }
-                                });
-                            });
-                        ui.add_space(3.0);
-                    }
-                    if let Some(idx) = remove_note_idx {
-                        mission.carried_notes.remove(idx);
-                        actions.dirty = true;
-                    }
-                }
-            }
-        });
-}
-
 fn render_carried_checks_section(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -4709,58 +4448,63 @@ fn render_carried_checks_section(
     }
 
     ui.add_space(10.0);
+    let total_count = mission.carried_checks.len();
     let active_count = mission.active_carried_check_count();
-    let settled_count = mission.settled_carried_check_count();
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(
-            RichText::new("Carried Over from Previous Pass(es)")
+            RichText::new("From Previous Passes")
                 .size(12.5)
                 .strong()
                 .color(tokens.text_secondary),
         );
-        if active_count > 0 {
-            badge_pill(
-                ui,
-                &format!("{active_count} standing"),
-                tokens.accent_sky,
-            );
-        }
-        if settled_count > 0 {
-            badge_pill(
-                ui,
-                &format!("{settled_count} settled"),
-                tokens.accent_mint,
-            );
-        }
+        let count_text = if active_count < total_count {
+            format!("{active_count}/{total_count}")
+        } else {
+            format!("{total_count}")
+        };
+        badge_pill(ui, &count_text, tokens.accent_primary);
+
+        right_aligned_horizontal(ui, ("wizard_carried_checks_hdr_copy", mission.id), |ui| {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "Copy all", ButtonTone::Ghost)
+                        .font_size(10.5)
+                        .text_color(tokens.text_muted)
+                        .selected_accent(tokens.accent_primary)
+                        .corner_radius(6)
+                        .padding(egui::vec2(6.0, 2.0))
+                        .accessible_label("Copy all previous pass items"),
+                )
+                .on_hover_text("Copy all items from previous passes")
+                .clicked()
+            {
+                let joined = mission
+                    .carried_checks
+                    .iter()
+                    .map(|c| format!("- (Pass {}) {}", c.from_pass.max(1), c.text.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                actions.copy_text = Some(joined);
+                actions.toast = Some(("Copied previous pass items".to_string(), tokens.accent_sky));
+            }
+        });
     });
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(
-            "Click a status badge to cycle Stands → Verify Fix → Settled, or remove items that no longer apply.",
-        )
-        .size(11.0)
-        .color(tokens.text_muted),
-    );
     ui.add_space(5.0);
 
-    let mut cycle_idx: Option<usize> = None;
+    let mut toggle_idx: Option<(usize, bool)> = None;
     let mut start_edit_idx: Option<usize> = None;
     let mut save_edit: Option<(usize, String)> = None;
     let mut cancel_edit = false;
 
     for (idx, item) in mission.carried_checks.iter().enumerate() {
         let is_editing = state.editing_carried_check_idx == Some(idx);
-        let disp_accent = match item.disposition {
-            CarriedDisposition::StillStands => tokens.accent_sky,
-            CarriedDisposition::VerifyFix => tokens.accent_amber,
-            CarriedDisposition::Settled => tokens.accent_mint,
-        };
-        let is_settled = !item.disposition.is_active();
+        let is_included = item.disposition.is_active();
+        let from_pass = item.from_pass.max(1);
 
         Frame::new()
-            .fill(if is_settled && !is_editing {
+            .fill(if !is_included && !is_editing {
                 tokens.bg_input
             } else {
                 tokens.bg_surface_elevated
@@ -4769,7 +4513,7 @@ fn render_carried_checks_section(
                 if is_editing { 1.4 } else { 1.0 },
                 if is_editing {
                     tokens.accent_primary
-                } else if is_settled {
+                } else if !is_included {
                     color_with_alpha(tokens.border_subtle, 170)
                 } else {
                     tokens.border_subtle
@@ -4781,26 +4525,22 @@ fn render_carried_checks_section(
                 ui.set_min_width(ui.available_width());
                 if is_editing {
                     ui.horizontal(|ui| {
-                        badge_pill(
-                            ui,
-                            &format!("Pass {}", item.from_pass.max(1)),
-                            tokens.accent_primary,
-                        );
+                        badge_pill(ui, &format!("Pass {from_pass}"), tokens.accent_primary);
                         ui.label(
-                            RichText::new(format!("Edit carried #{}", idx + 1))
+                            RichText::new(format!("Edit item #{}", idx + 1))
                                 .size(11.5)
                                 .strong()
                                 .color(tokens.accent_primary),
                         );
                     });
                     ui.add_space(5.0);
-                    let edit_acc_label = format!("Edit Carried Item {}", idx + 1);
+                    let edit_acc_label = format!("Edit Previous Pass Item {}", idx + 1);
                     let edit_resp = rich_text_editor(
                         ui,
                         tokens,
                         ("wizard_edit_carried_check", mission.id),
                         &mut state.editing_carried_check_buf,
-                        RichEditorConfig::new("Edit carried requirement...", 3)
+                        RichEditorConfig::new("Edit item...", 3)
                             .with_accessible_label(&edit_acc_label)
                             .with_submit_on_singleline_enter(true),
                     );
@@ -4818,7 +4558,7 @@ fn render_carried_checks_section(
                                             .font_size(11.5)
                                             .corner_radius(6)
                                             .padding(egui::vec2(10.0, 4.0))
-                                            .accessible_label("Cancel carried item edit"),
+                                            .accessible_label("Cancel previous pass item edit"),
                                     )
                                     .clicked()
                                 {
@@ -4834,7 +4574,7 @@ fn render_carried_checks_section(
                                             .strong()
                                             .corner_radius(6)
                                             .padding(egui::vec2(12.0, 4.0))
-                                            .accessible_label("Save carried item edit"),
+                                            .accessible_label("Save previous pass item edit"),
                                     )
                                     .on_disabled_hover_text("Item cannot be empty")
                                     .clicked();
@@ -4850,44 +4590,47 @@ fn render_carried_checks_section(
                 } else {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        badge_pill(
-                            ui,
-                            &format!("Pass {}", item.from_pass.max(1)),
-                            tokens.accent_primary,
-                        );
-                        if ui
-                            .add(
-                                StyledButton::new(
-                                    tokens,
-                                    item.disposition.short_badge(),
-                                    ButtonTone::SoftAccent(disp_accent),
-                                )
-                                .font_size(10.5)
-                                .strong()
-                                .selected(!is_settled)
-                                .corner_radius(6)
-                                .padding(egui::vec2(7.0, 2.0))
-                                .accessible_label(format!(
-                                    "Cycle status for carried item {}: {}",
-                                    idx + 1,
-                                    item.disposition.label()
-                                )),
+                        let mut checked = is_included;
+                        let cb_resp = ui
+                            .checkbox(
+                                &mut checked,
+                                RichText::new(format!("Pass {from_pass}"))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(if is_included {
+                                        tokens.accent_primary
+                                    } else {
+                                        tokens.text_muted
+                                    }),
                             )
-                            .on_hover_text(format!(
-                                "{} (click to switch)",
-                                item.disposition.description()
-                            ))
-                            .clicked()
-                        {
-                            cycle_idx = Some(idx);
+                            .on_hover_text(if is_included {
+                                "Included from previous pass (uncheck to skip in this pass)"
+                            } else {
+                                "Skipped in this pass (check to include)"
+                            });
+                        let cb_label = format!(
+                            "Include previous pass item {} (Pass {from_pass})",
+                            idx + 1
+                        );
+                        cb_resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::CheckBox,
+                                ui.is_enabled(),
+                                checked,
+                                &cb_label,
+                            )
+                        });
+                        enhance_checkbox_focus(ui, &cb_resp, tokens);
+                        if cb_resp.changed() {
+                            toggle_idx = Some((idx, checked));
                         }
 
-                        let content_w = (ui.available_width() - 72.0).max(120.0);
+                        let content_w = (ui.available_width() - 114.0).max(120.0);
                         ui.allocate_ui_with_layout(
                             egui::vec2(content_w, 0.0),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
-                                if is_settled {
+                                if !is_included {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(item.text.trim())
@@ -4907,6 +4650,27 @@ fn render_carried_checks_section(
                             ui.spacing_mut().item_spacing.x = 3.0;
                             if ui
                                 .add(
+                                    StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
+                                        .font_size(11.0)
+                                        .text_color(tokens.text_muted)
+                                        .selected_accent(tokens.accent_sky)
+                                        .corner_radius(6)
+                                        .min_size(egui::vec2(38.0, 22.0))
+                                        .padding(egui::vec2(6.0, 2.0))
+                                        .accessible_label(format!(
+                                            "Copy previous pass item {}",
+                                            idx + 1
+                                        )),
+                                )
+                                .on_hover_text("Copy")
+                                .clicked()
+                            {
+                                actions.copy_text = Some(item.text.clone());
+                                actions.toast =
+                                    Some(("Copied".to_string(), tokens.accent_sky));
+                            }
+                            if ui
+                                .add(
                                     StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
                                         .font_size(11.0)
                                         .text_color(tokens.text_muted)
@@ -4915,7 +4679,7 @@ fn render_carried_checks_section(
                                         .min_size(egui::vec2(38.0, 22.0))
                                         .padding(egui::vec2(6.0, 2.0))
                                         .accessible_label(format!(
-                                            "Edit carried item {}",
+                                            "Edit previous pass item {}",
                                             idx + 1
                                         )),
                                 )
@@ -4934,7 +4698,7 @@ fn render_carried_checks_section(
                                         .min_size(egui::vec2(22.0, 22.0))
                                         .padding(egui::vec2(4.0, 2.0))
                                         .accessible_label(format!(
-                                            "Remove carried item {}",
+                                            "Remove previous pass item {}",
                                             idx + 1
                                         )),
                                 )
@@ -4946,9 +4710,9 @@ fn render_carried_checks_section(
                                             mission_id: mission.id,
                                             index: idx,
                                         },
-                                        "Remove carried item?",
+                                        "Remove item?",
                                         &item.text,
-                                        "Removes this carried-over requirement from this pass (earlier passes remain intact).",
+                                        "Removes this item from this pass (earlier passes stay unchanged).",
                                     )
                                     .with_restore_focus(del_resp.id),
                                 );
@@ -4960,11 +4724,14 @@ fn render_carried_checks_section(
         ui.add_space(3.0);
     }
 
-    if let Some(idx) = cycle_idx
+    if let Some((idx, included)) = toggle_idx
         && idx < mission.carried_checks.len()
     {
-        let next = mission.carried_checks[idx].disposition.next();
-        mission.carried_checks[idx].disposition = next;
+        mission.carried_checks[idx].disposition = if included {
+            CarriedDisposition::StillStands
+        } else {
+            CarriedDisposition::Settled
+        };
         actions.dirty = true;
     }
     if cancel_edit {
@@ -4983,6 +4750,108 @@ fn render_carried_checks_section(
     {
         state.editing_carried_check_idx = Some(idx);
         state.editing_carried_check_buf = mission.carried_checks[idx].text.clone();
+    }
+}
+
+fn render_carried_notes_section(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    actions: &mut WizardActions,
+) {
+    if mission.carried_notes.is_empty() {
+        return;
+    }
+
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Notes from Previous Passes")
+            .size(12.0)
+            .strong()
+            .color(tokens.text_secondary),
+    );
+    ui.add_space(4.0);
+
+    let mut remove_note_idx = None;
+    for (idx, note) in mission.carried_notes.iter().enumerate() {
+        Frame::new()
+            .fill(tokens.bg_surface_elevated)
+            .stroke(Stroke::new(0.9, tokens.border_subtle))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(9, 5))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    badge_pill(
+                        ui,
+                        &format!("Pass {}", note.from_pass.max(1)),
+                        tokens.accent_primary,
+                    );
+                    let text_w = (ui.available_width() - 72.0).max(120.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(text_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(note.text.trim())
+                                        .size(11.5)
+                                        .color(tokens.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        if ui
+                            .add(
+                                StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
+                                    .font_size(10.5)
+                                    .text_color(tokens.text_muted)
+                                    .selected_accent(tokens.accent_sky)
+                                    .corner_radius(5)
+                                    .min_size(egui::vec2(36.0, 20.0))
+                                    .padding(egui::vec2(5.0, 1.0))
+                                    .accessible_label(format!(
+                                        "Copy previous pass note {}",
+                                        idx + 1
+                                    )),
+                            )
+                            .on_hover_text("Copy")
+                            .clicked()
+                        {
+                            actions.copy_text = Some(note.text.clone());
+                            actions.toast = Some(("Copied".to_string(), tokens.accent_sky));
+                        }
+                        if ui
+                            .add(
+                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                    .font_size(11.5)
+                                    .text_color(tokens.text_muted)
+                                    .selected_accent(tokens.accent_coral)
+                                    .corner_radius(5)
+                                    .min_size(egui::vec2(20.0, 20.0))
+                                    .padding(egui::vec2(3.0, 1.0))
+                                    .accessible_label(format!(
+                                        "Remove previous pass note {}",
+                                        idx + 1
+                                    )),
+                            )
+                            .on_hover_text("Remove from this pass")
+                            .clicked()
+                        {
+                            remove_note_idx = Some(idx);
+                        }
+                    });
+                });
+            });
+        ui.add_space(3.0);
+    }
+    if let Some(idx) = remove_note_idx {
+        mission.carried_notes.remove(idx);
+        actions.dirty = true;
     }
 }
 

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    AutonomyLevel, CarriedCheck, DispatchStyle, FocusChip, Mission, OrchestrationTemplate,
-    RepoProfile, StageKind, SubagentStep,
+    AutonomyLevel, CarriedCheck, FocusChip, Mission, OrchestrationTemplate, RepoProfile, StageKind,
+    SubagentStep,
 };
 
 use super::substitute_vars;
@@ -41,11 +41,6 @@ pub fn render_mission_markdown(
         .iter()
         .filter(|c| c.disposition.is_active() && !c.text.trim().is_empty())
         .collect();
-    let settled_carried: Vec<&CarriedCheck> = mission
-        .carried_checks
-        .iter()
-        .filter(|c| !c.disposition.is_active() && !c.text.trim().is_empty())
-        .collect();
 
     if is_follow_up {
         out.push_str(&format!("# SquadDeck Mission: {title} (Pass {pass_num})\n\n"));
@@ -56,15 +51,9 @@ pub fn render_mission_markdown(
     // Top orchestration, autonomy, escalation, and dispatch style directive
     out.push_str("## Orchestrator Directive\n\n");
     if is_follow_up {
-        let pass_guidance = match mission.dispatch_style {
-            DispatchStyle::AutoFixAndVerify => format!(
-                "Pass {pass_num} (Follow-up Pass — not a fresh Pass 1). Existing changes from earlier passes are already in the workspace/branch: inspect current state first and preserve working behavior rather than rewriting from scratch. Prioritize items under _New for Pass {pass_num}_ and _Verify Fix_, keep _Carried Over (Still Standing)_ requirements satisfied without introducing regressions, and leave _Settled_ items untouched unless a real defect is found."
-            ),
-            DispatchStyle::Concise | DispatchStyle::StrictVerifier => format!(
-                "Pass {pass_num} (Follow-up Pass — not a fresh Pass 1). Inspect the current workspace and incremental changes since the previous pass first; do not re-litigate settled decisions from earlier passes unless a real bug or regression is found. Prioritize _New for Pass {pass_num}_ and _Verify Fix_ items, confirm _Carried Over (Still Standing)_ requirements still hold with no regressions, and skip _Settled_ items. If fixes are sound and no regressions exist, confirm cleanly rather than generating low-signal nitpicks."
-            ),
-        };
-        out.push_str(&format!("- **Pass Context:** {pass_guidance}\n"));
+        out.push_str(&format!(
+            "- **Pass Context:** Pass {pass_num} (follow-up pass — not Pass 1). Earlier pass(es) have already been worked on for this mission: inspect the current workspace/branch state first, keep context on what was already covered under _From Previous Passes_, and focus on Pass {pass_num}.\n"
+        ));
     }
     let autonomy_guidance = match mission.autonomy {
         AutonomyLevel::Autonomous => {
@@ -242,18 +231,18 @@ pub fn render_mission_markdown(
     }
 
     // Extra Checks (emitted once here; verifier steps reference this section rather than duplicating it)
-    let has_pass_context_checks = is_follow_up || !mission.carried_checks.is_empty();
+    let has_pass_context_checks = is_follow_up || !active_carried.is_empty();
     if !mission.extra_checks.is_empty() {
         let checks_heading = if has_pass_context_checks {
             match mission.autonomy {
                 AutonomyLevel::Autonomous => {
-                    format!("### Mission Goals & Checks — New for Pass {pass_num}")
+                    format!("### Mission Goals & Checks (Pass {pass_num})")
                 }
                 AutonomyLevel::Guided => {
-                    format!("### Requirements & Checks — New for Pass {pass_num}")
+                    format!("### Requirements & Checks (Pass {pass_num})")
                 }
                 AutonomyLevel::Strict => {
-                    format!("### Requirements & Checks — New for Pass {pass_num} (Mandatory)")
+                    format!("### Requirements & Checks (Pass {pass_num} — Mandatory)")
                 }
             }
         } else {
@@ -279,10 +268,10 @@ pub fn render_mission_markdown(
     if !active_carried.is_empty() {
         let carried_heading = match mission.autonomy {
             AutonomyLevel::Strict => {
-                "### Carried Over from Previous Passes (Still Standing — Mandatory)"
+                "### From Previous Passes (Context — Already Covered & Still Applies — Mandatory)"
             }
             AutonomyLevel::Guided | AutonomyLevel::Autonomous => {
-                "### Carried Over from Previous Passes (Still Standing)"
+                "### From Previous Passes (Context — Already Covered & Still Applies)"
             }
         };
         out.push_str(carried_heading);
@@ -290,25 +279,11 @@ pub fn render_mission_markdown(
         for (idx, item) in active_carried.iter().enumerate() {
             let resolved = substitute_vars(item.text.trim(), mission, repo);
             let body = format!(
-                "_(From Pass {} · {})_ {}",
+                "_(Pass {})_ {}",
                 item.from_pass.max(1),
-                item.disposition.label(),
                 format_checklist_item_body(&resolved, "   ")
             );
             out.push_str(&format!("{}. [ ] {body}\n", idx + 1));
-        }
-        out.push('\n');
-    }
-
-    if !settled_carried.is_empty() {
-        out.push_str("### Settled / Superseded in Previous Passes (Do Not Re-litigate)\n\n");
-        for item in &settled_carried {
-            let resolved = substitute_vars(item.text.trim(), mission, repo);
-            out.push_str(&format!(
-                "- _(From Pass {} · Settled)_ {}\n",
-                item.from_pass.max(1),
-                format_checklist_item_body(&resolved, "  ")
-            ));
         }
         out.push('\n');
     }
@@ -721,7 +696,7 @@ pub fn render_mission_markdown(
                             };
                             if !active_carried.is_empty() {
                                 out.push_str(&format!(
-                                    "- **{verifier_checks_label}:** Verify every item under _New for Pass {pass_num}_ and _Carried Over from Previous Passes (Still Standing)_ above with concrete evidence (and confirm no regressions on standing items).\n"
+                                    "- **{verifier_checks_label}:** Verify every item under _Requirements & Checks (Pass {pass_num})_ and _From Previous Passes_ above with concrete evidence.\n"
                                 ));
                             } else {
                                 out.push_str(&format!(

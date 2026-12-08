@@ -483,13 +483,11 @@ impl ShipDeckApp {
                                                 tokens.accent_sky,
                                             );
                                         }
+                                        if let Some(txt) = w_actions.copy_text {
+                                            self.copy_text_safe(&ctx, &txt);
+                                        }
                                         if let Some(origin) = w_actions.toggle_done {
                                             self.action_toggle_done(&ctx, &tokens, Some(origin));
-                                        }
-                                        if let Some(source_id) = w_actions.start_next_pass
-                                            && self.start_next_pass(source_id, &tokens).is_some()
-                                        {
-                                            request_form_entry_focus(&ctx);
                                         }
                                         if w_actions.start_next_pr {
                                             self.open_new_pr_modal(&ctx, None);
@@ -891,18 +889,45 @@ impl ShipDeckApp {
             self.open_new_pr_modal(ctx, Some(FOCUS_SLOT_NEW_PR_BTN));
         }
         if let Some(id) = actions.select_mission {
-            let same_mission_in_wizard = self.selected_mission_id == Some(id)
-                && matches!(self.main_view, MainView::Wizard(_));
+            let prev_id = self.selected_mission_id;
+            let same_mission_in_wizard =
+                prev_id == Some(id) && matches!(self.main_view, MainView::Wizard(_));
+            let same_series_step = match (prev_id, self.main_view) {
+                (Some(prev), MainView::Wizard(cur_step)) => {
+                    let prev_group = self
+                        .data
+                        .missions
+                        .iter()
+                        .find(|m| m.id == prev)
+                        .map(Mission::group_key);
+                    let next_mission = self.data.missions.iter().find(|m| m.id == id);
+                    match (prev_group, next_mission) {
+                        (Some(pg), Some(nm)) if pg == nm.group_key() => {
+                            if cur_step == WizardStep::Step3Copy
+                                && !matches!(nm.status, MissionStatus::Dispatched | MissionStatus::Done)
+                                && !mission_has_step2_plan(nm, &self.data.templates)
+                            {
+                                Some(WizardStep::Step2Checks)
+                            } else {
+                                Some(cur_step)
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
             self.set_selected_mission(Some(id));
             if !same_mission_in_wizard {
                 self.return_wizard_step = None;
-                let step = self
-                    .data
-                    .missions
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(default_step_for_mission)
-                    .unwrap_or(WizardStep::Step1Repo);
+                let step = same_series_step.unwrap_or_else(|| {
+                    self.data
+                        .missions
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map(default_step_for_mission)
+                        .unwrap_or(WizardStep::Step1Repo)
+                });
                 self.main_view = MainView::Wizard(step);
             }
         }
@@ -1285,31 +1310,38 @@ impl ShipDeckApp {
     }
 
     pub fn start_next_pass(&mut self, source_mission_id: Uuid, tokens: &ThemeTokens) -> Option<Uuid> {
-        let source_idx = self
+        let clicked_idx = self
             .data
             .missions
             .iter()
             .position(|m| m.id == source_mission_id)?;
 
-        let series_id = self.data.missions[source_idx].group_key();
-        self.data.missions[source_idx].series_id = Some(series_id);
-        if self.data.missions[source_idx].status != MissionStatus::Done {
-            self.data.missions[source_idx].status = MissionStatus::Done;
-            self.data.missions[source_idx].completed_at = Some(Timestamp::now());
-        }
+        let series_id = self.data.missions[clicked_idx].group_key();
 
-        let max_pass = self
+        // Always increment from the most recently created pass in this mission series
+        let latest_idx = self
             .data
             .missions
             .iter()
-            .filter(|m| m.group_key() == series_id)
-            .map(Mission::effective_pass_number)
-            .max()
-            .unwrap_or(1);
-        let next_pass_num = max_pass.saturating_add(1).max(2);
+            .enumerate()
+            .filter(|(_, m)| m.group_key() == series_id)
+            .max_by_key(|(_, m)| (m.created_at, m.effective_pass_number()))
+            .map(|(idx, _)| idx)
+            .unwrap_or(clicked_idx);
 
-        let source_snapshot = self.data.missions[source_idx].clone();
-        let next_mission = source_snapshot.next_pass(next_pass_num, series_id);
+        self.data.missions[latest_idx].series_id = Some(series_id);
+        if self.data.missions[latest_idx].status != MissionStatus::Done {
+            self.data.missions[latest_idx].status = MissionStatus::Done;
+            self.data.missions[latest_idx].completed_at = Some(Timestamp::now());
+        }
+
+        let next_pass_num = self.data.missions[latest_idx]
+            .effective_pass_number()
+            .saturating_add(1)
+            .max(2);
+
+        let latest_snapshot = self.data.missions[latest_idx].clone();
+        let next_mission = latest_snapshot.next_pass(next_pass_num, series_id);
         let new_id = next_mission.id;
         let label = next_mission.display_label(&self.data.templates, "Mission");
 

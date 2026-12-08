@@ -74,7 +74,7 @@ fn build_sidebar_groups(missions: &[Mission]) -> Vec<SidebarGroup<'_>> {
         if group.passes.len() > 1 {
             group
                 .passes
-                .sort_by_key(|m| (m.effective_pass_number(), m.created_at));
+                .sort_by_key(|m| (m.created_at, m.effective_pass_number()));
         }
     }
     groups
@@ -1950,21 +1950,17 @@ fn render_mission_series_card(
 }
 
 fn pass_subitem_summary(pass: &Mission) -> Option<String> {
-    let handoff = pass.pass_handoff_note.trim();
-    if !handoff.is_empty() {
-        return Some(handoff.to_string());
-    }
     let new_count = pass
         .extra_checks
         .iter()
         .filter(|c| !c.trim().is_empty())
         .count();
-    let standing_count = pass.active_carried_check_count();
-    match (new_count, standing_count) {
+    let carried_count = pass.active_carried_check_count();
+    match (new_count, carried_count) {
         (0, 0) => None,
         (n, 0) => Some(format!("{n} req{}", if n == 1 { "" } else { "s" })),
-        (0, s) => Some(format!("{s} standing")),
-        (n, s) => Some(format!("{n} new · {s} standing")),
+        (0, c) => Some(format!("{c} from prior")),
+        (n, c) => Some(format!("{n} new · {c} prior")),
     }
 }
 

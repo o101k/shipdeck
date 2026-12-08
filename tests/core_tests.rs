@@ -1262,7 +1262,7 @@ fn multi_pass_carryover_dispositions_and_compiler_output() {
         "expected pass-2 filename suffix, got {fname}"
     );
     assert!(compiled.one_liner.contains("Pass 2 (Follow-up)"));
-    assert!(compiled.one_liner.contains("Standing from prior pass: 2"));
+    assert!(compiled.one_liner.contains("From prior pass: 2"));
     assert!(compiled.mission_md.contains("# SquadDeck Mission: Auth Token Refresh (Pass 2)"));
     assert!(compiled.mission_md.contains("Pass Context:"));
     assert!(compiled.mission_md.contains("Running pass 2."));
@@ -1270,51 +1270,28 @@ fn multi_pass_carryover_dispositions_and_compiler_output() {
     assert!(compiled.mission_md.contains("git diff a1b2c3d..HEAD"));
     assert!(compiled.mission_md.contains("Previous Pass Context (Pass 1):"));
     assert!(compiled.mission_md.contains("Context Notes (Pass 2):"));
-    assert!(compiled.mission_md.contains("New for Pass 2"));
+    assert!(compiled.mission_md.contains("Requirements & Checks (Pass 2)"));
     assert!(
         compiled
             .mission_md
-            .contains("Carried Over from Previous Passes (Still Standing)")
+            .contains("From Previous Passes (Context — Already Covered & Still Applies)")
     );
     assert!(
         compiled
             .mission_md
-            .contains("_(From Pass 1 · Verify Fix)_ Surface 503 instead of silent catch on DB timeout")
+            .contains("_(Pass 1)_ Surface 503 instead of silent catch on DB timeout")
     );
     assert!(
         compiled
             .mission_md
-            .contains("_(From Pass 1 · Still Standing)_ Do not introduce new crates")
+            .contains("_(Pass 1)_ Do not introduce new crates")
     );
     assert!(
-        compiled
-            .mission_md
-            .contains("Settled / Superseded in Previous Passes (Do Not Re-litigate)")
-    );
-    assert!(
-        compiled
-            .mission_md
-            .contains("_(From Pass 1 · Settled)_ Agree on error enum naming")
+        !compiled.mission_md.contains("Agree on error enum naming"),
+        "unchecked/settled items from previous passes should be omitted from Pass 2 brief"
     );
 
-    // AutoFixAndVerify implementation pass uses workspace-preservation wording
-    let mut impl_pass2 = pass2.clone();
-    impl_pass2.dispatch_style = DispatchStyle::AutoFixAndVerify;
-    let compiled_impl = compile_mission(
-        &impl_pass2,
-        Some(&repo),
-        Some(&tpl),
-        &focus_chips_catalog(),
-        &tmp.path,
-        now,
-    );
-    assert!(
-        compiled_impl
-            .mission_md
-            .contains("preserve working behavior rather than rewriting from scratch")
-    );
-
-    // Pass 3 retains Pass 1 provenance on original items and tags Pass 2 items as From Pass 2
+    // Pass 3 retains Pass 1 provenance on original items and tags Pass 2 items as Pass 2
     let pass3 = pass2.next_pass(3, series_id);
     assert_eq!(pass3.effective_pass_number(), 3);
     assert_eq!(pass3.carried_checks.len(), 4);

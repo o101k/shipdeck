@@ -93,7 +93,7 @@ pub fn render_one_liner(
         }
     }
     if active_carried_count > 0 {
-        extras.push(format!("Standing from prior pass: {active_carried_count}"));
+        extras.push(format!("From prior pass: {active_carried_count}"));
     }
     if !mission.non_goals.is_empty() {
         extras.push(format!("Non-goals: {}", mission.non_goals.len()));
