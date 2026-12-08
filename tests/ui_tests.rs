@@ -4056,7 +4056,7 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     harness.run();
 
     // 1. Open Templates and import an opt-in Starter Squad
-    harness.get_by_label("Templates").click();
+    harness.get_by_label("Templates (6)").click();
     harness.run();
     let before_tpl_count = harness.state().data.templates.len();
     harness.get_by_label("+ Starter Squad").click();
@@ -4113,9 +4113,9 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     }
 
     // Attach a report with a finding and spin up a follow-up fix mission
-    harness.get_by_label("+ Log Agent Report").scroll_to_me();
+    harness.get_by_label("+ Log Report").scroll_to_me();
     harness.run();
-    harness.get_by_label("+ Log Agent Report").click();
+    harness.get_by_label("+ Log Report").click();
     harness.run();
     harness.state_mut().wizard_state.draft_report_summary =
         "Verifier caught a missing edge-case test".to_string();
@@ -4128,6 +4128,10 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     harness.run();
 
     // Save a durable lesson to the linked repo
+    harness.get_by_label("+ Save Lesson").scroll_to_me();
+    harness.run();
+    harness.get_by_label("+ Save Lesson").click();
+    harness.run();
     harness.state_mut().wizard_state.lesson_draft =
         "Always verify retry cap edge cases".to_string();
     harness.run();

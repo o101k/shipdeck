@@ -169,6 +169,7 @@ pub struct WizardState {
     pub draft_report_verdict: ReportVerdict,
     pub draft_report_summary: String,
     pub draft_report_finding: String,
+    pub save_lesson_open: bool,
     pub lesson_draft: String,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
@@ -3354,83 +3355,9 @@ fn render_step3_copy(
         });
         handle_horizontal_group_arrows(ui, &autonomy_items);
 
-        ui.add_space(12.0);
-
-        // Dispatch Style (3-pill selector)
-        ui.label(
-            RichText::new("Dispatch Style")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
-        ui.add_space(6.0);
-
-        let mut dispatch_items = Vec::with_capacity(3);
-        ui.columns(3, |cols| {
-            let options = [
-                (
-                    DispatchStyle::Concise,
-                    "Concise",
-                    "High-signal summary",
-                    tokens.accent_primary,
-                ),
-                (
-                    DispatchStyle::StrictVerifier,
-                    "Strict Verifier",
-                    "Proof & exact output",
-                    tokens.accent_amber,
-                ),
-                (
-                    DispatchStyle::AutoFixAndVerify,
-                    "Auto-Fix & Verify",
-                    "Fix & re-verify green",
-                    tokens.accent_mint,
-                ),
-            ];
-            for (idx, (style, title, sub, accent)) in options.into_iter().enumerate() {
-                let ui = &mut cols[idx];
-                let active = mission.dispatch_style == style;
-                let resp = interactive_card_labelled_by(
-                    ui,
-                    tokens,
-                    InteractiveCardStyle::new(accent)
-                        .selected(active)
-                        .corner_radius(9)
-                        .inner_margin(Margin::symmetric(10, 7)),
-                    |ui| {
-                        let title_id = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(title).size(12.5).strong().color(if active {
-                                        tokens.text_primary
-                                    } else {
-                                        tokens.text_secondary
-                                    }),
-                                )
-                                .selectable(false),
-                            )
-                            .id;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(sub).size(10.5).color(tokens.text_muted),
-                            )
-                            .selectable(false),
-                        );
-                        title_id
-                    },
-                );
-                dispatch_items.push((resp.id, resp.enabled()));
-                if resp.clicked() && mission.dispatch_style != style {
-                    mission.dispatch_style = style;
-                    actions.dirty = true;
-                }
-            }
-        });
-        handle_horizontal_group_arrows(ui, &dispatch_items);
-
         ui.add_space(10.0);
 
-        // Prompt Mode toggle (gliding segmented switch) + report-back opt-in
+        // Prompt Mode + Dispatch Style compact inline bar + report-back opt-in
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
             Frame::new()
@@ -3494,18 +3421,35 @@ fn render_step3_copy(
                     });
                 });
 
-            let report_cb = ui
-                .checkbox(
-                    &mut mission.include_report_instructions,
-                    "Include report-back CLI",
-                )
-                .on_hover_text(
-                    "Adds a `shipdeck report` command at the end of the brief so the agent can send structured verdicts & findings back.",
-                );
-            enhance_checkbox_focus(ui, &report_cb, tokens);
-            if report_cb.changed() {
-                actions.dirty = true;
-            }
+            Frame::new()
+                .fill(tokens.bg_input)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(3))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(3.0, 4.0);
+                        let mut style_items = Vec::with_capacity(3);
+                        for style in DispatchStyle::all() {
+                            let active = mission.dispatch_style == *style;
+                            let resp = ui
+                                .add(
+                                    StyledButton::new(tokens, style.label(), ButtonTone::Ghost)
+                                        .font_size(11.0)
+                                        .selected(active)
+                                        .corner_radius(6)
+                                        .padding(egui::vec2(8.0, 5.0)),
+                                )
+                                .on_hover_text(style.description());
+                            style_items.push((resp.id, resp.enabled()));
+                            if resp.clicked() && !active {
+                                mission.dispatch_style = *style;
+                                actions.dirty = true;
+                            }
+                        }
+                        handle_horizontal_group_arrows(ui, &style_items);
+                    });
+                });
         });
 
         ui.add_space(10.0);
@@ -3533,8 +3477,8 @@ fn render_step3_copy(
                     with_slide_fade(ui, preview_t, egui::vec2(0.0, 5.0), |ui| {
                         ScrollArea::vertical()
                             .id_salt("wizard_step4_preview_scroll")
-                            .max_height(205.0)
-                            .min_scrolled_height(155.0)
+                            .max_height(185.0)
+                            .min_scrolled_height(145.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let mut preview_str: &str = match output_tab {
@@ -3600,15 +3544,28 @@ fn render_step3_copy(
                 {
                     actions.copy_file_path = true;
                 }
+
+                let report_cb = ui
+                    .checkbox(
+                        &mut mission.include_report_instructions,
+                        "Include report-back CLI",
+                    )
+                    .on_hover_text(
+                        "Adds a `shipdeck report` command at the end of the brief so the agent can send structured verdicts & findings back.",
+                    );
+                enhance_checkbox_focus(ui, &report_cb, tokens);
+                if report_cb.changed() {
+                    actions.dirty = true;
+                }
             });
         }
     });
 
-    // Agent Reports card & manual report logger
+    // Agent Reports card (shown when a mission has attached reports)
     let mission_id = data.missions[m_idx].id;
     let has_repo_for_lesson = data.missions[m_idx].resolve_repo(&data.repos).is_some();
     if !data.missions[m_idx].reports.is_empty() {
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         let reports_t = transition_progress(
             ui.ctx(),
             egui::Id::unique(("wizard_agent_reports_enter", mission_id)),
@@ -3627,48 +3584,10 @@ fn render_step3_copy(
     }
 
     ui.add_space(10.0);
-    render_log_report_card(ui, tokens, &mut data.missions[m_idx], state, actions);
 
-    ui.add_space(12.0);
-
-    // Bottom Completion Card
+    // Bottom Completion Card (with collapsible Log Report & Save Lesson tools so Mark Done stays above the fold)
     let is_done = data.missions[m_idx].status == MissionStatus::Done;
     section_card(ui, tokens, |ui| {
-        if has_repo_for_lesson {
-            let lesson_lbl = optional_field_label(ui, tokens, "Save Lesson to Repo", 11.5, false);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let lesson_resp = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut state.lesson_draft)
-                            .id_salt(("wizard_repo_lesson", mission_id))
-                            .hint_text("Turn an agent mistake into a permanent repo rule...")
-                            .desired_width((ui.available_width() - 96.0).max(180.0))
-                            .margin(Margin::symmetric(8, 5)),
-                    )
-                    .labelled_by(lesson_lbl.id);
-                enhance_standard_focus(ui, &lesson_resp, 6, tokens);
-                let enter_lesson =
-                    lesson_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can_save = !state.lesson_draft.trim().is_empty();
-                let save_clicked = ui
-                    .add_enabled(
-                        can_save,
-                        StyledButton::new(tokens, "Save Rule", ButtonTone::Secondary)
-                            .font_size(11.5)
-                            .corner_radius(7)
-                            .min_size(egui::vec2(86.0, 28.0)),
-                    )
-                    .clicked();
-                if (save_clicked || enter_lesson) && can_save {
-                    actions.save_repo_lesson =
-                        Some((mission_id, state.lesson_draft.trim().to_string()));
-                    state.lesson_draft.clear();
-                }
-            });
-            ui.add_space(10.0);
-        }
-
         ui.horizontal(|ui| {
             if ui
                 .add(
@@ -3676,11 +3595,40 @@ fn render_step3_copy(
                         .leading_icon(UiIcon::arrow_left())
                         .font_size(12.5)
                         .corner_radius(9)
-                        .min_size(egui::vec2(96.0, 36.0)),
+                        .min_size(egui::vec2(92.0, 36.0)),
                 )
                 .clicked()
             {
                 actions.next_step = Some(WizardStep::Step2Checks);
+            }
+
+            if ui
+                .add(
+                    StyledButton::new(tokens, "+ Log Report", ButtonTone::Ghost)
+                        .disclosure_chevron(state.add_report_open)
+                        .font_size(11.5)
+                        .selected(state.add_report_open)
+                        .corner_radius(7)
+                        .padding(egui::vec2(8.0, 6.0)),
+                )
+                .clicked()
+            {
+                state.add_report_open = !state.add_report_open;
+            }
+
+            if has_repo_for_lesson
+                && ui
+                    .add(
+                        StyledButton::new(tokens, "+ Save Lesson", ButtonTone::Ghost)
+                            .disclosure_chevron(state.save_lesson_open)
+                            .font_size(11.5)
+                            .selected(state.save_lesson_open)
+                            .corner_radius(7)
+                            .padding(egui::vec2(8.0, 6.0)),
+                    )
+                    .clicked()
+            {
+                state.save_lesson_open = !state.save_lesson_open;
             }
 
             right_aligned_horizontal(ui, "wizard_step3_completion_actions", |ui| {
@@ -3730,6 +3678,52 @@ fn render_step3_copy(
                 }
             });
         });
+
+        if has_repo_for_lesson {
+            animated_disclosure(
+                ui,
+                ("wizard_save_lesson_disclosure", mission_id),
+                state.save_lesson_open,
+                |ui| {
+                    ui.add_space(10.0);
+                    let lesson_lbl =
+                        optional_field_label(ui, tokens, "Save Lesson to Repo", 11.5, false);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let lesson_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.lesson_draft)
+                                    .id_salt(("wizard_repo_lesson", mission_id))
+                                    .hint_text("Turn an agent mistake into a permanent repo rule...")
+                                    .desired_width((ui.available_width() - 96.0).max(180.0))
+                                    .margin(Margin::symmetric(8, 5)),
+                            )
+                            .labelled_by(lesson_lbl.id);
+                        enhance_standard_focus(ui, &lesson_resp, 6, tokens);
+                        let enter_lesson = lesson_resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let can_save = !state.lesson_draft.trim().is_empty();
+                        let save_clicked = ui
+                            .add_enabled(
+                                can_save,
+                                StyledButton::new(tokens, "Save Rule", ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .corner_radius(7)
+                                    .min_size(egui::vec2(86.0, 28.0)),
+                            )
+                            .clicked();
+                        if (save_clicked || enter_lesson) && can_save {
+                            actions.save_repo_lesson =
+                                Some((mission_id, state.lesson_draft.trim().to_string()));
+                            state.lesson_draft.clear();
+                            state.save_lesson_open = false;
+                        }
+                    });
+                },
+            );
+        }
+
+        render_log_report_body(ui, tokens, &mut data.missions[m_idx], state, actions);
     });
 }
 
@@ -3952,36 +3946,26 @@ fn render_scope_guardrails_section(
     );
 }
 
-fn render_log_report_card(
+fn render_log_report_body(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     mission: &mut Mission,
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                StyledButton::new(tokens, "+ Log Agent Report", ButtonTone::Ghost)
-                    .disclosure_chevron(state.add_report_open)
-                    .font_size(11.5)
-                    .selected(state.add_report_open)
-                    .corner_radius(6)
-                    .padding(egui::vec2(8.0, 4.0)),
-            )
-            .clicked()
-        {
-            state.add_report_open = !state.add_report_open;
-        }
-    });
-
     animated_disclosure(
         ui,
         ("wizard_log_report_disclosure", mission.id),
         state.add_report_open,
         |ui| {
-            ui.add_space(6.0);
-            section_card(ui, tokens, |ui| {
+            ui.add_space(10.0);
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     let agent_lbl = ui.label(
                         RichText::new("Agent:")
