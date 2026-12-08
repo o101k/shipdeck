@@ -51,9 +51,15 @@ pub fn render_mission_markdown(
     // Top orchestration, autonomy, escalation, and dispatch style directive
     out.push_str("## Orchestrator Directive\n\n");
     if is_follow_up {
-        out.push_str(&format!(
-            "- **Pass Context:** Pass {pass_num} (follow-up pass — not Pass 1). Earlier pass(es) have already been worked on for this mission: inspect the current workspace/branch state first, keep context on what was already covered under _From Previous Passes_, and focus on Pass {pass_num}.\n"
-        ));
+        if !active_carried.is_empty() {
+            out.push_str(&format!(
+                "- **Pass Context:** Pass {pass_num} (follow-up pass — not Pass 1). Earlier pass(es) have already been worked on for this mission: inspect the current workspace/branch state first, keep context on what was already covered under _From Previous Passes_, and focus on Pass {pass_num}.\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "- **Pass Context:** Pass {pass_num} (follow-up pass — not Pass 1). Earlier pass(es) have already been worked on for this mission: inspect the current workspace/branch state first and focus on Pass {pass_num}.\n"
+            ));
+        }
     }
     let autonomy_guidance = match mission.autonomy {
         AutonomyLevel::Autonomous => {
