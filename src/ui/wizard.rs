@@ -1919,7 +1919,7 @@ fn render_step2_checks(
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(
-                            "Create a Reusable Template to share agents across future missions and repos, or add a Mission-Only Squad just for this mission.",
+                            "Optional — a single agent often handles straightforward tasks faster. Add a Reusable Template or Mission-Only Squad only when isolated context, parallel edits, or independent verification helps.",
                         )
                         .size(12.0)
                         .color(tokens.text_secondary),
@@ -3213,7 +3213,7 @@ fn render_step2_fast_checks(
                     &StepListConfig {
                         id_prefix: PR_SQUAD_STEP_ID_PREFIX,
                         focus_slot_agent_name: FOCUS_SLOT_PR_SQUAD_AGENT_NAME,
-                        empty_message: "No agents yet. Click + Add Agent below to add an agent for this mission.",
+                        empty_message: "Optional — leave empty to run directly in a single agent loop, or click + Add Agent for isolated slices.",
                     },
                 );
                 if step_outcome.dirty {
@@ -3992,19 +3992,19 @@ fn render_step3_copy(
                 (
                     AutonomyLevel::Autonomous,
                     "Autonomous",
-                    "Agent decides",
+                    "Goal-first, direct",
                     tokens.accent_mint,
                 ),
                 (
                     AutonomyLevel::Guided,
                     "Guided",
-                    "Adaptable playbook",
+                    "Delegate if helpful",
                     tokens.accent_sky,
                 ),
                 (
                     AutonomyLevel::Strict,
                     "Strict",
-                    "Follow every step",
+                    "Ordered waves & gates",
                     tokens.accent_amber,
                 ),
             ];
@@ -4039,7 +4039,8 @@ fn render_step3_copy(
                         );
                         title_id
                     },
-                );
+                )
+                .on_hover_text(level.description());
                 if idx == 0 {
                     claim_form_entry_focus(ui, &resp);
                 }
@@ -4248,7 +4249,7 @@ fn render_step3_copy(
                         "Include report-back CLI",
                     )
                     .on_hover_text(
-                        "Adds a `shipdeck report` command at the end of the brief so the agent can send structured verdicts & findings back.",
+                        "Adds a `shipdeck report` command so the agent can send structured verdicts, findings, or task/environment blockers back to ShipDeck.",
                     );
                 enhance_checkbox_focus(ui, &report_cb, tokens);
                 if report_cb.changed() {
@@ -4864,7 +4865,8 @@ fn render_scope_guardrails_section(
 ) {
     let badge_count = mission.non_goals.len()
         + mission.reference_files.len()
-        + usize::from(mission.plan_before_editing);
+        + usize::from(mission.plan_before_editing)
+        + usize::from(!mission.resource_budget.trim().is_empty());
     let label = if badge_count > 0 {
         format!("Scope, Files & Plan Guardrails ({badge_count})")
     } else {
@@ -5069,6 +5071,34 @@ fn render_scope_guardrails_section(
                             actions.dirty = true;
                         }
                     });
+
+                    ui.add_space(8.0);
+                    let budget_lbl = optional_field_label(
+                        ui,
+                        tokens,
+                        "Time & Resource Budget",
+                        11.5,
+                        false,
+                    );
+                    ui.add_space(3.0);
+                    let budget_resp = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut mission.resource_budget)
+                                .id_salt(("wizard_resource_budget", mission.id))
+                                .hint_text(
+                                    "e.g. ~15 min — finish quickly, or thorough pass with no tight time cap",
+                                )
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(8, 5)),
+                        )
+                        .labelled_by(budget_lbl.id)
+                        .on_hover_text(
+                            "Optional real time or pacing signal so the agent knows whether to wrap up quickly or spend available budget thoroughly.",
+                        );
+                    enhance_standard_focus(ui, &budget_resp, 6, tokens);
+                    if budget_resp.changed() {
+                        actions.dirty = true;
+                    }
                 });
         },
     );

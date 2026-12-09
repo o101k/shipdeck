@@ -4075,6 +4075,28 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     harness.run();
     assert_eq!(harness.state().data.templates.len(), before_tpl_count + 1);
 
+    // Verify VerifierLoop step exposes bounded Max retries control and omits obsolete Tier dropdown
+    harness
+        .get_by_label("Toggle agent details: Final Gate Verifier")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Toggle agent details: Final Gate Verifier")
+        .click();
+    harness.run();
+    harness.get_by_label("Advanced").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Advanced").click();
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label("— Wave 3 · Verifier Loop · max 2 pass(es)")
+            .next()
+            .is_some()
+    );
+    assert!(harness.query_all_by_label("Max retries:").next().is_some());
+    assert_eq!(harness.query_all_by_label("Tier:").count(), 0);
+
     // 2. Return to active mission, open Step 2 Scope/Plan Guardrails
     harness.get_by_label("Back").click();
     harness.run();
@@ -4106,6 +4128,26 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     harness.get_by_label("Add non-goal").click();
     harness.run();
 
+    // Verify Time & Resource Budget input exists on Step 2 and flows into compiled Step 3 brief
+    assert!(
+        harness
+            .query_all_by_label("Time & Resource Budget")
+            .next()
+            .is_some()
+    );
+    {
+        let selected_id = harness.state().selected_mission_id.unwrap();
+        harness
+            .state_mut()
+            .data
+            .missions
+            .iter_mut()
+            .find(|m| m.id == selected_id)
+            .unwrap()
+            .resource_budget = "~20 min — keep scope tight".to_string();
+    }
+    harness.run();
+
     // 3. Step 3: switch Dispatch Style, toggle report-back CLI, log a report, save a repo lesson
     harness.get_by_label("3. Prompt").click();
     harness.run();
@@ -4117,6 +4159,11 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
         let compiled = harness.state().compiled_selected().unwrap();
         assert!(compiled.mission_md.contains("Auto-Fix & Verify"));
         assert!(compiled.mission_md.contains("No schema breaking changes"));
+        assert!(
+            compiled
+                .mission_md
+                .contains("- **Time & Resource Budget:** ~20 min — keep scope tight")
+        );
         assert!(compiled.mission_md.contains("## Reporting Back to ShipDeck"));
     }
 

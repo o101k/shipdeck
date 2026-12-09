@@ -111,70 +111,56 @@ pub fn render_one_liner(
         format!(" [{}]", extras.join(" | "))
     };
 
-    let orchestrator_rule = " Act as the orchestrator using the model selected in this chat and follow the mission brief's model/escalation policy.";
+    let has_active_steps = template.is_some_and(|tpl| {
+        tpl.steps
+            .iter()
+            .any(|s| !mission.disabled_step_ids.contains(&s.id))
+    });
+    let orchestrator_rule = if has_active_steps {
+        " Act as the orchestrator using the model selected in this chat if delegating, following the brief's model policy."
+    } else {
+        ""
+    };
+
+    let style_cue = match mission.dispatch_style {
+        DispatchStyle::Concise => "Keep the response concise and high-signal.",
+        DispatchStyle::StrictVerifier => {
+            "Cite relevant command outputs and file:line references for claims."
+        }
+        DispatchStyle::AutoFixAndVerify => {
+            "Fix safe issues directly and run the relevant verification checks on the finished changes."
+        }
+    };
 
     let raw = match mission.autonomy {
         AutonomyLevel::Autonomous => {
-            let light_style_cue = match mission.dispatch_style {
-                DispatchStyle::Concise => "Keep the write-up crisp and high-signal.",
-                DispatchStyle::StrictVerifier => {
-                    "Cite exact command outputs and file:line anchors for claims."
-                }
-                DispatchStyle::AutoFixAndVerify => {
-                    "Fix safe issues directly and verify your changes."
-                }
-            };
-            let brief_kind = if is_follow_up {
-                format!("Pass {pass_num} follow-up context & goals")
+            let pass_prefix = if is_follow_up {
+                format!("Pass {pass_num} ")
             } else {
-                "context & goals".to_string()
+                String::new()
             };
             format!(
-                "Use {} as {brief_kind} for {} in {}.{auto_detect_hint}{extras_clause} Decide your own subagent split, depth, and approach — focus on high-impact execution and verification.{orchestrator_rule} {}",
+                "Read {} for {pass_prefix}goals and context on {} in {}.{auto_detect_hint}{extras_clause} Work directly or delegate only where isolated context helps, and verify the finished result.{orchestrator_rule} {style_cue}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
-                light_style_cue
             )
         }
         AutonomyLevel::Guided => {
-            let style_directive = match mission.dispatch_style {
-                DispatchStyle::Concise => {
-                    "Keep output crisp and high-signal (TL;DR + key results/findings + verification summary)."
-                }
-                DispatchStyle::StrictVerifier => {
-                    "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
-                }
-                DispatchStyle::AutoFixAndVerify => {
-                    "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
-                }
-            };
             let squad_clause = squad_name.map(|n| format!(" ({n})")).unwrap_or_default();
-            let brief_kind = if is_follow_up {
-                format!("a Pass {pass_num} follow-up playbook")
+            let pass_prefix = if is_follow_up {
+                format!("Pass {pass_num} of ")
             } else {
-                "a playbook".to_string()
+                String::new()
             };
             format!(
-                "Read {} as {brief_kind} for {} in {}{squad_clause}.{auto_detect_hint} Follow repo context & requirements, and adapt the subagent plan wherever your judgment sees a better path.{extras_clause}{orchestrator_rule} {}",
+                "Read {} for {pass_prefix}{} in {}{squad_clause}.{auto_detect_hint} Follow the goals and repo context; work directly when simpler or delegate where isolated context helps.{extras_clause}{orchestrator_rule} {style_cue}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
-                style_directive
             )
         }
         AutonomyLevel::Strict => {
-            let style_directive = match mission.dispatch_style {
-                DispatchStyle::Concise => {
-                    "Keep output crisp and high-signal (TL;DR + key results/findings + verification summary)."
-                }
-                DispatchStyle::StrictVerifier => {
-                    "Strict Verifier mode: zero unverified claims; cite exact command outputs and file:line proof."
-                }
-                DispatchStyle::AutoFixAndVerify => {
-                    "Auto-Fix & Verify mode: patch safe issues directly and re-run verifier gates until green."
-                }
-            };
             let plan_label = squad_name.unwrap_or("mission plan");
             let pass_prefix = if is_follow_up {
                 format!("Pass {pass_num} of the ")
@@ -182,12 +168,11 @@ pub fn render_one_liner(
                 "the ".to_string()
             };
             format!(
-                "Read {} and execute {pass_prefix}{} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {}",
+                "Read {} and follow {pass_prefix}{} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {style_cue}",
                 mission_file_path.display(),
                 plan_label,
                 target_desc,
                 repo_label,
-                style_directive
             )
         }
     };
