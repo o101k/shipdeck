@@ -136,6 +136,9 @@ pub struct Mission {
     /// Optional starting files, directories, or symbols so agents skip blind exploration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reference_files: Vec<String>,
+    /// Optional real time/resource budget or pacing guidance (e.g. "~15 min — finish quickly" or "thorough pass").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resource_budget: String,
     /// When true, instructs the agent to present a concise plan and wait for confirmation before editing.
     #[serde(default)]
     pub plan_before_editing: bool,
@@ -191,6 +194,7 @@ impl Default for Mission {
             extra_checks: Vec::new(),
             non_goals: Vec::new(),
             reference_files: Vec::new(),
+            resource_budget: String::new(),
             plan_before_editing: false,
             include_report_instructions: false,
             dispatch_style: DispatchStyle::Concise,
@@ -489,6 +493,7 @@ impl Mission {
             extra_checks: self.extra_checks.clone(),
             non_goals: self.non_goals.clone(),
             reference_files: self.reference_files.clone(),
+            resource_budget: self.resource_budget.clone(),
             plan_before_editing: self.plan_before_editing,
             include_report_instructions: self.include_report_instructions,
             dispatch_style: self.dispatch_style,
