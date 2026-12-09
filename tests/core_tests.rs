@@ -240,10 +240,15 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
         now,
     );
 
-    // One-liner embeds mission file path and Strict Verifier style
+    // One-liner embeds mission file path and calm Strict Verifier evidence cue (no boosters)
     let expected_path_str = compiled.mission_file_path.display().to_string();
     assert!(compiled.one_liner.contains(&expected_path_str));
-    assert!(compiled.one_liner.contains("Strict Verifier"));
+    assert!(
+        compiled
+            .one_liner
+            .contains("Cite relevant command outputs and file:line references")
+    );
+    assert!(!compiled.one_liner.contains("zero unverified claims"));
 
     // Built-in & custom vars substituted everywhere, including plain-English Verification Guidance
     assert!(compiled.mission_md.contains("acme-api-rust"));
@@ -267,18 +272,15 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
     assert!(!compiled.mission_md.contains("#### Security & Auth Auditor"));
     assert!(compiled.mission_md.contains("(1 muted)"));
 
-    // Extra checks injected into Mission Brief AND Final Gate Verifier wave (Guided default)
-    assert!(compiled.mission_md.contains("Requirements & Checks"));
+    // Extra checks emitted once as completion criteria (no booster labels or redundant verifier callout)
+    assert!(compiled.mission_md.contains("### Requirements & Checks"));
     assert!(
         compiled
             .mission_md
             .contains("Verify Stripe signature check precedes JSON decode.")
     );
-    assert!(
-        compiled
-            .mission_md
-            .contains("Requirements & Checks to Verify")
-    );
+    assert!(compiled.mission_md.contains("- **Completion Check:**"));
+    assert!(!compiled.mission_md.contains("Requirements & Checks to Verify"));
     assert!(!compiled.mission_md.contains("(Mandatory)"));
 
     // Full prompt carries dispatch style without duplicating the Orchestrator & Model Policy
@@ -299,7 +301,7 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
         "extra_checks should be emitted once instead of duplicated under the verifier wave"
     );
 
-    // Test Concise & AutoFixAndVerify styles in one-liner
+    // Test Concise & AutoFixAndVerify styles in one-liner (unhobbled: no fixed format or unbounded retry loops)
     let mut concise_mission = mission.clone();
     concise_mission.dispatch_style = DispatchStyle::Concise;
     let concise = compile_mission(
@@ -310,7 +312,8 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
         &tmp.path,
         now,
     );
-    assert!(concise.one_liner.contains("TL;DR"));
+    assert!(concise.one_liner.contains("concise and high-signal"));
+    assert!(!concise.one_liner.contains("TL;DR"));
 
     let mut autofix_mission = mission.clone();
     autofix_mission.dispatch_style = DispatchStyle::AutoFixAndVerify;
@@ -322,7 +325,8 @@ fn compiler_substitution_disabled_steps_extra_checks_styles_and_agents_md() {
         &tmp.path,
         now,
     );
-    assert!(autofix.one_liner.contains("Auto-Fix & Verify"));
+    assert!(autofix.one_liner.contains("Fix safe issues directly"));
+    assert!(!autofix.one_liner.contains("until green"));
 
     // Test muting all steps in a wave produces clean skipped-wave notice
     let mut all_wave2_muted = mission.clone();
@@ -1021,7 +1025,11 @@ fn agent_best_practices_compiler_harness_exports_inspector_and_report_loop() {
     assert!(compiled.mission_md.contains("Worktree Isolated"));
     // Strict read-only separation preserved even under AutoFixAndVerify
     assert!(compiled.mission_md.contains("#### Final Gate Verifier (`Independent Reviewer & Gate` | Read-Only |"));
-    assert!(compiled.mission_md.contains("Never skip or weaken tests"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("Keep tests and lints intact rather than weakening them")
+    );
     // Focus chip omits phantom role hint when no matching active step exists
     assert!(!compiled.mission_md.contains("Route to: Security & Auth Auditor"));
     // has_agents_md omits repeated conventions; emits both notes + commands + env constraints
@@ -1379,4 +1387,142 @@ items = [
     mission.clear_attached_local_repo();
     assert!(!mission.has_attached_local_repo());
     assert!(mission.attached_target_badge_and_label().is_none());
+}
+
+#[test]
+fn unhobbled_final_prompt_avoids_boosters_rituals_and_mandatory_delegation() {
+    let tmp = TempDir::new("unhobbled_final_prompt");
+    let now: Timestamp = "2026-12-09T00:00:00Z".parse().unwrap();
+    let tpl = sample_build_and_ship_template();
+    let repo = sample_rust_repo(Some(tpl.id));
+    let catalog = focus_chips_catalog();
+
+    // 1. Guided mission with squad: goal/brief comes BEFORE execution approach & squad,
+    // no boosters/ALL-CAPS banners, no fake Model Hint, no `max 1 pass(es)` on ordinary steps,
+    // and delegation is explicitly optional (fold simple work into main loop).
+    let guided_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Streamline webhook signature check".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(tpl.id),
+        extra_checks: vec!["Verify HMAC check happens before JSON decode.".to_string()],
+        include_report_instructions: true,
+        dispatch_style: DispatchStyle::AutoFixAndVerify,
+        autonomy: AutonomyLevel::Guided,
+        ..Default::default()
+    };
+    let guided = compile_mission(
+        &guided_mission,
+        Some(&repo),
+        Some(&tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+
+    // Goal-first ordering in both mission_md and full_prompt
+    let brief_pos = guided.mission_md.find("## Mission Brief").unwrap();
+    let repo_pos = guided.mission_md.find("## Repository Context").unwrap();
+    let approach_pos = guided.mission_md.find("## Execution Approach").unwrap();
+    let squad_pos = guided
+        .mission_md
+        .find("## Suggested Squad (Adapt or Fold Into Main Loop)")
+        .unwrap();
+    assert!(brief_pos < repo_pos && repo_pos < approach_pos && approach_pos < squad_pos);
+    assert!(guided.full_prompt.starts_with("# SquadDeck Mission: Streamline webhook signature check"));
+
+    // Zero boosters, ALL-CAPS banners, or unbounded verification rituals across all prompt formats
+    let banned_hobbles = [
+        "SQUADDECK ORCHESTRATION DISPATCH",
+        "(Mandatory)",
+        "Strict Enforcement",
+        "[PARALLEL]",
+        "[SEQUENTIAL]",
+        "[VERIFIER LOOP]",
+        "Model Hint:",
+        "zero unverified claims",
+        "until green",
+        "Requirements & Checks to Verify",
+    ];
+    for hobble in banned_hobbles {
+        assert!(
+            !guided.mission_md.contains(hobble)
+                && !guided.full_prompt.contains(hobble)
+                && !guided.one_liner.contains(hobble),
+            "unexpected hobble '{hobble}' in compiled prompt"
+        );
+    }
+
+    // Ordinary non-verifier steps omit `max 1 pass(es)`, while VerifierLoop retains a bounded retry cap
+    assert!(
+        guided
+            .mission_md
+            .contains("#### Codebase Planner (`Architecture Planner` | Read-Only)")
+    );
+    assert!(
+        guided
+            .mission_md
+            .contains("#### Final Gate Verifier (`Verification Gate` | Read-Only | max 1 pass(es))")
+    );
+    assert!(
+        guided
+            .mission_md
+            .contains("Run the relevant checks once on the finished work against the criteria above (skip intermediate review loops)")
+    );
+    // Reporting section also covers task/environment blockers
+    assert!(
+        guided
+            .mission_md
+            .contains("blocked by a task or environment issue (such as a missing file, broken tool, or failing credential)")
+    );
+
+    // 2. Mission WITHOUT any squad/template omits Orchestrator & Model Policy and subagent language
+    let solo_mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Fix typo in README".to_string(),
+        repo_id: Some(repo.id),
+        template_id: None,
+        extra_checks: vec!["Fix spelling in install section.".to_string()],
+        autonomy: AutonomyLevel::Guided,
+        ..Default::default()
+    };
+    let solo = compile_mission(&solo_mission, Some(&repo), None, &catalog, &tmp.path, now);
+    assert!(!solo.mission_md.contains("Orchestrator & Model Policy"));
+    assert!(!solo.mission_md.contains("Subagent Handoffs"));
+    assert!(!solo.one_liner.contains("Act as the orchestrator"));
+
+    // 3. Strict mode keeps ordered Execution Waves without boosters
+    let mut strict_mission = guided_mission.clone();
+    strict_mission.autonomy = AutonomyLevel::Strict;
+    let strict = compile_mission(
+        &strict_mission,
+        Some(&repo),
+        Some(&tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(strict.mission_md.contains("## Execution Waves"));
+    assert!(strict.mission_md.contains("### Wave 1 — Sequential"));
+    assert!(strict.mission_md.contains("### Wave 3 — Verifier Loop"));
+    assert!(!strict.mission_md.contains("(Mandatory)"));
+    assert!(!strict.mission_md.contains("Strict Enforcement"));
+
+    // 4. Autonomous mode frames squad steps as optional focus areas (no waves or contracts)
+    let mut auto_mission = guided_mission;
+    auto_mission.autonomy = AutonomyLevel::Autonomous;
+    let auto = compile_mission(
+        &auto_mission,
+        Some(&repo),
+        Some(&tpl),
+        &catalog,
+        &tmp.path,
+        now,
+    );
+    assert!(
+        auto.mission_md
+            .contains("## Optional Focus Areas (Delegate Only If Helpful)")
+    );
+    assert!(!auto.mission_md.contains("## Execution Waves"));
+    assert!(!auto.mission_md.contains("## Final Output Contract"));
 }

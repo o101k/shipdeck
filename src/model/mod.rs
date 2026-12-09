@@ -197,9 +197,9 @@ impl DispatchStyle {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Concise => "Low-noise summary, fastest signal-to-noise ratio.",
-            Self::StrictVerifier => "Zero unverified claims; require exact command output & file:line proof.",
-            Self::AutoFixAndVerify => "Implement or fix safe changes directly, then re-run full verifier gates until green.",
+            Self::Concise => "Concise, high-signal summary of changes, findings, and check results.",
+            Self::StrictVerifier => "Back findings and completion claims with relevant command outputs and file:line references.",
+            Self::AutoFixAndVerify => "Fix safe issues directly, then run relevant verification checks on finished changes.",
         }
     }
 }
@@ -242,13 +242,13 @@ impl AutonomyLevel {
     pub fn description(self) -> &'static str {
         match self {
             Self::Autonomous => {
-                "Minimal constraints, goal-oriented brief; agent decides its own subagent strategy, depth, and format."
+                "Goal-oriented brief with minimal scaffolding; agent works directly or delegates only when helpful."
             }
             Self::Guided => {
-                "Best-practice default: structured playbook & repo hints, with freedom to adapt subagents, skip redundant work, or dig deeper."
+                "Default: goals, repo context, and optional squad hints; agent folds simple work into the main loop or delegates by context need."
             }
             Self::Strict => {
-                "Exact wave ordering, edit permissions, guardrails, and output contract enforcement for high-stakes missions."
+                "Ordered waves, explicit edit boundaries, guardrails, and output contract when sequence or separation matters."
             }
         }
     }

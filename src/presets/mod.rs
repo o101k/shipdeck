@@ -12,19 +12,19 @@ pub fn focus_chips_catalog() -> Vec<FocusChip> {
         FocusChip {
             id: "write-tests".to_string(),
             label: "+ Write Tests".to_string(),
-            prompt_injection: "Require concrete unit/integration test additions for every modified behavior and edge path; verify they fail before and pass after.".to_string(),
+            prompt_injection: "Add focused unit or integration tests covering the modified behaviors and key edge paths.".to_string(),
             target_role_hint: Some("Test-Gap Scout".to_string()),
         },
         FocusChip {
             id: "security-scan".to_string(),
             label: "+ Security Scan".to_string(),
-            prompt_injection: "Perform a strict security sweep: authn/authz checks, signature verification, replay protection, injection sinks, and secret handling.".to_string(),
+            prompt_injection: "Review authn/authz checks, signature verification, replay protection, injection sinks, and secret handling where touched.".to_string(),
             target_role_hint: Some("Security & Auth Auditor".to_string()),
         },
         FocusChip {
             id: "edge-cases".to_string(),
             label: "+ Edge Cases".to_string(),
-            prompt_injection: "Stress-test boundary conditions: empty inputs, nulls, duplicates, timeouts, retries, partial failures, and concurrent races.".to_string(),
+            prompt_injection: "Check relevant boundary conditions: empty inputs, nulls, duplicates, timeouts, retries, partial failures, and concurrency.".to_string(),
             target_role_hint: Some("Risk & Synthesis Lead".to_string()),
         },
         FocusChip {
@@ -72,7 +72,7 @@ pub fn starter_templates_catalog() -> Vec<OrchestrationTemplate> {
                 .to_string(),
             category: "Build".to_string(),
             orchestrator_system_directive:
-                "Keep planning, implementation, and final verification strictly separated in {{REPO_NAME}}. Never let the writer self-certify without independent verification."
+                "Separate planning, implementation, and final verification in {{REPO_NAME}} so the final check stays independent of the writer."
                     .to_string(),
             steps: vec![
                 SubagentStep {
@@ -125,7 +125,7 @@ pub fn starter_templates_catalog() -> Vec<OrchestrationTemplate> {
                         .to_string(),
                     output_contract: "PASS/FAIL verdict, exact command results, and severity-ranked findings with file:line anchors."
                         .to_string(),
-                    guardrails: "Remain read-only so review stays objective; never rubber-stamp unverified claims."
+                    guardrails: "Stay read-only so the final completion check remains objective."
                         .to_string(),
                     can_edit_files: false,
                     max_iterations: 2,
@@ -198,7 +198,7 @@ pub fn starter_templates_catalog() -> Vec<OrchestrationTemplate> {
                         .to_string(),
                     output_contract: "PASS/FAIL verdict with test output and residual risk check."
                         .to_string(),
-                    guardrails: "Read-only verification; require fresh check results after final edit."
+                    guardrails: "Read-only final check; verify the finished changes with a fresh test run."
                         .to_string(),
                     can_edit_files: false,
                     max_iterations: 2,
@@ -234,7 +234,7 @@ pub fn starter_templates_catalog() -> Vec<OrchestrationTemplate> {
                         .to_string(),
                     output_contract: "Severity-ranked correctness findings with exact file:line citations and failure scenarios."
                         .to_string(),
-                    guardrails: "Read-only; report only real, verifiable defects (zero speculative filler)."
+                    guardrails: "Read-only; report only defects confirmed directly in source."
                         .to_string(),
                     can_edit_files: false,
                     max_iterations: 1,
@@ -344,7 +344,7 @@ pub fn starter_templates_catalog() -> Vec<OrchestrationTemplate> {
                         .to_string(),
                     output_contract: "Summary of structural changes and confirmation of preserved invariants."
                         .to_string(),
-                    guardrails: "Zero behavioral changes or opportunistic feature additions."
+                    guardrails: "Preserve observable behavior; keep unrelated feature changes out of scope."
                         .to_string(),
                     can_edit_files: true,
                     max_iterations: 1,

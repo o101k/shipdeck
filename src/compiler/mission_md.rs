@@ -35,70 +35,7 @@ pub fn render_mission_markdown(
 
     out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
 
-    // Top orchestration, autonomy, escalation, and dispatch style directive
-    out.push_str("## Orchestrator Directive\n\n");
-    let autonomy_guidance = match mission.autonomy {
-        AutonomyLevel::Autonomous => {
-            "High Autonomy — Treat this brief as goals and helpful repo context, not rigid rules. Choose your own subagent strategy (or work directly if simpler), explore beyond listed paths if something looks off, and structure your response however is clearest."
-        }
-        AutonomyLevel::Guided => {
-            "Guided Playbook (Default) — Use this squad and repo context as a strong starting point, not a straitjacket. Feel free to adapt subagent waves, skip redundant steps, or spawn extra investigation when the task warrants it."
-        }
-        AutonomyLevel::Strict => {
-            "Strict Enforcement — Execute waves in order, respect edit permissions and guardrails, and satisfy the Final Output Contract."
-        }
-    };
-    out.push_str(&format!("- **Autonomy Guidance:** {autonomy_guidance}\n"));
-    out.push_str(&format!(
-        "- **Dispatch Style:** `{}` — {}\n",
-        mission.dispatch_style.label(),
-        mission.dispatch_style.description()
-    ));
-
-    let escalation_rule = if mission.plan_before_editing {
-        "Present a concise plan and wait for confirmation before editing files. Stop and ask if blocked, requirements conflict, or a breaking change is needed."
-    } else {
-        match mission.autonomy {
-            AutonomyLevel::Autonomous => {
-                "Make reasonable assumptions and proceed; stop and ask only on destructive actions, missing credentials, or breaking schema/API changes."
-            }
-            AutonomyLevel::Guided | AutonomyLevel::Strict => {
-                "Stop and ask if blocked, requirements conflict, or a breaking change is needed instead of guessing."
-            }
-        }
-    };
-    out.push_str(&format!("- **Escalation & Plan:** {escalation_rule}\n"));
-
-    out.push_str(
-        "- **Orchestrator & Model Policy:** The model currently selected in this chat is the Lead Orchestrator. For each subagent, use its specified model and effort where listed (fall back to the harness's default model if a requested model does not exist or is unavailable), and never assign any subagent a model higher than the model selected in this chat.\n",
-    );
-
-    let active_step_count = template
-        .map(|tpl| {
-            tpl.steps
-                .iter()
-                .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-                .count()
-        })
-        .unwrap_or(0);
-    if active_step_count >= 2 {
-        out.push_str(
-            "- **Subagent Handoffs:** Keep each subagent's context focused on its slice; pass concise `file:line`-anchored summaries between waves rather than raw exploration logs.\n",
-        );
-    }
-
-    if let Some(tpl) = template {
-        let directive = substitute_vars(&tpl.orchestrator_system_directive, mission, repo);
-        if !directive.trim().is_empty() {
-            out.push_str(&format!("- **Squad Directive:** {directive}\n"));
-        }
-        if !tpl.name.trim().is_empty() {
-            out.push_str(&format!("- **Squad Template:** {} ({})\n", tpl.name, tpl.category));
-        }
-    }
-    out.push('\n');
-
-    // Workspace Mission Brief
+    // Workspace Mission Brief (goal, scope, and completion criteria first)
     out.push_str("## Mission Brief\n\n");
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
@@ -180,12 +117,11 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
-    // Extra Checks (emitted once here; verifier steps reference this section rather than duplicating it)
+    // Extra Checks (completion criteria emitted once here; no booster labels or verifier duplication)
     if !mission.extra_checks.is_empty() {
         let checks_heading = match mission.autonomy {
             AutonomyLevel::Autonomous => "### Mission Goals & Checks",
-            AutonomyLevel::Guided => "### Requirements & Checks",
-            AutonomyLevel::Strict => "### Requirements & Checks (Mandatory)",
+            AutonomyLevel::Guided | AutonomyLevel::Strict => "### Requirements & Checks",
         };
         out.push_str(checks_heading);
         out.push_str("\n\n");
@@ -354,11 +290,11 @@ pub fn render_mission_markdown(
         } else if !has_notes && !has_cmds {
             if !mission.attached_ci_workflows.is_empty() {
                 out.push_str(&format!(
-                    "- Auto-detect and run the repository's standard verification checks (check CI config in {}).\n",
+                    "- Run the repository's relevant checks on finished changes (see CI config in {}).\n",
                     format_inline_code_list(&mission.attached_ci_workflows)
                 ));
             } else {
-                out.push_str("- Auto-detect and run the repository's standard verification checks (tests, lint, typecheck, build as applicable).\n");
+                out.push_str("- Run the repository's relevant checks on finished changes (tests, lint, typecheck, or build as applicable).\n");
             }
         }
         out.push('\n');
@@ -393,6 +329,73 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
+    // Execution Approach (placed after goals & repo context; only emits rules that apply, with rationale)
+    let active_step_count = template
+        .map(|tpl| {
+            tpl.steps
+                .iter()
+                .filter(|s| !mission.disabled_step_ids.contains(&s.id))
+                .count()
+        })
+        .unwrap_or(0);
+
+    out.push_str("## Execution Approach\n\n");
+    let autonomy_guidance = match mission.autonomy {
+        AutonomyLevel::Autonomous => {
+            "High Autonomy — Work directly toward the goals and completion criteria above; only delegate to subagents when isolating independent context or parallel edits is clearly worthwhile."
+        }
+        AutonomyLevel::Guided => {
+            "Guided — Work directly in the main loop when simpler; delegate to subagents only when isolating heavy context, parallel edits, or independent final verification adds value. Adapt or skip suggested roles freely."
+        }
+        AutonomyLevel::Strict => {
+            "Strict — Ordered stages and edit boundaries apply for this mission; follow the wave order, edit permissions, guardrails, and output contract below."
+        }
+    };
+    out.push_str(&format!("- **Autonomy:** {autonomy_guidance}\n"));
+    out.push_str(&format!(
+        "- **Style:** `{}` — {}\n",
+        mission.dispatch_style.label(),
+        mission.dispatch_style.description()
+    ));
+
+    let persistence_rule = if mission.plan_before_editing {
+        "Present a concise plan and wait for confirmation before editing files. Otherwise avoid pausing on routine decisions; stop and ask only on real blockers (destructive actions, missing files/credentials, broken tooling, conflicting requirements, or breaking schema/API changes)."
+    } else {
+        match mission.autonomy {
+            AutonomyLevel::Autonomous => {
+                "Make reasonable assumptions on routine decisions and work through to final verification; stop and ask only on destructive actions, missing files/credentials, broken tooling, or breaking schema/API changes."
+            }
+            AutonomyLevel::Guided | AutonomyLevel::Strict => {
+                "Avoid pausing on routine choices and work through to final verification; stop and ask only if blocked by missing files/credentials, broken tooling, conflicting requirements, or a needed breaking change."
+            }
+        }
+    };
+    out.push_str(&format!("- **Approvals & Persistence:** {persistence_rule}\n"));
+
+    if active_step_count > 0 {
+        out.push_str(
+            "- **Orchestrator & Model Policy:** The model currently selected in this chat is the Lead Orchestrator. If you delegate to a subagent, use its listed model and effort where specified (fall back to the harness's default model if a requested model does not exist or is unavailable), and never assign any subagent a model higher than the model selected in this chat.\n",
+        );
+    }
+    if active_step_count >= 2 {
+        out.push_str(
+            "- **Subagent Handoffs:** If you delegate across multiple subagents, keep each slice context-focused and pass concise `file:line`-anchored summaries between them so exploration is not duplicated.\n",
+        );
+    }
+    if let Some(tpl) = template {
+        let directive = substitute_vars(&tpl.orchestrator_system_directive, mission, repo);
+        if !directive.trim().is_empty() {
+            out.push_str(&format!("- **Squad Directive:** {directive}\n"));
+        }
+        if !tpl.name.trim().is_empty() {
+            out.push_str(&format!(
+                "- **Squad Template:** {} ({})\n",
+                tpl.name, tpl.category
+            ));
+        }
+    }
+    out.push('\n');
+
     // Squad / Execution Waves (tailored by AutonomyLevel, always filtering disabled_step_ids)
     if let Some(tpl) = template {
         let mut waves: BTreeMap<u8, Vec<&SubagentStep>> = BTreeMap::new();
@@ -401,8 +404,11 @@ pub fn render_mission_markdown(
         }
 
         if mission.autonomy == AutonomyLevel::Autonomous {
-            if !waves.is_empty() {
-                out.push_str("## Suggested Specialist Angles (Adapt Freely)\n\n");
+            if active_step_count > 0 {
+                out.push_str("## Optional Focus Areas (Delegate Only If Helpful)\n\n");
+                out.push_str(
+                    "_Handling the work directly in one loop is often faster; only delegate a slice below if isolated context or parallel execution is worthwhile._\n\n",
+                );
                 for all_steps in waves.values() {
                     for step in all_steps
                         .iter()
@@ -462,14 +468,20 @@ pub fn render_mission_markdown(
             }
         } else {
             if !waves.is_empty() {
-                out.push_str("## Execution Waves\n\n");
-
-                let last_wave_num = waves.keys().copied().max();
-                let has_verifier_step = tpl
-                    .steps
-                    .iter()
-                    .filter(|s| !mission.disabled_step_ids.contains(&s.id))
-                    .any(|s| s.stage_kind == StageKind::VerifierLoop);
+                match mission.autonomy {
+                    AutonomyLevel::Guided => {
+                        out.push_str("## Suggested Squad (Adapt or Fold Into Main Loop)\n\n");
+                        if active_step_count > 0 {
+                            out.push_str(
+                                "_Delegate only where isolated context, parallel edits, or independent final verification adds value; fold straightforward steps into the main loop rather than spawning a subagent for every role._\n\n",
+                            );
+                        }
+                    }
+                    AutonomyLevel::Strict => {
+                        out.push_str("## Execution Waves\n\n");
+                    }
+                    AutonomyLevel::Autonomous => {}
+                }
 
                 for (wave_num, all_steps) in &waves {
                     let active_steps: Vec<&&SubagentStep> = all_steps
@@ -492,8 +504,8 @@ pub fn render_mission_markdown(
                         String::new()
                     };
                     out.push_str(&format!(
-                        "### Wave {wave_num} — [{}]{muted_note}\n\n",
-                        wave_kind.short_badge()
+                        "### Wave {wave_num} — {}{muted_note}\n\n",
+                        wave_kind.label()
                     ));
 
                     let parallel_writers = active_steps
@@ -502,7 +514,7 @@ pub fn render_mission_markdown(
                         .count();
                     if wave_kind == StageKind::Parallel && parallel_writers >= 2 {
                         out.push_str(
-                            "> **Parallel Edit Isolation:** Multiple steps in this parallel wave can edit files. Assign disjoint file sets or separate git worktrees so edits never collide.\n\n",
+                            "> **Parallel Edit Isolation:** Multiple steps here can edit files. If run in parallel, assign disjoint file sets or separate git worktrees so edits never collide.\n\n",
                         );
                     }
 
@@ -523,25 +535,25 @@ pub fn render_mission_markdown(
                             step.name.trim()
                         };
                         let max_passes = step.max_iterations.max(1);
-                        if step.role.trim().is_empty() {
-                            out.push_str(&format!(
-                                "#### {step_name} ({edit_perm} | max {max_passes} pass(es))\n\n"
-                            ));
-                        } else {
-                            out.push_str(&format!(
-                                "#### {step_name} (`{}` | {edit_perm} | max {max_passes} pass(es))\n\n",
-                                step.role.trim()
-                            ));
+                        let show_pass_limit =
+                            step.stage_kind == StageKind::VerifierLoop || step.max_iterations > 1;
+                        let mut meta_parts: Vec<String> = Vec::with_capacity(3);
+                        if !step.role.trim().is_empty() {
+                            meta_parts.push(format!("`{}`", step.role.trim()));
                         }
+                        meta_parts.push(edit_perm.to_string());
+                        if show_pass_limit {
+                            meta_parts.push(format!("max {max_passes} pass(es)"));
+                        }
+                        out.push_str(&format!(
+                            "#### {step_name} ({})\n\n",
+                            meta_parts.join(" | ")
+                        ));
+
                         let (step_model, step_effort) =
                             super::resolved_step_model_and_effort(mission, tpl.id, step, repo);
                         if let Some(model) = &step_model {
                             out.push_str(&format!("- **Model:** `{model}`\n"));
-                        } else {
-                            out.push_str(&format!(
-                                "- **Model Hint:** `{}`\n",
-                                step.model_hint.directive_hint()
-                            ));
                         }
                         if let Some(eff) = &step_effort {
                             out.push_str(&format!("- **Effort:** `{eff}`\n"));
@@ -588,24 +600,7 @@ pub fn render_mission_markdown(
 
                         if step.stage_kind == StageKind::VerifierLoop {
                             out.push_str(&format!(
-                                "- **Verification Rules:** Re-run checks fresh after the final edit and cite exact command output. Never skip or weaken tests or silence lints to force green. If still failing after {max_passes} pass(es), stop and report the root cause and remaining blockers.\n"
-                            ));
-                        }
-
-                        // Reference extra_checks in VerifierLoop (or final wave) without duplicating the checklist
-                        let is_final_verifier_target = step.stage_kind == StageKind::VerifierLoop
-                            || (!has_verifier_step && Some(*wave_num) == last_wave_num);
-                        if is_final_verifier_target && !mission.extra_checks.is_empty() {
-                            let verifier_checks_label = match mission.autonomy {
-                                AutonomyLevel::Guided | AutonomyLevel::Autonomous => {
-                                    "Requirements & Checks to Verify"
-                                }
-                                AutonomyLevel::Strict => {
-                                    "Mandatory Requirements & Checks to Verify"
-                                }
-                            };
-                            out.push_str(&format!(
-                                "- **{verifier_checks_label}:** Verify every item listed under _Requirements & Checks_ above with concrete evidence.\n"
+                                "- **Completion Check:** Run the relevant checks once on the finished work against the criteria above (skip intermediate review loops) and cite the command output. Keep tests and lints intact rather than weakening them to force green. Limit fix-and-recheck retries to {max_passes} pass(es); if still failing, stop and report the root cause and remaining blockers.\n"
                             ));
                         }
                         out.push('\n');
@@ -627,7 +622,9 @@ pub fn render_mission_markdown(
 
     if mission.include_report_instructions {
         out.push_str("\n## Reporting Back to ShipDeck\n\n");
-        out.push_str("When finished, record your structured verdict and findings back into ShipDeck:\n\n");
+        out.push_str(
+            "When finished — or if blocked by a task or environment issue (such as a missing file, broken tool, or failing credential) — record your structured verdict and findings back into ShipDeck:\n\n",
+        );
         out.push_str(&format!(
             "```bash\nshipdeck report --mission {} --agent \"Lead Orchestrator\" --verdict approve \\\n  --summary \"Concise summary of results\" \\\n  --finding \"major|Short title|path/to/file.rs:42|Details\"\n```\n",
             mission.id
