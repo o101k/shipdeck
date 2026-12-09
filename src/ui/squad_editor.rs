@@ -289,15 +289,28 @@ pub fn render_squad_steps_list(
                                     )
                                     .selectable(false),
                                 );
+                                let stage_summary = if steps[idx].stage_kind
+                                    == StageKind::VerifierLoop
+                                    || steps[idx].max_iterations > 1
+                                {
+                                    format!(
+                                        "— Wave {} · {} · max {} pass(es)",
+                                        steps[idx].wave,
+                                        steps[idx].stage_kind.label(),
+                                        steps[idx].max_iterations.max(1)
+                                    )
+                                } else {
+                                    format!(
+                                        "— Wave {} · {}",
+                                        steps[idx].wave,
+                                        steps[idx].stage_kind.label()
+                                    )
+                                };
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!(
-                                            "— Wave {} · {}",
-                                            steps[idx].wave,
-                                            steps[idx].stage_kind.label()
-                                        ))
-                                        .size(11.5)
-                                        .color(tokens.text_muted),
+                                        RichText::new(stage_summary)
+                                            .size(11.5)
+                                            .color(tokens.text_muted),
                                     )
                                     .selectable(false),
                                 );
@@ -502,7 +515,7 @@ pub fn render_squad_steps_list(
                             (config.id_prefix, "objective", step.id),
                             &mut step.objective,
                             RichEditorConfig::new(
-                                "What to build, investigate, verify, or report...",
+                                "Goal and context for this slice (what to achieve, not step-by-step micromanagement)...",
                                 4,
                             )
                                 .with_accessible_label("Agent Objective"),
@@ -558,6 +571,11 @@ pub fn render_squad_steps_list(
                                                 )
                                                 .changed()
                                             {
+                                                if *kind == StageKind::VerifierLoop
+                                                    && step.max_iterations <= 1
+                                                {
+                                                    step.max_iterations = 2;
+                                                }
                                                 outcome.dirty = true;
                                             }
                                         }
@@ -566,35 +584,51 @@ pub fn render_squad_steps_list(
                                     .labelled_by(stage_lbl.id);
                                     enhance_standard_focus(ui, &stage_resp, 6, tokens);
 
-                                    let model_lbl = ui.label(
-                                        RichText::new("Tier:")
-                                            .size(11.5)
-                                            .color(tokens.text_secondary),
-                                    );
-                                    let model_resp = egui::ComboBox::from_id_salt((
-                                        config.id_prefix,
-                                        "model",
-                                        step.id,
-                                    ))
-                                    .selected_text(step.model_hint.label())
-                                    .width(115.0)
-                                    .show_ui(ui, |ui| {
-                                        for hint in ModelHint::all() {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut step.model_hint,
-                                                    *hint,
-                                                    hint.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                outcome.dirty = true;
+                                    if step.stage_kind == StageKind::VerifierLoop {
+                                        let current_passes = step.max_iterations.clamp(1, 5);
+                                        let retry_lbl = ui.label(
+                                            RichText::new("Max retries:")
+                                                .size(11.5)
+                                                .color(tokens.text_secondary),
+                                        );
+                                        let retry_text = if current_passes == 1 {
+                                            "1 pass".to_string()
+                                        } else {
+                                            format!("{current_passes} passes")
+                                        };
+                                        let retry_resp = egui::ComboBox::from_id_salt((
+                                            config.id_prefix,
+                                            "max_retries",
+                                            step.id,
+                                        ))
+                                        .selected_text(retry_text)
+                                        .width(96.0)
+                                        .show_ui(ui, |ui| {
+                                            for passes in 1_u8..=5 {
+                                                let lbl = if passes == 1 {
+                                                    "1 pass".to_string()
+                                                } else {
+                                                    format!("{passes} passes")
+                                                };
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut step.max_iterations,
+                                                        passes,
+                                                        lbl,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    outcome.dirty = true;
+                                                }
                                             }
-                                        }
-                                    })
-                                    .response
-                                    .labelled_by(model_lbl.id);
-                                    enhance_standard_focus(ui, &model_resp, 6, tokens);
+                                        })
+                                        .response
+                                        .labelled_by(retry_lbl.id)
+                                        .on_hover_text(
+                                            "Limit fix-and-recheck retries on verification failures before stopping and reporting blockers.",
+                                        );
+                                        enhance_standard_focus(ui, &retry_resp, 6, tokens);
+                                    }
 
                                     let edit_cb =
                                         ui.checkbox(&mut step.can_edit_files, "Can edit files");
@@ -692,7 +726,7 @@ pub fn render_squad_steps_list(
                                     (config.id_prefix, "output_contract", step.id),
                                     &mut step.output_contract,
                                     RichEditorConfig::new(
-                                        "Expected deliverable or report format...",
+                                        "Completion criteria or deliverable format (optional)...",
                                         3,
                                     )
                                         .with_accessible_label("Output Contract"),
@@ -710,7 +744,10 @@ pub fn render_squad_steps_list(
                                     tokens,
                                     (config.id_prefix, "guardrails", step.id),
                                     &mut step.guardrails,
-                                    RichEditorConfig::new("Constraints...", 2)
+                                    RichEditorConfig::new(
+                                        "Boundaries that truly matter — say when each rule applies and why...",
+                                        2,
+                                    )
                                         .with_accessible_label("Guardrails"),
                                 )
                                 .changed

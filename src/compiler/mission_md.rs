@@ -372,6 +372,13 @@ pub fn render_mission_markdown(
     };
     out.push_str(&format!("- **Approvals & Persistence:** {persistence_rule}\n"));
 
+    if !mission.resource_budget.trim().is_empty() {
+        out.push_str(&format!(
+            "- **Time & Resource Budget:** {}\n",
+            substitute_vars(mission.resource_budget.trim(), mission, repo)
+        ));
+    }
+
     if active_step_count > 0 {
         out.push_str(
             "- **Orchestrator & Model Policy:** The model currently selected in this chat is the Lead Orchestrator. If you delegate to a subagent, use its listed model and effort where specified (fall back to the harness's default model if a requested model does not exist or is unavailable), and never assign any subagent a model higher than the model selected in this chat.\n",

@@ -1383,6 +1383,7 @@ items = [
     assert!(legacy_loaded[0].attached_repo_path.is_none());
     assert!(legacy_loaded[0].attached_repo_name.is_empty());
     assert!(!legacy_loaded[0].attached_is_detached);
+    assert!(legacy_loaded[0].resource_budget.is_empty());
 
     mission.clear_attached_local_repo();
     assert!(!mission.has_attached_local_repo());
@@ -1406,6 +1407,7 @@ fn unhobbled_final_prompt_avoids_boosters_rituals_and_mandatory_delegation() {
         repo_id: Some(repo.id),
         template_id: Some(tpl.id),
         extra_checks: vec!["Verify HMAC check happens before JSON decode.".to_string()],
+        resource_budget: "~15 min — prioritize minimal fix".to_string(),
         include_report_instructions: true,
         dispatch_style: DispatchStyle::AutoFixAndVerify,
         autonomy: AutonomyLevel::Guided,
@@ -1476,7 +1478,24 @@ fn unhobbled_final_prompt_avoids_boosters_rituals_and_mandatory_delegation() {
             .contains("blocked by a task or environment issue (such as a missing file, broken tool, or failing credential)")
     );
 
-    // 2. Mission WITHOUT any squad/template omits Orchestrator & Model Policy and subagent language
+    // Resource budget appears when set, and is preserved on duplicate & TOML round-trip
+    assert!(
+        guided
+            .mission_md
+            .contains("- **Time & Resource Budget:** ~15 min — prioritize minimal fix")
+    );
+    let dup_guided = guided_mission.duplicated(&[]);
+    assert_eq!(dup_guided.resource_budget, guided_mission.resource_budget);
+    let budget_store = StorageManager::with_root(&tmp.path);
+    budget_store
+        .save_missions(std::slice::from_ref(&guided_mission))
+        .expect("save mission with resource_budget");
+    let reloaded_budget = budget_store
+        .load_missions()
+        .expect("reload mission with resource_budget");
+    assert_eq!(reloaded_budget[0].resource_budget, "~15 min — prioritize minimal fix");
+
+    // 2. Mission WITHOUT any squad/template omits Orchestrator & Model Policy, subagent language, and unset budget
     let solo_mission = Mission {
         id: Uuid::new_v4(),
         title: "Fix typo in README".to_string(),
@@ -1489,6 +1508,7 @@ fn unhobbled_final_prompt_avoids_boosters_rituals_and_mandatory_delegation() {
     let solo = compile_mission(&solo_mission, Some(&repo), None, &catalog, &tmp.path, now);
     assert!(!solo.mission_md.contains("Orchestrator & Model Policy"));
     assert!(!solo.mission_md.contains("Subagent Handoffs"));
+    assert!(!solo.mission_md.contains("Time & Resource Budget"));
     assert!(!solo.one_liner.contains("Act as the orchestrator"));
 
     // 3. Strict mode keeps ordered Execution Waves without boosters
