@@ -4080,8 +4080,13 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
     harness.run();
     harness.get_by_label("Advanced").click();
     harness.run();
-    assert!(harness.query_all_by_label("Max retries:").next().is_some());
-    assert!(harness.query_all_by_label("2 passes").next().is_some());
+    assert!(
+        harness
+            .query_all_by_label("— Wave 3 · Verifier Loop · max 2 pass(es)")
+            .next()
+            .is_some()
+    );
+    assert!(harness.query_all_by_label("Max retries:").count() >= 2);
     assert_eq!(harness.query_all_by_label("Tier:").count(), 0);
 
     // 2. Return to active mission, open Step 2 Scope/Plan Guardrails
