@@ -4885,3 +4885,162 @@ fn expired_snooze_auto_wakes_on_frame() {
     );
     harness.check_accessibility();
 }
+
+#[test]
+fn sidebar_is_resizable_via_splitter() {
+    let tmp = TempDir::new("sidebar_resizable");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    // The sidebar's edge splitter ("Resize panel"); the top bar is a fixed
+    // panel and declares none. The geometry filter below stays as cheap
+    // insurance in case another panel ever becomes resizable.
+    let edge_before = harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Splitter, "Resize panel")
+        .find(|node| node.rect().width() < node.rect().height())
+        .expect("sidebar should expose a vertical resize splitter")
+        .rect()
+        .right();
+
+    {
+        let splitter = harness
+            .query_all_by_role_and_label(egui::accesskit::Role::Splitter, "Resize panel")
+            .find(|node| node.rect().width() < node.rect().height())
+            .expect("sidebar splitter should be queryable");
+        splitter.increment_accesskit();
+    }
+    harness.run_steps(2);
+
+    let edge_after = harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Splitter, "Resize panel")
+        .find(|node| node.rect().width() < node.rect().height())
+        .expect("sidebar splitter should persist after resizing")
+        .rect()
+        .right();
+    assert!(
+        edge_after > edge_before + 20.0,
+        "Sidebar should grow wider via its resize splitter ({edge_before:?} -> {edge_after:?})"
+    );
+    harness.check_accessibility();
+}
+
+#[test]
+fn snooze_button_lives_on_series_card_and_snoozes_whole_group() {
+    let tmp = TempDir::new("snooze_series_card");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+    let pass1_id = harness.state().selected_mission_id.expect("selected mission");
+    let title = "Stripe webhook idempotency & replay guard";
+
+    // Create Pass 2 so the mission renders as a multi-pass series card.
+    harness
+        .get_by_label(&format!("Mission actions: {title}"))
+        .click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "New Pass")
+        .click();
+    harness.run();
+    let pass2_id = harness.state().selected_mission_id.expect("pass 2 selected");
+
+    // The snooze button lives on the whole series card, not on each pass row.
+    assert!(
+        harness
+            .query_by_label(&format!("Snooze mission: {title} — Pass 2"))
+            .is_none(),
+        "Pass sub-items should not carry their own snooze button"
+    );
+    let clock_label = format!("Snooze mission: {title}");
+    assert!(
+        harness.query_by_label(&clock_label).is_some(),
+        "The series card header should expose the snooze clock for the whole group"
+    );
+
+    // Snoozing from the series card applies to the group's active pass.
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    assert_eq!(
+        harness.state().left_rail_state.open_snooze_menu_mission_id,
+        Some(pass2_id)
+    );
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "In 1 hour")
+        .click();
+    harness.run_steps(2);
+
+    let (pass1, pass2) = {
+        let missions = &harness.state().data.missions;
+        let find = |id| missions.iter().find(|m| m.id == id).unwrap();
+        (find(pass1_id), find(pass2_id))
+    };
+    assert!(
+        pass2.snoozed_until.is_some_and(|until| until > jiff::Timestamp::now()),
+        "The group's active pass should be snoozed"
+    );
+    assert!(
+        pass1.snoozed_until.is_none(),
+        "Done passes in the group stay untouched"
+    );
+    assert!(
+        harness.query_by_label("Active 2").is_some(),
+        "Snoozing the group should drop it from the Active list"
+    );
+    assert!(
+        harness.query_by_label("Snoozed missions (1)").is_some(),
+        "The snoozed group should appear in the Snoozed shelf"
+    );
+
+    // The snoozed status chip on the pass row aligns to the row's right edge,
+    // matching where the "Done" status renders.
+    harness.get_by_label("Snoozed missions (1)").click();
+    harness.run();
+    {
+        let row = harness
+            .get_by_label(&format!("Mission: {title} — Pass 2 (acme-api-rust, Snoozed)"))
+            .rect();
+        // The countdown label drifts between "1h" and "59m" with wall-clock
+        // time, so match any "Snoozed …" text living inside the pass row.
+        let chip = harness
+            .query_all_by_label_contains("Snoozed ")
+            .find(|node| row.contains(node.rect().center()))
+            .expect("pass row should show a snoozed status chip")
+            .rect();
+        assert!(
+            chip.right() > row.right() - 40.0,
+            "Snoozed status chip should hug the pass row's right edge ({chip:?} in {row:?})"
+        );
+    }
+
+    // Wake the whole group from the series card in the shelf.
+    harness
+        .get_by_label(&format!("Mission: {title} — Pass 2 (acme-api-rust, Snoozed)"))
+        .click();
+    harness.run();
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Wake now")
+            .is_some(),
+        "Snoozed group should offer Wake now from its card"
+    );
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Wake now")
+        .click();
+    harness.run_steps(2);
+
+    let pass2 = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == pass2_id)
+        .unwrap();
+    assert!(pass2.snoozed_until.is_none(), "Waking should clear the snooze");
+    assert!(
+        harness.query_by_label("Active 3").is_some(),
+        "Waking the group should restore the Active count"
+    );
+    assert!(harness.query_by_label("Snoozed missions (1)").is_none());
+    harness.check_accessibility();
+}

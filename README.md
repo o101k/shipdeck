@@ -21,7 +21,7 @@ Use the bottom of the left sidebar (or header/empty-state links) anytime to open
 
 ## Highlights
 
-- **Calm 2-Pane Layout**: Minimal 48px top bar (Focus Sprint timer, Dark/Light toggle), clean 250px mission list sidebar (`Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
+- **Calm 2-Pane Layout**: Minimal 48px top bar (Focus Sprint timer, Dark/Light toggle), clean resizable mission list sidebar (250px by default, `Active` / `Done` / `All`), and a centered single-focus canvas (`max_width = 760px`).
 - **Smart Prompt Compiler**:
   - **Short (Recommended)**: Writes a deterministic `YYYY-MM-DD-<repo>-<slug>.md` playbook and copies a crisp 1-liner pointing your CLI agent (Claude Code, Codex, Cursor, Windsurf) to it.
   - **Full**: Self-contained prompt for web/desktop chats with zero local file dependencies.

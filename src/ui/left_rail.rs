@@ -307,8 +307,10 @@ pub fn render_left_rail(
     let mut active_snooze_anchor: Option<(Uuid, String, egui::Rect, egui::Id)> = None;
 
     let panel_resp = Panel::left("squaddeck_left_rail")
-        .exact_size(250.0)
-        .resizable(false)
+        .resizable(true)
+        .min_size(220.0)
+        .max_size(420.0)
+        .default_size(250.0)
         .frame(
             Frame::new()
                 .fill(tokens.bg_rail)
@@ -992,8 +994,11 @@ pub fn render_left_rail(
                                 let mut menu_slot_rect = None;
                                 let mut snooze_slot_rect = None;
 
-                                // Line 1: colored status dot + wrapped full title (+ reserved slots
-                                // for the snooze clock & actions menu when selected).
+                                // Line 1: colored status dot + wrapped full title. The
+                                // actions-menu and snooze-clock slots stay reserved on
+                                // every card (painted only when relevant) so the title
+                                // wraps at a stable width and can never run underneath
+                                // the buttons.
                                 prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 16.0),
@@ -1001,61 +1006,47 @@ pub fn render_left_rail(
                                     );
                                     ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
 
-                                    if is_selected {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::TOP),
-                                            |ui| {
-                                                let (menu_slot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(20.0, 20.0),
-                                                    Sense::hover(),
-                                                );
-                                                menu_slot_rect = Some(menu_slot);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::TOP),
+                                        |ui| {
+                                            let (menu_slot, _) = ui.allocate_exact_size(
+                                                egui::vec2(20.0, 20.0),
+                                                Sense::hover(),
+                                            );
+                                            menu_slot_rect = Some(menu_slot);
 
-                                                if !is_done {
-                                                    ui.add_space(2.0);
-                                                    let (snooze_slot, _) = ui.allocate_exact_size(
-                                                        egui::vec2(20.0, 20.0),
+                                            if !is_done {
+                                                ui.add_space(2.0);
+                                                // 16px wide but 20px tall so the
+                                                // clock centers on the same line
+                                                // as the wider ⋮ menu button.
+                                                let (snooze_slot, _) =
+                                                    ui.allocate_exact_size(
+                                                        egui::vec2(16.0, 20.0),
                                                         Sense::hover(),
                                                     );
-                                                    snooze_slot_rect = Some(snooze_slot);
-                                                }
+                                                snooze_slot_rect = Some(snooze_slot);
+                                            }
 
-                                                ui.add_space(3.0);
+                                            ui.add_space(3.0);
 
-                                                ui.with_layout(
-                                                    egui::Layout::top_down(egui::Align::LEFT),
-                                                    |ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(&title_text)
-                                                                    .size(12.5)
-                                                                    .strong()
-                                                                    .color(title_color),
-                                                            )
-                                                            .wrap()
-                                                            .selectable(false),
-                                                        );
-                                                    },
-                                                );
-                                            },
-                                        );
-                                    } else {
-                                        ui.with_layout(
-                                            egui::Layout::top_down(egui::Align::LEFT),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&title_text)
-                                                            .size(12.5)
-                                                            .strong()
-                                                            .color(title_color),
-                                                    )
-                                                    .wrap()
-                                                    .selectable(false),
-                                                );
-                                            },
-                                        );
-                                    }
+                                            ui.with_layout(
+                                                egui::Layout::top_down(egui::Align::LEFT),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&title_text)
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(title_color),
+                                                        )
+                                                        .wrap()
+                                                        .selectable(false),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
                                 });
 
                                 prepared.content_ui.add_space(4.0);
@@ -1164,7 +1155,14 @@ pub fn render_left_rail(
                                             });
                                     }
                                     if is_snoozed && let Some(until) = mission.snoozed_until {
-                                        render_snooze_badge(ui, tokens, until, now, &now_zoned);
+                                        render_snooze_badge(
+                                            ui,
+                                            tokens,
+                                            until,
+                                            now,
+                                            &now_zoned,
+                                            10.5,
+                                        );
                                     }
                                 });
 
@@ -1316,9 +1314,30 @@ pub fn render_left_rail(
                                 // Render inline clock + actions buttons AFTER the card interaction
                                 // via `new_child` so they sit on top in hit-testing, follow the card
                                 // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
+                                // The snooze clock paints into the slot reserved in the title row,
+                                // so it never sits on top of the text.
+                                let snooze_menu_open =
+                                    state.open_snooze_menu_mission_id == Some(mission.id);
+                                let show_hover_clock = !is_selected
+                                    && !is_done
+                                    && (hovered
+                                        || ui.rect_contains_pointer(card_resp.rect)
+                                        || snooze_menu_open);
                                 let mut snooze_interacted = false;
                                 let mut snooze_anchor: Option<(egui::Rect, egui::Id)> = None;
-                                if let Some(slot) = snooze_slot_rect {
+                                if let Some(slot) = snooze_slot_rect
+                                    && (is_selected || show_hover_clock)
+                                {
+                                    if show_hover_clock && ui.is_rect_visible(slot.expand(2.0)) {
+                                        ui.painter().rect_filled(
+                                            slot.expand(2.0),
+                                            CornerRadius::same(6),
+                                            color_with_alpha(
+                                                tokens.bg_surface_elevated,
+                                                if tokens.is_dark { 225 } else { 240 },
+                                            ),
+                                        );
+                                    }
                                     let mut snooze_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
                                             egui::Layout::centered_and_justified(
@@ -1326,7 +1345,9 @@ pub fn render_left_rail(
                                             ),
                                         ),
                                     );
-                                    snooze_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                                    if is_selected {
+                                        snooze_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                                    }
                                     let (snooze_resp, snooze_id, interacted) =
                                         render_snooze_trigger(
                                             &mut snooze_ui,
@@ -1343,7 +1364,7 @@ pub fn render_left_rail(
 
                                 let mut menu_interacted = false;
                                 let mut trigger_anchor: Option<(egui::Rect, egui::Id)> = None;
-                                if let Some(slot) = menu_slot_rect {
+                                if is_selected && let Some(slot) = menu_slot_rect {
                                     let mut menu_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
                                             egui::Layout::centered_and_justified(
@@ -1439,52 +1460,6 @@ pub fn render_left_rail(
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         }
                                     }
-                                }
-
-                                // Hover overlay clock for unselected active rows (also kept
-                                // visible while its snooze menu is open).
-                                let show_hover_clock = !is_selected
-                                    && !is_done
-                                    && (hovered
-                                        || ui.rect_contains_pointer(card_resp.rect)
-                                        || state.open_snooze_menu_mission_id == Some(mission.id));
-                                if show_hover_clock {
-                                    let rect = egui::Rect::from_min_size(
-                                        egui::pos2(
-                                            card_resp.rect.right() - 28.0,
-                                            card_resp.rect.top() + 7.0,
-                                        ),
-                                        egui::vec2(20.0, 20.0),
-                                    );
-                                    if ui.is_rect_visible(rect) {
-                                        ui.painter().rect_filled(
-                                            rect.expand(2.0),
-                                            CornerRadius::same(6),
-                                            color_with_alpha(
-                                                tokens.bg_surface_elevated,
-                                                if tokens.is_dark { 225 } else { 240 },
-                                            ),
-                                        );
-                                    }
-                                    let mut snooze_ui = ui.new_child(
-                                        egui::UiBuilder::new().max_rect(rect).layout(
-                                            egui::Layout::centered_and_justified(
-                                                egui::Direction::TopDown,
-                                            ),
-                                        ),
-                                    );
-                                    let (snooze_resp, snooze_id, interacted) =
-                                        render_snooze_trigger(
-                                            &mut snooze_ui,
-                                            tokens,
-                                            state,
-                                            mission.id,
-                                            &title_text,
-                                            is_snoozed,
-                                            mission.snoozed_until,
-                                        );
-                                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
-                                    snooze_interacted = interacted;
                                 }
 
                                 if !menu_interacted
@@ -1701,7 +1676,31 @@ fn render_mission_series_card(
         Stroke::new(1.0, tokens.border_subtle)
     };
 
-    Frame::new()
+    // The snooze button lives on the whole series card (snoozing applies to
+    // every active pass in the group). Anchor it to the group's most recent
+    // currently-snoozed pass, falling back to its latest active pass, so the
+    // amber clock tint, the badge, and the dropdown's "Wake now" row agree
+    // even when the group is only partially snoozed (e.g. one pass reopened).
+    let group_snooze_until = group.earliest_snooze_until(now);
+    let group_has_snoozed_pass = group_snooze_until.is_some();
+    let mut group_snooze_target_id = None;
+    let mut latest_active_id = None;
+    for m in group.passes.iter().rev() {
+        if m.status == MissionStatus::Done {
+            continue;
+        }
+        if latest_active_id.is_none() {
+            latest_active_id = Some(m.id);
+        }
+        if m.is_snoozed_at(now) {
+            group_snooze_target_id = Some(m.id);
+            break;
+        }
+    }
+    let group_snooze_target_id = group_snooze_target_id.or(latest_active_id);
+    let mut group_snooze_slot: Option<egui::Rect> = None;
+
+    let group_frame = Frame::new()
         .fill(group_fill)
         .stroke(group_stroke)
         .corner_radius(CornerRadius::same(10))
@@ -1836,6 +1835,17 @@ fn render_mission_series_card(
                             }
                         }
 
+                        // Reserve the snooze slot next to the toggle so the
+                        // header title can never run underneath the clock.
+                        if group_snooze_target_id.is_some() {
+                            ui.add_space(2.0);
+                            let (snooze_slot, _) = ui.allocate_exact_size(
+                                egui::vec2(16.0, 16.0),
+                                Sense::hover(),
+                            );
+                            group_snooze_slot = Some(snooze_slot);
+                        }
+
                         ui.add_space(3.0);
 
                         ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
@@ -1919,8 +1929,8 @@ fn render_mission_series_card(
                             );
                         });
                 }
-                if let Some(until) = group.earliest_snooze_until(now) {
-                    render_snooze_badge(ui, tokens, until, now, &now_zoned);
+                if let Some(until) = group_snooze_until {
+                    render_snooze_badge(ui, tokens, until, now, &now_zoned, 10.0);
                 }
             });
 
@@ -1989,7 +1999,6 @@ fn render_mission_series_card(
                     .set_min_width(prepared.content_ui.available_width());
 
                 let mut menu_slot_rect = None;
-                let mut snooze_slot_rect = None;
 
                 prepared.content_ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
@@ -2013,15 +2022,6 @@ fn render_mission_series_card(
                                 Sense::hover(),
                             );
                             menu_slot_rect = Some(menu_slot);
-
-                            if !pass_done {
-                                ui.add_space(2.0);
-                                let (snooze_slot, _) = ui.allocate_exact_size(
-                                    egui::vec2(20.0, 15.0),
-                                    Sense::hover(),
-                                );
-                                snooze_slot_rect = Some(snooze_slot);
-                            }
 
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -2087,16 +2087,23 @@ fn render_mission_series_card(
                                 },
                             );
                         } else if pass_is_snoozed && let Some(until) = pass.snoozed_until {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "Snoozed {}",
-                                        snooze_wake_label(until, now)
-                                    ))
-                                    .size(9.5)
-                                    .color(tokens.accent_amber),
-                                )
-                                .selectable(false),
+                            // Right-align like the "Done" status so the status
+                            // chips line up across pass rows.
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Snoozed {}",
+                                                snooze_wake_label(until, now)
+                                            ))
+                                            .size(9.5)
+                                            .color(tokens.accent_amber),
+                                        )
+                                        .selectable(false),
+                                    );
+                                },
                             );
                         }
                     }
@@ -2151,28 +2158,6 @@ fn render_mission_series_card(
                 finalize_interactive_response(ui, &sub_resp, sub_radius, tokens, false);
                 if is_first_card && sub_idx == 0 {
                     claim_focus_slot(ui, &sub_resp, FOCUS_SLOT_FIRST_PR_CARD);
-                }
-
-                let mut snooze_interacted = false;
-                let mut snooze_anchor: Option<(egui::Rect, egui::Id)> = None;
-                if let Some(slot) = snooze_slot_rect {
-                    let mut snooze_ui = ui.new_child(
-                        egui::UiBuilder::new().max_rect(slot).layout(
-                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                        ),
-                    );
-                    snooze_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
-                    let (snooze_resp, snooze_id, interacted) = render_snooze_trigger(
-                        &mut snooze_ui,
-                        tokens,
-                        state,
-                        pass.id,
-                        &pass_menu_title,
-                        pass_is_snoozed,
-                        pass.snoozed_until,
-                    );
-                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
-                    snooze_interacted = interacted;
                 }
 
                 let mut menu_interacted = false;
@@ -2253,45 +2238,10 @@ fn render_mission_series_card(
                     }
                 }
 
-                let show_hover_clock = !is_selected
-                    && !pass_done
-                    && (hovered
-                        || ui.rect_contains_pointer(sub_resp.rect)
-                        || state.open_snooze_menu_mission_id == Some(pass.id));
-                if show_hover_clock {
-                    let rect = egui::Rect::from_center_size(
-                        egui::pos2(sub_resp.rect.right() - 14.0, sub_resp.rect.center().y),
-                        egui::vec2(20.0, 15.0),
-                    );
-                    if ui.is_rect_visible(rect) {
-                        ui.painter().rect_filled(
-                            rect.expand(1.5),
-                            CornerRadius::same(5),
-                            color_with_alpha(
-                                tokens.bg_surface_elevated,
-                                if tokens.is_dark { 225 } else { 240 },
-                            ),
-                        );
-                    }
-                    let mut snooze_ui = ui.new_child(
-                        egui::UiBuilder::new().max_rect(rect).layout(
-                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                        ),
-                    );
-                    let (snooze_resp, snooze_id, interacted) = render_snooze_trigger(
-                        &mut snooze_ui,
-                        tokens,
-                        state,
-                        pass.id,
-                        &pass_menu_title,
-                        pass_is_snoozed,
-                        pass.snoozed_until,
-                    );
-                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
-                    snooze_interacted = interacted;
-                }
+                // NOTE: snoozing lives on the whole series card (see the header
+                // trigger above), so pass rows carry no snooze button.
 
-                if !menu_interacted && !snooze_interacted && sub_resp.secondary_clicked() {
+                if !menu_interacted && sub_resp.secondary_clicked() {
                     if state.renaming_mission_id.is_some() {
                         state.cancel_rename();
                     }
@@ -2299,7 +2249,7 @@ fn render_mission_series_card(
                     let restore_id = trigger_anchor.map(|(_, id)| id).unwrap_or(sub_resp.id);
                     let cursor_pos = pointer_cursor_pos(ui, sub_resp.rect.center());
                     state.open_menu_at_cursor(pass.id, restore_id, cursor_pos);
-                } else if !menu_interacted && !snooze_interacted && sub_resp.clicked() {
+                } else if !menu_interacted && sub_resp.clicked() {
                     if state.renaming_mission_id.is_some() {
                         state.cancel_rename();
                     }
@@ -2310,13 +2260,6 @@ fn render_mission_series_card(
                         state.close_snooze_menu();
                     }
                     actions.select_mission = Some(pass.id);
-                }
-
-                if state.open_snooze_menu_mission_id == Some(pass.id) {
-                    let (anchor_rect, restore_id) =
-                        snooze_anchor.unwrap_or((egui::Rect::NOTHING, sub_resp.id));
-                    *active_snooze_anchor =
-                        Some((pass.id, pass_menu_title.clone(), anchor_rect, restore_id));
                 }
 
                 if state.open_menu_mission_id == Some(pass.id) {
@@ -2385,6 +2328,45 @@ fn render_mission_series_card(
                 }
             });
         });
+
+    // Whole-card snooze trigger, rendered after the frame so it sits on top
+    // in hit-testing. Painted when the group is selected, hovered, or its
+    // snooze menu is open; the slot itself is always reserved in the header so
+    // the title never runs underneath it.
+    if let Some((slot, target_id)) = group_snooze_slot.zip(group_snooze_target_id) {
+        let menu_open_for_target = state.open_snooze_menu_mission_id == Some(target_id);
+        let group_hovered = ui.rect_contains_pointer(group_frame.response.rect);
+        if group_has_selected || group_hovered || menu_open_for_target {
+            if !group_has_selected && ui.is_rect_visible(slot.expand(2.0)) {
+                ui.painter().rect_filled(
+                    slot.expand(2.0),
+                    CornerRadius::same(6),
+                    color_with_alpha(
+                        tokens.bg_surface_elevated,
+                        if tokens.is_dark { 225 } else { 240 },
+                    ),
+                );
+            }
+            let mut snooze_ui = ui.new_child(
+                egui::UiBuilder::new().max_rect(slot).layout(
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                ),
+            );
+            let (snooze_resp, snooze_id, _interacted) = render_snooze_trigger(
+                &mut snooze_ui,
+                tokens,
+                state,
+                target_id,
+                &title_text,
+                group_has_snoozed_pass,
+                group_snooze_until,
+            );
+            if state.open_snooze_menu_mission_id == Some(target_id) {
+                *active_snooze_anchor =
+                    Some((target_id, title_text.clone(), snooze_resp.rect, snooze_id));
+            }
+        }
+    }
 }
 
 fn pointer_cursor_pos(ui: &Ui, fallback: egui::Pos2) -> egui::Pos2 {
@@ -2502,6 +2484,7 @@ fn render_snooze_badge(
     until: Timestamp,
     now: Timestamp,
     now_zoned: &ZonedDateTime,
+    text_size: f32,
 ) {
     let label = snooze_wake_label(until, now);
     let accent = tokens.accent_amber;
@@ -2521,16 +2504,20 @@ fn render_snooze_badge(
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let (icon_rect, _) =
                     ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
-                paint_clock_icon(ui.painter(), icon_rect.center(), 3.6, accent, 1.1);
-                ui.add(
+                let label_resp = ui.add(
                     egui::Label::new(
                         RichText::new(label)
-                            .size(9.5)
+                            .size(text_size)
                             .strong()
                             .color(accent),
                     )
                     .selectable(false),
                 );
+                // Paint the clock on the countdown text's midline so the icon
+                // and the digits stay optically aligned inside the chip.
+                let center =
+                    egui::pos2(icon_rect.center().x, label_resp.rect.center().y);
+                paint_clock_icon(ui.painter(), center, 3.6, accent, 1.1);
             });
         })
         .response;
@@ -2712,7 +2699,9 @@ fn snooze_menu_trigger(
         ui.painter()
             .rect(rect, radius, fill, stroke, StrokeKind::Inside);
         let center = rect.center() + egui::vec2(0.0, press_t * 0.8);
-        let icon_radius = (rect.width().min(rect.height()) * 0.5 - 3.0).max(4.0);
+        // Compact trigger (16px): keep the clock filling roughly the same
+        // share of the button as it did in the old 20px slot.
+        let icon_radius = (rect.width().min(rect.height()) * 0.5 - 2.5).max(4.5);
         paint_clock_icon(ui.painter(), center, icon_radius, icon_color, 1.4);
     }
 
