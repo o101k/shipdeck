@@ -34,7 +34,6 @@ pub fn render_mission_markdown(
         }
     };
 
-    let pass_num = mission.effective_pass_number();
     let is_follow_up = mission.is_follow_up_pass();
     let active_carried: Vec<&CarriedCheck> = mission
         .carried_checks
@@ -42,24 +41,19 @@ pub fn render_mission_markdown(
         .filter(|c| c.disposition.is_active() && !c.text.trim().is_empty())
         .collect();
 
-    if is_follow_up {
-        out.push_str(&format!("# SquadDeck Mission: {title} (Pass {pass_num})\n\n"));
-    } else {
-        out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
-    }
+    out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
 
     // Workspace Mission Brief (goal, scope, and completion criteria first)
     out.push_str("## Mission Brief\n\n");
     if is_follow_up {
-        out.push_str(&format!("- **Pass:** Pass {pass_num} (follow-up)\n"));
         if !active_carried.is_empty() {
-            out.push_str(&format!(
-                "- **Pass Context:** Pass {pass_num} (follow-up pass — not Pass 1). Earlier pass(es) have already been worked on for this mission: inspect the current workspace/branch state first, keep context on what was already covered under _From Previous Passes_, and focus on Pass {pass_num}.\n"
-            ));
+            out.push_str(
+                "- **Follow-up Context:** Previous passes have already been worked on for this mission — inspect the current workspace/branch state first, keep context on what was already covered under _From Previous Passes_, and focus on the new items below.\n",
+            );
         } else {
-            out.push_str(&format!(
-                "- **Pass Context:** Pass {pass_num} (follow-up pass — not Pass 1). Earlier pass(es) have already been worked on for this mission: inspect the current workspace/branch state first and focus on Pass {pass_num}.\n"
-            ));
+            out.push_str(
+                "- **Follow-up Context:** Previous passes have already been worked on for this mission — inspect the current workspace/branch state first and focus on the requirements below.\n",
+            );
         }
     }
     let pr_ref = mission.pr_ref.trim();
@@ -130,25 +124,39 @@ pub fn render_mission_markdown(
             "- **Incremental Diff Ref:** `{resolved_ref}` _(start with `git diff {resolved_ref}..HEAD` to inspect recent changes first, then check regression impact)_\n"
         ));
     }
-    for carried_note in &mission.carried_notes {
-        let trimmed = carried_note.text.trim();
-        if !trimmed.is_empty() {
-            let resolved = substitute_vars(trimmed, mission, repo);
+    let non_empty_carried_notes: Vec<String> = mission
+        .carried_notes
+        .iter()
+        .filter_map(|carried_note| {
+            let trimmed = carried_note.text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(substitute_vars(trimmed, mission, repo))
+            }
+        })
+        .collect();
+    match non_empty_carried_notes.as_slice() {
+        [] => {}
+        [single] => {
             out.push_str(&format!(
-                "- **Previous Pass Context (Pass {}):**{}\n",
-                carried_note.from_pass.max(1),
-                format_labeled_value(resolved.trim(), "  ")
+                "- **Notes from Previous Passes:**{}\n",
+                format_labeled_value(single.trim(), "  ")
             ));
+        }
+        many => {
+            out.push_str("- **Notes from Previous Passes:**\n");
+            for note in many {
+                out.push_str(&format!(
+                    "  - {}\n",
+                    format_checklist_item_body(note.trim(), "    ")
+                ));
+            }
         }
     }
     if !mission.notes.trim().is_empty() {
-        let notes_label = if is_follow_up && !mission.carried_notes.is_empty() {
-            format!("Context Notes (Pass {pass_num})")
-        } else {
-            "Context Notes".to_string()
-        };
         out.push_str(&format!(
-            "- **{notes_label}:** {}\n",
+            "- **Context Notes:** {}\n",
             substitute_vars(mission.notes.trim(), mission, repo)
         ));
     }
@@ -172,26 +180,12 @@ pub fn render_mission_markdown(
     }
 
     // Extra Checks (completion criteria emitted once here; no booster labels or verifier duplication)
-    let has_pass_context_checks = is_follow_up || !active_carried.is_empty();
     if !mission.extra_checks.is_empty() {
-        let checks_heading = if has_pass_context_checks {
-            match mission.autonomy {
-                AutonomyLevel::Autonomous => {
-                    format!("### Mission Goals & Checks (Pass {pass_num})")
-                }
-                AutonomyLevel::Guided | AutonomyLevel::Strict => {
-                    format!("### Requirements & Checks (Pass {pass_num})")
-                }
-            }
-        } else {
-            match mission.autonomy {
-                AutonomyLevel::Autonomous => "### Mission Goals & Checks".to_string(),
-                AutonomyLevel::Guided | AutonomyLevel::Strict => {
-                    "### Requirements & Checks".to_string()
-                }
-            }
+        let checks_heading = match mission.autonomy {
+            AutonomyLevel::Autonomous => "### Mission Goals & Checks",
+            AutonomyLevel::Guided | AutonomyLevel::Strict => "### Requirements & Checks",
         };
-        out.push_str(&checks_heading);
+        out.push_str(checks_heading);
         out.push_str("\n\n");
         for (idx, check) in mission.extra_checks.iter().enumerate() {
             let resolved = substitute_vars(check.trim(), mission, repo);
@@ -208,12 +202,11 @@ pub fn render_mission_markdown(
         out.push_str("### From Previous Passes (Context — Already Covered & Still Applies)\n\n");
         for (idx, item) in active_carried.iter().enumerate() {
             let resolved = substitute_vars(item.text.trim(), mission, repo);
-            let body = format!(
-                "_(Pass {})_ {}",
-                item.from_pass.max(1),
+            out.push_str(&format!(
+                "{}. [ ] {}\n",
+                idx + 1,
                 format_checklist_item_body(&resolved, "   ")
-            );
-            out.push_str(&format!("{}. [ ] {body}\n", idx + 1));
+            ));
         }
         out.push('\n');
     }

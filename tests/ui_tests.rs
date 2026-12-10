@@ -4355,13 +4355,15 @@ fn sidebar_mission_passes_carryover_copy_and_auto_increment() {
     assert!(harness.query_by_label("Copy previous pass item 1").is_some());
     assert!(harness.query_by_label("Copy all previous pass items").is_some());
 
-    // Compiled prompt includes the checked Pass 1 item as previous-pass context
+    // Compiled prompt includes the checked older item under "From Previous Passes" without naming pass numbers
     {
         let compiled = harness.state().compiled_selected().expect("compiled pass 2");
-        assert!(compiled.mission_md.contains("(Pass 2)"));
-        assert!(compiled.mission_md.contains("Pass Context:"));
-        assert!(compiled.mission_md.contains("From Previous Passes"));
-        assert!(compiled.mission_md.contains("_(Pass 1)_"));
+        assert!(!compiled.mission_md.contains("(Pass 2)"));
+        assert!(!compiled.mission_md.contains("(Pass 1)"));
+        assert!(!compiled.one_liner.contains("Pass 2"));
+        assert!(compiled.mission_md.contains("Follow-up Context:"));
+        assert!(compiled.mission_md.contains("Notes from Previous Passes:"));
+        assert!(compiled.mission_md.contains("### From Previous Passes"));
     }
 
     // Unchecking the checkbox skips the older item in Pass 2's prompt without deleting it

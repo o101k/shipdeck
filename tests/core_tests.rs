@@ -1269,16 +1269,20 @@ fn multi_pass_carryover_dispositions_and_compiler_output() {
         fname.ends_with("-pass-2.md"),
         "expected pass-2 filename suffix, got {fname}"
     );
-    assert!(compiled.one_liner.contains("Pass 2 (Follow-up)"));
-    assert!(compiled.one_liner.contains("From prior pass: 2"));
-    assert!(compiled.mission_md.contains("# SquadDeck Mission: Auth Token Refresh (Pass 2)"));
-    assert!(compiled.mission_md.contains("Pass Context:"));
+    assert!(compiled.one_liner.contains("Follow-up"));
+    assert!(compiled.one_liner.contains("From previous passes: 2"));
+    assert!(!compiled.one_liner.contains("Pass 2"));
+    assert!(compiled.mission_md.contains("# SquadDeck Mission: Auth Token Refresh\n"));
+    assert!(!compiled.mission_md.contains("(Pass 2)"));
+    assert!(!compiled.mission_md.contains("(Pass 1)"));
+    assert!(compiled.mission_md.contains("Follow-up Context:"));
+    assert!(compiled.mission_md.contains("Previous passes have already been worked on"));
     assert!(compiled.mission_md.contains("Running pass 2."));
     assert!(compiled.mission_md.contains("Since Previous Pass:"));
     assert!(compiled.mission_md.contains("git diff a1b2c3d..HEAD"));
-    assert!(compiled.mission_md.contains("Previous Pass Context (Pass 1):"));
-    assert!(compiled.mission_md.contains("Context Notes (Pass 2):"));
-    assert!(compiled.mission_md.contains("Requirements & Checks (Pass 2)"));
+    assert!(compiled.mission_md.contains("Notes from Previous Passes:"));
+    assert!(compiled.mission_md.contains("- **Context Notes:** Double-check refresh token rotation race."));
+    assert!(compiled.mission_md.contains("### Requirements & Checks\n"));
     assert!(
         compiled
             .mission_md
@@ -1287,12 +1291,12 @@ fn multi_pass_carryover_dispositions_and_compiler_output() {
     assert!(
         compiled
             .mission_md
-            .contains("_(Pass 1)_ Surface 503 instead of silent catch on DB timeout")
+            .contains("1. [ ] Surface 503 instead of silent catch on DB timeout")
     );
     assert!(
         compiled
             .mission_md
-            .contains("_(Pass 1)_ Do not introduce new crates")
+            .contains("2. [ ] Do not introduce new crates")
     );
     assert!(
         !compiled.mission_md.contains("Agree on error enum naming"),

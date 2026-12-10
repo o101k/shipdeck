@@ -4484,7 +4484,7 @@ fn render_carried_checks_section(
                 let joined = mission
                     .carried_checks
                     .iter()
-                    .map(|c| format!("- (Pass {}) {}", c.from_pass.max(1), c.text.trim()))
+                    .map(|c| format!("- {}", c.text.trim()))
                     .collect::<Vec<_>>()
                     .join("\n");
                 actions.copy_text = Some(joined);

@@ -65,13 +65,12 @@ pub fn render_one_liner(
 
     let squad_name = template.map(|t| t.name.trim()).filter(|s| !s.is_empty());
 
-    let pass_num = mission.effective_pass_number();
     let is_follow_up = mission.is_follow_up_pass();
     let active_carried_count = mission.active_carried_check_count();
 
     let mut extras = Vec::new();
     if is_follow_up {
-        extras.push(format!("Pass {pass_num} (Follow-up)"));
+        extras.push("Follow-up".to_string());
     }
     if let Some(wt) = &mission.worktree_path {
         extras.push(format!("Worktree: {}", wt.display()));
@@ -93,7 +92,7 @@ pub fn render_one_liner(
         }
     }
     if active_carried_count > 0 {
-        extras.push(format!("From prior pass: {active_carried_count}"));
+        extras.push(format!("From previous passes: {active_carried_count}"));
     }
     if !mission.non_goals.is_empty() {
         extras.push(format!("Non-goals: {}", mission.non_goals.len()));
@@ -134,13 +133,8 @@ pub fn render_one_liner(
 
     let raw = match mission.autonomy {
         AutonomyLevel::Autonomous => {
-            let pass_prefix = if is_follow_up {
-                format!("Pass {pass_num} ")
-            } else {
-                String::new()
-            };
             format!(
-                "Read {} for {pass_prefix}goals and context on {} in {}.{auto_detect_hint}{extras_clause} Work directly or delegate only where isolated context helps, and verify the finished result.{orchestrator_rule} {style_cue}",
+                "Read {} for goals and context on {} in {}.{auto_detect_hint}{extras_clause} Work directly or delegate only where isolated context helps, and verify the finished result.{orchestrator_rule} {style_cue}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -148,13 +142,8 @@ pub fn render_one_liner(
         }
         AutonomyLevel::Guided => {
             let squad_clause = squad_name.map(|n| format!(" ({n})")).unwrap_or_default();
-            let pass_prefix = if is_follow_up {
-                format!("Pass {pass_num} of ")
-            } else {
-                String::new()
-            };
             format!(
-                "Read {} for {pass_prefix}{} in {}{squad_clause}.{auto_detect_hint} Follow the goals and repo context; work directly when simpler or delegate where isolated context helps.{extras_clause}{orchestrator_rule} {style_cue}",
+                "Read {} for {} in {}{squad_clause}.{auto_detect_hint} Follow the goals and repo context; work directly when simpler or delegate where isolated context helps.{extras_clause}{orchestrator_rule} {style_cue}",
                 mission_file_path.display(),
                 target_desc,
                 repo_label,
@@ -162,13 +151,8 @@ pub fn render_one_liner(
         }
         AutonomyLevel::Strict => {
             let plan_label = squad_name.unwrap_or("mission plan");
-            let pass_prefix = if is_follow_up {
-                format!("Pass {pass_num} of the ")
-            } else {
-                "the ".to_string()
-            };
             format!(
-                "Read {} and follow {pass_prefix}{} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {style_cue}",
+                "Read {} and follow the {} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {style_cue}",
                 mission_file_path.display(),
                 plan_label,
                 target_desc,
