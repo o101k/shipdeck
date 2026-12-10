@@ -1727,18 +1727,6 @@ fn render_mission_series_card(
                     }
                 });
 
-                let subtitle = pass_subitem_summary(pass);
-                if let Some(sub) = subtitle {
-                    prepared.content_ui.add_space(1.0);
-                    prepared.content_ui.add(
-                        egui::Label::new(
-                            RichText::new(sub).size(10.0).color(tokens.text_muted),
-                        )
-                        .truncate()
-                        .selectable(false),
-                    );
-                }
-
                 let outer_rect = prepared.frame.outer_rect(prepared.content_ui.min_rect());
                 let sub_resp = ui.allocate_rect(outer_rect, Sense::click());
                 branch_ys.push((sub_resp.rect.center().y, sub_resp.rect.left()));
@@ -1947,21 +1935,6 @@ fn render_mission_series_card(
                 }
             });
         });
-}
-
-fn pass_subitem_summary(pass: &Mission) -> Option<String> {
-    let new_count = pass
-        .extra_checks
-        .iter()
-        .filter(|c| !c.trim().is_empty())
-        .count();
-    let carried_count = pass.active_carried_check_count();
-    match (new_count, carried_count) {
-        (0, 0) => None,
-        (n, 0) => Some(format!("{n} req{}", if n == 1 { "" } else { "s" })),
-        (0, c) => Some(format!("{c} from prior")),
-        (n, c) => Some(format!("{n} new · {c} prior")),
-    }
 }
 
 fn pointer_cursor_pos(ui: &Ui, fallback: egui::Pos2) -> egui::Pos2 {
