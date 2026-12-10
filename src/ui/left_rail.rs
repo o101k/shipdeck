@@ -1669,7 +1669,7 @@ fn render_mission_series_card(
                     if is_selected {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                             let (menu_slot, _) = ui.allocate_exact_size(
-                                egui::vec2(20.0, 18.0),
+                                egui::vec2(20.0, 15.0),
                                 Sense::hover(),
                             );
                             menu_slot_rect = Some(menu_slot);
