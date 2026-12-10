@@ -1017,10 +1017,14 @@ pub fn render_left_rail(
 
                                             if !is_done {
                                                 ui.add_space(2.0);
-                                                let (snooze_slot, _) = ui.allocate_exact_size(
-                                                    egui::vec2(16.0, 16.0),
-                                                    Sense::hover(),
-                                                );
+                                                // 16px wide but 20px tall so the
+                                                // clock centers on the same line
+                                                // as the wider ⋮ menu button.
+                                                let (snooze_slot, _) =
+                                                    ui.allocate_exact_size(
+                                                        egui::vec2(16.0, 20.0),
+                                                        Sense::hover(),
+                                                    );
                                                 snooze_slot_rect = Some(snooze_slot);
                                             }
 
@@ -1673,16 +1677,27 @@ fn render_mission_series_card(
     };
 
     // The snooze button lives on the whole series card (snoozing applies to
-    // every active pass in the group), anchored to its latest active pass.
-    let group_snooze_target_id = group
-        .passes
-        .iter()
-        .rev()
-        .copied()
-        .find(|m| m.status != MissionStatus::Done)
-        .map(|m| m.id);
-    let group_is_snoozed = group.is_snoozed_at(now);
+    // every active pass in the group). Anchor it to the group's most recent
+    // currently-snoozed pass, falling back to its latest active pass, so the
+    // amber clock tint, the badge, and the dropdown's "Wake now" row agree
+    // even when the group is only partially snoozed (e.g. one pass reopened).
     let group_snooze_until = group.earliest_snooze_until(now);
+    let group_has_snoozed_pass = group_snooze_until.is_some();
+    let mut group_snooze_target_id = None;
+    let mut latest_active_id = None;
+    for m in group.passes.iter().rev() {
+        if m.status == MissionStatus::Done {
+            continue;
+        }
+        if latest_active_id.is_none() {
+            latest_active_id = Some(m.id);
+        }
+        if m.is_snoozed_at(now) {
+            group_snooze_target_id = Some(m.id);
+            break;
+        }
+    }
+    let group_snooze_target_id = group_snooze_target_id.or(latest_active_id);
     let mut group_snooze_slot: Option<egui::Rect> = None;
 
     let group_frame = Frame::new()
@@ -1823,7 +1838,7 @@ fn render_mission_series_card(
                         // Reserve the snooze slot next to the toggle so the
                         // header title can never run underneath the clock.
                         if group_snooze_target_id.is_some() {
-                            ui.add_space(3.0);
+                            ui.add_space(2.0);
                             let (snooze_slot, _) = ui.allocate_exact_size(
                                 egui::vec2(16.0, 16.0),
                                 Sense::hover(),
@@ -1914,7 +1929,7 @@ fn render_mission_series_card(
                             );
                         });
                 }
-                if let Some(until) = group.earliest_snooze_until(now) {
+                if let Some(until) = group_snooze_until {
                     render_snooze_badge(ui, tokens, until, now, &now_zoned, 10.0);
                 }
             });
@@ -2343,7 +2358,7 @@ fn render_mission_series_card(
                 state,
                 target_id,
                 &title_text,
-                group_is_snoozed,
+                group_has_snoozed_pass,
                 group_snooze_until,
             );
             if state.open_snooze_menu_mission_id == Some(target_id) {

@@ -4892,8 +4892,9 @@ fn sidebar_is_resizable_via_splitter() {
     let mut harness = new_test_harness(&tmp);
     harness.run();
 
-    // Both the fixed top bar (horizontal strip) and the sidebar (vertical
-    // strip) advertise a splitter; pick the tall narrow one at the rail edge.
+    // The sidebar's edge splitter ("Resize panel"); the top bar is a fixed
+    // panel and declares none. The geometry filter below stays as cheap
+    // insurance in case another panel ever becomes resizable.
     let edge_before = harness
         .query_all_by_role_and_label(egui::accesskit::Role::Splitter, "Resize panel")
         .find(|node| node.rect().width() < node.rect().height())
