@@ -87,6 +87,115 @@ impl TemplateCustomization {
     }
 }
 
+fn default_pass_number() -> u16 {
+    1
+}
+
+fn is_first_pass(pass: &u16) -> bool {
+    *pass <= 1
+}
+
+/// Disposition of a requirement/check carried over from a previous pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum CarriedDisposition {
+    /// Still applies in this pass; the agent should verify no regressions.
+    #[default]
+    StillStands,
+    /// Previously flagged or modified; the agent should explicitly verify the fix.
+    VerifyFix,
+    /// Resolved or superseded in an earlier pass; instruct the agent not to re-litigate.
+    Settled,
+}
+
+impl CarriedDisposition {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StillStands => "Still Standing",
+            Self::VerifyFix => "Verify Fix",
+            Self::Settled => "Settled",
+        }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::StillStands => "Stands",
+            Self::VerifyFix => "Verify Fix",
+            Self::Settled => "Settled",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::StillStands => {
+                "Still applies in this pass — agent checks it remains satisfied with no regressions."
+            }
+            Self::VerifyFix => {
+                "Previously flagged — agent specifically verifies the fix and edge cases."
+            }
+            Self::Settled => {
+                "Resolved or superseded — agent skips it and will not re-litigate."
+            }
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::StillStands => Self::VerifyFix,
+            Self::VerifyFix => Self::Settled,
+            Self::Settled => Self::StillStands,
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        !matches!(self, Self::Settled)
+    }
+}
+
+impl std::fmt::Display for CarriedDisposition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// A requirement or check carried forward from an earlier pass with its origin and disposition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CarriedCheck {
+    pub text: String,
+    #[serde(default = "default_pass_number")]
+    pub from_pass: u16,
+    #[serde(default)]
+    pub disposition: CarriedDisposition,
+}
+
+impl Default for CarriedCheck {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            from_pass: 1,
+            disposition: CarriedDisposition::StillStands,
+        }
+    }
+}
+
+/// Context notes carried forward from an earlier pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CarriedNote {
+    #[serde(default = "default_pass_number")]
+    pub from_pass: u16,
+    pub text: String,
+}
+
+impl Default for CarriedNote {
+    fn default() -> Self {
+        Self {
+            from_pass: 1,
+            text: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct FocusChip {
@@ -169,6 +278,25 @@ pub struct Mission {
     /// without referencing or modifying `repos.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_repo: Option<RepoProfile>,
+    /// Pass number for iterative missions (`1` = first pass, `2+` = follow-up pass).
+    /// Editable manually so the agent knows whether this brief is fresh or a follow-up.
+    #[serde(default = "default_pass_number", skip_serializing_if = "is_first_pass")]
+    pub pass_number: u16,
+    /// Shared grouping ID linking multiple passes of the same mission in the sidebar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<Uuid>,
+    /// Optional short summary of what changed or was addressed since the previous pass.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pass_handoff_note: String,
+    /// Optional git commit/ref baseline (e.g. `a1b2c3d` or `HEAD~2`) for incremental diff checks.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub since_ref: String,
+    /// Requirements/checks copied from previous passes, tagged with origin pass & disposition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_checks: Vec<CarriedCheck>,
+    /// Context notes copied from previous passes, tagged with origin pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_notes: Vec<CarriedNote>,
 }
 
 impl Default for Mission {
@@ -209,6 +337,12 @@ impl Default for Mission {
             template_customizations: BTreeMap::new(),
             local_templates: Vec::new(),
             inline_repo: None,
+            pass_number: 1,
+            series_id: None,
+            pass_handoff_note: String::new(),
+            since_ref: String::new(),
+            carried_checks: Vec::new(),
+            carried_notes: Vec::new(),
         }
     }
 }
@@ -217,6 +351,44 @@ impl Mission {
     /// Returns true when this PR uses self-contained Fast Mode (no saved repo or template links).
     pub fn is_fast_mode(&self) -> bool {
         self.mode.is_fast()
+    }
+
+    /// Returns the effective 1-based pass number (always `>= 1`).
+    pub fn effective_pass_number(&self) -> u16 {
+        self.pass_number.max(1)
+    }
+
+    /// Returns true when this mission is a follow-up pass (`Pass 2+`).
+    pub fn is_follow_up_pass(&self) -> bool {
+        self.effective_pass_number() > 1
+    }
+
+    /// Returns the grouping key linking passes of the same mission together.
+    pub fn group_key(&self) -> Uuid {
+        self.series_id.unwrap_or(self.id)
+    }
+
+    /// Returns true if at least one carried-over check is active (`StillStands` or `VerifyFix`).
+    pub fn has_active_carried_checks(&self) -> bool {
+        self.carried_checks
+            .iter()
+            .any(|c| c.disposition.is_active() && !c.text.trim().is_empty())
+    }
+
+    /// Counts active (`StillStands` or `VerifyFix`) carried-over checks.
+    pub fn active_carried_check_count(&self) -> usize {
+        self.carried_checks
+            .iter()
+            .filter(|c| c.disposition.is_active() && !c.text.trim().is_empty())
+            .count()
+    }
+
+    /// Counts settled/superseded carried-over checks.
+    pub fn settled_carried_check_count(&self) -> usize {
+        self.carried_checks
+            .iter()
+            .filter(|c| !c.disposition.is_active() && !c.text.trim().is_empty())
+            .count()
     }
 
     /// Returns true when a local repository folder (or worktree) is attached to this mission.
@@ -403,16 +575,18 @@ impl Mission {
         self.local_templates.iter_mut().find(|t| t.id == template_id)
     }
 
-    /// Creates an independent duplicate of this PR review mission (Normal or Fast Mode).
-    ///
-    /// Copies mode, repo link / inline repo context, focus chips, extra checks, notes,
-    /// dispatch style, autonomy, shared template references & customizations, and deep-clones
-    /// any PR-local templates with freshly remapped UUIDs.
-    ///
-    /// Does **not** copy lifecycle status or execution artifacts: resets `status` to
-    /// `MissionStatus::Queued`, clears `dispatched_at`, `completed_at`, `last_mission_file`,
-    /// and `reports`, and assigns a fresh `id` and `created_at`.
-    pub fn duplicated(&self, shared_templates: &[OrchestrationTemplate]) -> Self {
+    /// Clones local templates (with remapped UUIDs), disabled step IDs, template customizations,
+    /// and inline repo for a derived mission (duplicate or next pass).
+    #[allow(clippy::type_complexity)]
+    fn clone_derived_templates_and_repo(
+        &self,
+    ) -> (
+        Option<Uuid>,
+        Vec<Uuid>,
+        BTreeMap<Uuid, TemplateCustomization>,
+        Vec<OrchestrationTemplate>,
+        Option<RepoProfile>,
+    ) {
         let mut tpl_id_map: BTreeMap<Uuid, Uuid> = BTreeMap::new();
         let mut step_id_map: BTreeMap<Uuid, Uuid> = BTreeMap::new();
 
@@ -469,6 +643,29 @@ impl Mission {
             copy
         });
 
+        (
+            template_id,
+            disabled_step_ids,
+            template_customizations,
+            local_templates,
+            inline_repo,
+        )
+    }
+
+    /// Creates an independent duplicate of this PR review mission (Normal or Fast Mode).
+    ///
+    /// Copies mode, repo link / inline repo context, focus chips, extra checks, notes,
+    /// dispatch style, autonomy, shared template references & customizations, and deep-clones
+    /// any PR-local templates with freshly remapped UUIDs.
+    ///
+    /// Does **not** copy lifecycle status or execution artifacts: resets `status` to
+    /// `MissionStatus::Queued`, clears `dispatched_at`, `completed_at`, `last_mission_file`,
+    /// and `reports`, detaches from any mission pass series (`series_id = None`),
+    /// and assigns a fresh `id` and `created_at`.
+    pub fn duplicated(&self, shared_templates: &[OrchestrationTemplate]) -> Self {
+        let (template_id, disabled_step_ids, template_customizations, local_templates, inline_repo) =
+            self.clone_derived_templates_and_repo();
+
         let base_label = self.display_label(shared_templates, "New Mission");
         let title = format!("{base_label} (Copy)");
 
@@ -508,7 +705,129 @@ impl Mission {
             template_customizations,
             local_templates,
             inline_repo,
+            pass_number: self.effective_pass_number(),
+            series_id: None,
+            pass_handoff_note: self.pass_handoff_note.clone(),
+            since_ref: self.since_ref.clone(),
+            carried_checks: self.carried_checks.clone(),
+            carried_notes: self.carried_notes.clone(),
         }
+    }
+
+    /// Creates the next pass (`next_pass_number`, grouped under `series_id`) from this pass.
+    ///
+    /// Copies repo, branch/worktree, PR ref, squad/templates, focus chips, non-goals,
+    /// starting files, autonomy, and dispatch style, while moving this pass's `extra_checks`
+    /// into `carried_checks` tagged with `from_pass = self.effective_pass_number()` and moving
+    /// this pass's `notes` / `pass_handoff_note` into `carried_notes`.
+    pub fn next_pass(&self, next_pass_number: u16, series_id: Uuid) -> Self {
+        let (template_id, disabled_step_ids, template_customizations, local_templates, inline_repo) =
+            self.clone_derived_templates_and_repo();
+
+        let prev_pass = self.effective_pass_number();
+        let mut carried_checks: Vec<CarriedCheck> = self
+            .carried_checks
+            .iter()
+            .filter(|c| !c.text.trim().is_empty())
+            .cloned()
+            .collect();
+        for check in &self.extra_checks {
+            let trimmed = check.trim();
+            if !trimmed.is_empty() {
+                carried_checks.push(CarriedCheck {
+                    text: trimmed.to_string(),
+                    from_pass: prev_pass,
+                    disposition: CarriedDisposition::StillStands,
+                });
+            }
+        }
+
+        let mut carried_notes: Vec<CarriedNote> = self
+            .carried_notes
+            .iter()
+            .filter(|n| !n.text.trim().is_empty())
+            .cloned()
+            .collect();
+        let prev_handoff = self.pass_handoff_note.trim();
+        let prev_note = self.notes.trim();
+        let combined_prev_note = match (prev_handoff.is_empty(), prev_note.is_empty()) {
+            (false, false) => Some(format!("{prev_handoff}\n{prev_note}")),
+            (false, true) => Some(prev_handoff.to_string()),
+            (true, false) => Some(prev_note.to_string()),
+            (true, true) => None,
+        };
+        if let Some(text) = combined_prev_note {
+            carried_notes.push(CarriedNote {
+                from_pass: prev_pass,
+                text,
+            });
+        }
+
+        Self {
+            id: Uuid::new_v4(),
+            title: self.title.clone(),
+            pr_ref: self.pr_ref.clone(),
+            branch: self.branch.clone(),
+            base_branch: self.base_branch.clone(),
+            worktree_path: self.worktree_path.clone(),
+            attached_repo_path: self.attached_repo_path.clone(),
+            attached_repo_name: self.attached_repo_name.clone(),
+            attached_agents_files: self.attached_agents_files.clone(),
+            attached_tech_stack: self.attached_tech_stack.clone(),
+            attached_ci_workflows: self.attached_ci_workflows.clone(),
+            attached_is_detached: self.attached_is_detached,
+            repo_id: self.repo_id,
+            template_id,
+            status: MissionStatus::Queued,
+            active_chip_ids: self.active_chip_ids.clone(),
+            disabled_step_ids,
+            extra_checks: Vec::new(),
+            non_goals: self.non_goals.clone(),
+            reference_files: self.reference_files.clone(),
+            resource_budget: self.resource_budget.clone(),
+            plan_before_editing: self.plan_before_editing,
+            include_report_instructions: self.include_report_instructions,
+            dispatch_style: self.dispatch_style,
+            autonomy: self.autonomy,
+            mode: self.mode,
+            notes: String::new(),
+            last_mission_file: None,
+            created_at: Timestamp::now(),
+            dispatched_at: None,
+            completed_at: None,
+            reports: Vec::new(),
+            template_customizations,
+            local_templates,
+            inline_repo,
+            pass_number: next_pass_number.max(2),
+            series_id: Some(series_id),
+            pass_handoff_note: String::new(),
+            since_ref: String::new(),
+            carried_checks,
+            carried_notes,
+        }
+    }
+
+    /// Creates a follow-up pass preloaded with findings from an `AgentReport`, grouped under
+    /// `series_id`, with previous requirements preserved as carried-over standing checks.
+    pub fn next_pass_from_report(
+        &self,
+        report: &AgentReport,
+        next_pass_number: u16,
+        series_id: Uuid,
+    ) -> Self {
+        let mut follow_up = self.next_pass(next_pass_number, series_id);
+        follow_up.dispatch_style = DispatchStyle::AutoFixAndVerify;
+
+        let (checks, refs, summary_note) = extract_report_follow_up_items(report);
+        follow_up.extra_checks = checks;
+        for r in refs {
+            if !follow_up.reference_files.iter().any(|existing| existing == &r) {
+                follow_up.reference_files.push(r);
+            }
+        }
+        follow_up.pass_handoff_note = summary_note;
+        follow_up
     }
 
     /// Creates a brand-new PR-only squad/template directly on this mission,
@@ -809,65 +1128,13 @@ impl Mission {
         follow_up.title = format!("Fix: {base_label}");
         follow_up.dispatch_style = DispatchStyle::AutoFixAndVerify;
 
-        let mut checks = Vec::new();
-        let mut refs = Vec::new();
-        for finding in &report.findings {
-            let loc = match (&finding.file, finding.line) {
-                (Some(f), Some(l)) if !f.trim().is_empty() => {
-                    let trimmed = f.trim();
-                    if !refs.iter().any(|r: &String| r == trimmed) {
-                        refs.push(trimmed.to_string());
-                    }
-                    format!(" ({trimmed}:{l})")
-                }
-                (Some(f), None) if !f.trim().is_empty() => {
-                    let trimmed = f.trim();
-                    if !refs.iter().any(|r: &String| r == trimmed) {
-                        refs.push(trimmed.to_string());
-                    }
-                    format!(" ({trimmed})")
-                }
-                _ => String::new(),
-            };
-            let title = finding.title.trim();
-            let details = finding.details.trim();
-            let item = match (title.is_empty(), details.is_empty()) {
-                (false, false) => format!("[{}] {title}{loc}: {details}", finding.severity.label()),
-                (false, true) => format!("[{}] {title}{loc}", finding.severity.label()),
-                (true, false) => format!("[{}]{loc} {details}", finding.severity.label()),
-                (true, true) => continue,
-            };
-            checks.push(item);
-        }
-
-        if checks.is_empty() && !report.summary.trim().is_empty() {
-            checks.push(format!("Address report feedback: {}", report.summary.trim()));
-        }
-
+        let (checks, refs, summary_note) = extract_report_follow_up_items(report);
         follow_up.extra_checks = checks;
         for r in refs {
             if !follow_up.reference_files.iter().any(|existing| existing == &r) {
                 follow_up.reference_files.push(r);
             }
         }
-
-        let agent_label = if report.agent.trim().is_empty() {
-            "Agent"
-        } else {
-            report.agent.trim()
-        };
-        let summary_note = if report.summary.trim().is_empty() {
-            format!(
-                "Follow-up fix mission generated from {agent_label} report ({}).",
-                report.verdict.label()
-            )
-        } else {
-            format!(
-                "Follow-up fix mission from {agent_label} report ({}): {}",
-                report.verdict.label(),
-                report.summary.trim()
-            )
-        };
         follow_up.notes = summary_note;
         follow_up
     }
@@ -879,6 +1146,13 @@ impl Mission {
         }
         if let Some(first_check) = self.extra_checks.iter().find(|c| !c.trim().is_empty()) {
             return first_check.trim().to_string();
+        }
+        if let Some(first_carried) = self
+            .carried_checks
+            .iter()
+            .find(|c| !c.text.trim().is_empty())
+        {
+            return first_carried.text.trim().to_string();
         }
         if let Some(tpl) = self.resolve_template(templates)
             && !tpl.name.trim().is_empty()
@@ -902,6 +1176,62 @@ impl Mission {
         }
         fallback.to_string()
     }
+}
+
+fn extract_report_follow_up_items(report: &AgentReport) -> (Vec<String>, Vec<String>, String) {
+    let mut checks = Vec::new();
+    let mut refs = Vec::new();
+    for finding in &report.findings {
+        let loc = match (&finding.file, finding.line) {
+            (Some(f), Some(l)) if !f.trim().is_empty() => {
+                let trimmed = f.trim();
+                if !refs.iter().any(|r: &String| r == trimmed) {
+                    refs.push(trimmed.to_string());
+                }
+                format!(" ({trimmed}:{l})")
+            }
+            (Some(f), None) if !f.trim().is_empty() => {
+                let trimmed = f.trim();
+                if !refs.iter().any(|r: &String| r == trimmed) {
+                    refs.push(trimmed.to_string());
+                }
+                format!(" ({trimmed})")
+            }
+            _ => String::new(),
+        };
+        let title = finding.title.trim();
+        let details = finding.details.trim();
+        let item = match (title.is_empty(), details.is_empty()) {
+            (false, false) => format!("[{}] {title}{loc}: {details}", finding.severity.label()),
+            (false, true) => format!("[{}] {title}{loc}", finding.severity.label()),
+            (true, false) => format!("[{}]{loc} {details}", finding.severity.label()),
+            (true, true) => continue,
+        };
+        checks.push(item);
+    }
+
+    if checks.is_empty() && !report.summary.trim().is_empty() {
+        checks.push(format!("Address report feedback: {}", report.summary.trim()));
+    }
+
+    let agent_label = if report.agent.trim().is_empty() {
+        "Agent"
+    } else {
+        report.agent.trim()
+    };
+    let summary_note = if report.summary.trim().is_empty() {
+        format!(
+            "Follow-up fix pass generated from {agent_label} report ({}).",
+            report.verdict.label()
+        )
+    } else {
+        format!(
+            "Follow-up fix pass from {agent_label} report ({}): {}",
+            report.verdict.label(),
+            report.summary.trim()
+        )
+    };
+    (checks, refs, summary_note)
 }
 
 fn repo_profile_has_content(repo: &RepoProfile) -> bool {

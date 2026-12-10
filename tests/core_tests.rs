@@ -9,9 +9,10 @@ use shipdeck::compiler::{
     render_claude_skill, render_claude_subagents, render_cursor_rule,
 };
 use shipdeck::model::{
-    AutonomyLevel, DispatchStyle, FindingSeverity, Mission, MissionMode, MissionStatus, ModelHint,
-    OrchestrationTemplate, RepoCommands, RepoProfile, RepoVar, ReportVerdict, StageKind,
-    SubagentBlueprint, SubagentStep, ThemeMode, parallel_write_conflict_waves,
+    AgentReport, AutonomyLevel, CarriedDisposition, DispatchStyle, FindingSeverity, Mission,
+    MissionMode, MissionStatus, ModelHint, OrchestrationTemplate, RepoCommands, RepoProfile,
+    RepoVar, ReportFinding, ReportVerdict, StageKind, SubagentBlueprint, SubagentStep, ThemeMode,
+    parallel_write_conflict_waves,
 };
 use shipdeck::presets::{focus_chips_catalog, seed_initial_data, starter_templates_catalog};
 use shipdeck::repo_inspect::{inspect_git_workspace, inspect_local_repo};
@@ -1158,6 +1159,196 @@ fn agent_best_practices_compiler_harness_exports_inspector_and_report_loop() {
 }
 
 #[test]
+fn legacy_missions_toml_without_pass_fields_loads_cleanly() {
+    let tmp = TempDir::new("legacy_missions_pass");
+    let storage = StorageManager::with_root(&tmp.path);
+    let legacy_id = Uuid::new_v4();
+    let legacy_toml = format!(
+        r##"schema_version = 1
+
+[data]
+items = [
+  {{ id = "{legacy_id}", title = "Legacy PR #12", pr_ref = "#12", branch = "feat/legacy", base_branch = "main", status = "Queued", active_chip_ids = [], disabled_step_ids = [], extra_checks = ["Check edge cases"], dispatch_style = "Concise", autonomy = "Guided", mode = "Normal", notes = "Legacy note", created_at = "2026-11-25T18:00:00Z" }}
+]
+"##
+    );
+    fs::write(storage.missions_index_path(), legacy_toml).expect("write legacy missions.toml");
+
+    let loaded = storage.load_missions().expect("load legacy missions");
+    assert_eq!(loaded.len(), 1);
+    let m = &loaded[0];
+    assert_eq!(m.id, legacy_id);
+    assert_eq!(m.effective_pass_number(), 1);
+    assert!(!m.is_follow_up_pass());
+    assert!(m.series_id.is_none());
+    assert!(m.pass_handoff_note.is_empty());
+    assert!(m.since_ref.is_empty());
+    assert!(m.carried_checks.is_empty());
+    assert!(m.carried_notes.is_empty());
+    assert_eq!(m.extra_checks, vec!["Check edge cases"]);
+}
+
+#[test]
+fn multi_pass_carryover_dispositions_and_compiler_output() {
+    let tmp = TempDir::new("multi_pass");
+    let mut tpl = sample_deep_review_template();
+    tpl.orchestrator_system_directive
+        .push_str(" Running pass {{PASS_NUMBER}}.");
+    let repo = sample_rust_repo(Some(tpl.id));
+
+    let mut pass1 = Mission {
+        id: Uuid::new_v4(),
+        title: "Auth Token Refresh".to_string(),
+        pr_ref: "#99".to_string(),
+        branch: "feat/token-refresh".to_string(),
+        base_branch: "main".to_string(),
+        repo_id: Some(repo.id),
+        template_id: Some(tpl.id),
+        extra_checks: vec![
+            "Surface 503 instead of silent catch on DB timeout".to_string(),
+            "Do not introduce new crates".to_string(),
+            "Agree on error enum naming".to_string(),
+        ],
+        notes: "Keep existing HttpOnly cookie strategy.".to_string(),
+        dispatch_style: DispatchStyle::StrictVerifier,
+        ..Default::default()
+    };
+    let series_id = pass1.id;
+    pass1.series_id = Some(series_id);
+
+    // Spawn Pass 2 from Pass 1
+    let mut pass2 = pass1.next_pass(2, series_id);
+    assert_eq!(pass2.effective_pass_number(), 2);
+    assert!(pass2.is_follow_up_pass());
+    assert_eq!(pass2.series_id, Some(series_id));
+    assert_eq!(pass2.title, "Auth Token Refresh");
+    assert_eq!(pass2.status, MissionStatus::Queued);
+    assert!(pass2.extra_checks.is_empty());
+    assert!(pass2.notes.is_empty());
+    assert_eq!(pass2.carried_checks.len(), 3);
+    assert!(
+        pass2
+            .carried_checks
+            .iter()
+            .all(|c| c.from_pass == 1 && c.disposition == CarriedDisposition::StillStands)
+    );
+    assert_eq!(pass2.carried_notes.len(), 1);
+    assert_eq!(pass2.carried_notes[0].from_pass, 1);
+    assert_eq!(
+        pass2.carried_notes[0].text,
+        "Keep existing HttpOnly cookie strategy."
+    );
+
+    // Tailor Pass 2 dispositions, handoff, diff ref, and add a new requirement
+    pass2.carried_checks[0].disposition = CarriedDisposition::VerifyFix;
+    pass2.carried_checks[2].disposition = CarriedDisposition::Settled;
+    pass2.pass_handoff_note = "Author added mutex and surfaced 503 on timeout.".to_string();
+    pass2.since_ref = "a1b2c3d".to_string();
+    pass2
+        .extra_checks
+        .push("Verify lock ordering cannot deadlock on concurrent logout".to_string());
+    pass2.notes = "Double-check refresh token rotation race.".to_string();
+
+    let now: Timestamp = "2026-12-08T12:00:00Z".parse().unwrap();
+    let compiled = compile_mission(
+        &pass2,
+        Some(&repo),
+        Some(&tpl),
+        &focus_chips_catalog(),
+        &tmp.path,
+        now,
+    );
+
+    // Distinct pass-2 filename so Pass 1 markdown is never clobbered
+    let fname = compiled
+        .mission_file_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy();
+    assert!(
+        fname.ends_with("-pass-2.md"),
+        "expected pass-2 filename suffix, got {fname}"
+    );
+    assert!(compiled.one_liner.contains("Follow-up"));
+    assert!(compiled.one_liner.contains("From previous passes: 2"));
+    assert!(!compiled.one_liner.contains("Pass 2"));
+    assert!(compiled.mission_md.contains("# SquadDeck Mission: Auth Token Refresh\n"));
+    assert!(!compiled.mission_md.contains("(Pass 2)"));
+    assert!(!compiled.mission_md.contains("(Pass 1)"));
+    assert!(compiled.mission_md.contains("Follow-up Context:"));
+    assert!(compiled.mission_md.contains("Previous passes have already been worked on"));
+    assert!(compiled.mission_md.contains("Running pass 2."));
+    assert!(compiled.mission_md.contains("Since Previous Pass:"));
+    assert!(compiled.mission_md.contains("git diff a1b2c3d..HEAD"));
+    assert!(compiled.mission_md.contains("Notes from Previous Passes:"));
+    assert!(compiled.mission_md.contains("- **Context Notes:** Double-check refresh token rotation race."));
+    assert!(compiled.mission_md.contains("### Requirements & Checks\n"));
+    assert!(
+        compiled
+            .mission_md
+            .contains("From Previous Passes (Context — Already Covered & Still Applies)")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("1. [ ] Surface 503 instead of silent catch on DB timeout")
+    );
+    assert!(
+        compiled
+            .mission_md
+            .contains("2. [ ] Do not introduce new crates")
+    );
+    assert!(
+        !compiled.mission_md.contains("Agree on error enum naming"),
+        "unchecked/settled items from previous passes should be omitted from Pass 2 brief"
+    );
+
+    // Pass 3 retains Pass 1 provenance on original items and tags Pass 2 items as Pass 2
+    let pass3 = pass2.next_pass(3, series_id);
+    assert_eq!(pass3.effective_pass_number(), 3);
+    assert_eq!(pass3.carried_checks.len(), 4);
+    assert_eq!(pass3.carried_checks[0].from_pass, 1);
+    assert_eq!(pass3.carried_checks[0].disposition, CarriedDisposition::VerifyFix);
+    assert_eq!(pass3.carried_checks[3].from_pass, 2);
+    assert_eq!(
+        pass3.carried_checks[3].text,
+        "Verify lock ordering cannot deadlock on concurrent logout"
+    );
+
+    // Report-driven follow-up pass preserves prior checks as carried-over and loads findings as new
+    let report = AgentReport {
+        agent: "Verifier".to_string(),
+        verdict: ReportVerdict::RequestChanges,
+        summary: "Found lock inversion".to_string(),
+        findings: vec![ReportFinding {
+            severity: FindingSeverity::Blocker,
+            title: "Lock inversion".to_string(),
+            file: Some("src/auth.rs".to_string()),
+            line: Some(88),
+            details: "Acquire session lock before cache lock".to_string(),
+        }],
+        ..Default::default()
+    };
+    let report_pass = pass2.next_pass_from_report(&report, 3, series_id);
+    assert_eq!(report_pass.effective_pass_number(), 3);
+    assert_eq!(report_pass.series_id, Some(series_id));
+    assert_eq!(report_pass.dispatch_style, DispatchStyle::AutoFixAndVerify);
+    assert!(report_pass.extra_checks[0].contains("Lock inversion"));
+    assert_eq!(report_pass.carried_checks.len(), 4);
+
+    // Persist & reload all passes cleanly through StorageManager
+    let storage = StorageManager::with_root(&tmp.path);
+    storage
+        .save_missions(&[pass3.clone(), pass2.clone(), pass1.clone()])
+        .expect("save multi-pass missions");
+    let reloaded = storage.load_missions().expect("reload multi-pass missions");
+    assert_eq!(reloaded.len(), 3);
+    assert_eq!(reloaded[0], pass3);
+    assert_eq!(reloaded[1], pass2);
+    assert_eq!(reloaded[2], pass1);
+}
+
+#[test]
 fn local_repo_worktree_detection_prompt_compilation_and_toml_compat() {
     let root_tmp = TempDir::new("git_workspace_root");
     let main_repo = root_tmp.path.join("demo-repo");
@@ -1352,12 +1543,17 @@ fn local_repo_worktree_detection_prompt_compilation_and_toml_compat() {
         Some(("WT", "detached @ abc1234".to_string()))
     );
 
-    // 8. Duplicate preserves attached repo fields; clear removes them
+    // 8. Duplicate & next_pass preserve attached repo fields; clear removes them
     let dup = mission.duplicated(&[]);
     assert_eq!(dup.attached_repo_path, mission.attached_repo_path);
     assert_eq!(dup.attached_repo_name, mission.attached_repo_name);
     assert_eq!(dup.worktree_path, mission.worktree_path);
     assert_eq!(dup.attached_is_detached, mission.attached_is_detached);
+    let next_p = mission.next_pass(2, mission.id);
+    assert_eq!(next_p.attached_repo_path, mission.attached_repo_path);
+    assert_eq!(next_p.attached_repo_name, mission.attached_repo_name);
+    assert_eq!(next_p.worktree_path, mission.worktree_path);
+    assert_eq!(next_p.attached_is_detached, mission.attached_is_detached);
 
     // 9. TOML persistence round-trip & legacy TOML backwards compatibility
     let store_tmp = TempDir::new("attached_repo_store");

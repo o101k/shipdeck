@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    AutonomyLevel, FocusChip, Mission, OrchestrationTemplate, RepoProfile, StageKind, SubagentStep,
+    AutonomyLevel, CarriedCheck, FocusChip, Mission, OrchestrationTemplate, RepoProfile, StageKind,
+    SubagentStep,
 };
 
 use super::substitute_vars;
@@ -33,10 +34,28 @@ pub fn render_mission_markdown(
         }
     };
 
+    let is_follow_up = mission.is_follow_up_pass();
+    let active_carried: Vec<&CarriedCheck> = mission
+        .carried_checks
+        .iter()
+        .filter(|c| c.disposition.is_active() && !c.text.trim().is_empty())
+        .collect();
+
     out.push_str(&format!("# SquadDeck Mission: {title}\n\n"));
 
     // Workspace Mission Brief (goal, scope, and completion criteria first)
     out.push_str("## Mission Brief\n\n");
+    if is_follow_up {
+        if !active_carried.is_empty() {
+            out.push_str(
+                "- **Follow-up Context:** Previous passes have already been worked on for this mission — inspect the current workspace/branch state first, keep context on what was already covered under _From Previous Passes_, and focus on the new items below.\n",
+            );
+        } else {
+            out.push_str(
+                "- **Follow-up Context:** Previous passes have already been worked on for this mission — inspect the current workspace/branch state first and focus on the requirements below.\n",
+            );
+        }
+    }
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
     if pr_ref.is_empty() && branch.is_empty() && !mission.has_attached_local_repo() {
@@ -92,6 +111,49 @@ pub fn render_mission_markdown(
     } else if mission.attached_repo_path.is_some() && pr_ref.is_empty() {
         out.push_str("- **Workspace Scope:** Inspect the attached local directory directly (check `git status` / active changes if it is a git repository).\n");
     }
+    if !mission.pass_handoff_note.trim().is_empty() {
+        let resolved_handoff = substitute_vars(mission.pass_handoff_note.trim(), mission, repo);
+        out.push_str(&format!(
+            "- **Since Previous Pass:**{}\n",
+            format_labeled_value(resolved_handoff.trim(), "  ")
+        ));
+    }
+    if !mission.since_ref.trim().is_empty() {
+        let resolved_ref = substitute_vars(mission.since_ref.trim(), mission, repo);
+        out.push_str(&format!(
+            "- **Incremental Diff Ref:** `{resolved_ref}` _(start with `git diff {resolved_ref}..HEAD` to inspect recent changes first, then check regression impact)_\n"
+        ));
+    }
+    let non_empty_carried_notes: Vec<String> = mission
+        .carried_notes
+        .iter()
+        .filter_map(|carried_note| {
+            let trimmed = carried_note.text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(substitute_vars(trimmed, mission, repo))
+            }
+        })
+        .collect();
+    match non_empty_carried_notes.as_slice() {
+        [] => {}
+        [single] => {
+            out.push_str(&format!(
+                "- **Notes from Previous Passes:**{}\n",
+                format_labeled_value(single.trim(), "  ")
+            ));
+        }
+        many => {
+            out.push_str("- **Notes from Previous Passes:**\n");
+            for note in many {
+                out.push_str(&format!(
+                    "  - {}\n",
+                    format_checklist_item_body(note.trim(), "    ")
+                ));
+            }
+        }
+    }
     if !mission.notes.trim().is_empty() {
         out.push_str(&format!(
             "- **Context Notes:** {}\n",
@@ -127,6 +189,19 @@ pub fn render_mission_markdown(
         out.push_str("\n\n");
         for (idx, check) in mission.extra_checks.iter().enumerate() {
             let resolved = substitute_vars(check.trim(), mission, repo);
+            out.push_str(&format!(
+                "{}. [ ] {}\n",
+                idx + 1,
+                format_checklist_item_body(&resolved, "   ")
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !active_carried.is_empty() {
+        out.push_str("### From Previous Passes (Context — Already Covered & Still Applies)\n\n");
+        for (idx, item) in active_carried.iter().enumerate() {
+            let resolved = substitute_vars(item.text.trim(), mission, repo);
             out.push_str(&format!(
                 "{}. [ ] {}\n",
                 idx + 1,

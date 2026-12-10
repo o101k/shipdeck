@@ -65,7 +65,13 @@ pub fn render_one_liner(
 
     let squad_name = template.map(|t| t.name.trim()).filter(|s| !s.is_empty());
 
+    let is_follow_up = mission.is_follow_up_pass();
+    let active_carried_count = mission.active_carried_check_count();
+
     let mut extras = Vec::new();
+    if is_follow_up {
+        extras.push("Follow-up".to_string());
+    }
     if let Some(wt) = &mission.worktree_path {
         extras.push(format!("Worktree: {}", wt.display()));
     } else if let Some(local) = &mission.attached_repo_path {
@@ -79,7 +85,14 @@ pub fn render_one_liner(
         extras.push(format!("Focus: {}", chip_names.join(", ")));
     }
     if !mission.extra_checks.is_empty() {
-        extras.push(format!("Requirements: {}", mission.extra_checks.len()));
+        if is_follow_up || active_carried_count > 0 {
+            extras.push(format!("New: {}", mission.extra_checks.len()));
+        } else {
+            extras.push(format!("Requirements: {}", mission.extra_checks.len()));
+        }
+    }
+    if active_carried_count > 0 {
+        extras.push(format!("From previous passes: {active_carried_count}"));
     }
     if !mission.non_goals.is_empty() {
         extras.push(format!("Non-goals: {}", mission.non_goals.len()));

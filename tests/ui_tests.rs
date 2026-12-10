@@ -2658,7 +2658,15 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
         );
         harness.check_accessibility();
 
-        // ArrowDown cycles Reopen -> Rename -> Duplicate -> Delete -> Reopen
+        // ArrowDown cycles Reopen -> New Pass -> Rename -> Duplicate -> Delete -> Reopen
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::MenuItem, "New Pass")
+                .is_focused(),
+            "ArrowDown inside menu should focus New Pass"
+        );
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
         assert!(
@@ -4219,6 +4227,212 @@ fn best_practices_ui_starter_squad_guardrails_dispatch_report_and_repo_lesson() 
         fix.extra_checks
             .iter()
             .any(|c| c.contains("Missing retry cap test"))
+    );
+    harness.check_accessibility();
+}
+
+#[test]
+fn sidebar_mission_passes_carryover_copy_and_auto_increment() {
+    let tmp = TempDir::new("mission_passes");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+    let pass1_id = harness.state().selected_mission_id.expect("selected mission");
+
+    // 1. Step 2 and Step 3 stay clean (no manual pass stepper, no handoff/diff inputs, no in-pane pass button)
+    {
+        let m = harness
+            .state_mut()
+            .data
+            .missions
+            .iter_mut()
+            .find(|m| m.id == pass1_id)
+            .unwrap();
+        m.notes = "Pass 1 context: keep retry backoff exponential.".to_string();
+    }
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step2Checks);
+    harness.run();
+    assert!(harness.query_by_label("Increase pass number").is_none());
+    assert!(harness.query_by_label("What changed since previous pass").is_none());
+    assert!(harness.query_by_label("Incremental diff ref (git)").is_none());
+    harness.check_accessibility();
+
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    harness.run();
+    assert!(harness.query_by_label("Start Pass 2").is_none());
+
+    // 2. Create Pass 2 from the sidebar actions menu
+    harness
+        .get_by_label("Mission actions: Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "New Pass")
+        .click();
+    harness.run();
+
+    let pass2_id = harness.state().selected_mission_id.expect("pass 2 selected");
+    assert_ne!(pass2_id, pass1_id);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert_eq!(harness.state().sidebar_filter, SidebarFilter::Active);
+
+    // Pass 1 is auto-marked Done and grouped with Pass 2 under the same series_id
+    {
+        let pass1 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass1_id)
+            .unwrap();
+        let pass2 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass2_id)
+            .unwrap();
+        assert_eq!(pass1.status, MissionStatus::Done);
+        assert_eq!(pass2.status, MissionStatus::Queued);
+        assert_eq!(pass1.series_id, Some(pass1_id));
+        assert_eq!(pass2.series_id, Some(pass1_id));
+        assert_eq!(pass2.effective_pass_number(), 2);
+        assert!(!pass2.carried_checks.is_empty());
+        assert!(pass2.carried_checks.iter().all(|c| c.from_pass == 1));
+        assert_eq!(pass2.carried_notes.len(), 1);
+        assert!(
+            pass2.carried_notes[0]
+                .text
+                .contains("keep retry backoff exponential")
+        );
+    }
+
+    // 3. Sidebar groups Pass 1 & Pass 2 under the same mission without inflating the Active group count
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)"
+            )
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 2 (acme-api-rust, Active)"
+            )
+            .is_some()
+    );
+    assert!(harness.query_by_label("Active 3").is_some());
+    harness.check_accessibility();
+
+    // 4. Flip back to Pass 1 in sidebar: stays on Step 2 so user can inspect & copy persisted Pass 1 items
+    harness
+        .get_by_label(
+            "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)",
+        )
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(pass1_id));
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert!(harness.query_by_label("Copy item 1").is_some());
+    harness.get_by_label("Copy item 1").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Copy item 1").click();
+    harness.run();
+
+    // 5. Return to Pass 2: see older pass items, copy them, and uncheck/recheck cleanly
+    harness
+        .get_by_label(
+            "Mission: Stripe webhook idempotency & replay guard — Pass 2 (acme-api-rust, Active)",
+        )
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Copy previous pass item 1").is_some());
+    assert!(harness.query_by_label("Copy all previous pass items").is_some());
+
+    // Compiled prompt includes the checked older item under "From Previous Passes" without naming pass numbers
+    {
+        let compiled = harness.state().compiled_selected().expect("compiled pass 2");
+        assert!(!compiled.mission_md.contains("(Pass 2)"));
+        assert!(!compiled.mission_md.contains("(Pass 1)"));
+        assert!(!compiled.one_liner.contains("Pass 2"));
+        assert!(compiled.mission_md.contains("Follow-up Context:"));
+        assert!(compiled.mission_md.contains("Notes from Previous Passes:"));
+        assert!(compiled.mission_md.contains("### From Previous Passes"));
+    }
+
+    // Unchecking the checkbox skips the older item in Pass 2's prompt without deleting it
+    harness
+        .get_by_label("Include previous pass item 1 (Pass 1)")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Include previous pass item 1 (Pass 1)")
+        .click();
+    harness.run();
+    {
+        let pass2 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass2_id)
+            .unwrap();
+        assert!(!pass2.carried_checks[0].disposition.is_active());
+        let compiled = harness.state().compiled_selected().expect("compiled pass 2");
+        assert!(!compiled.mission_md.contains("From Previous Passes"));
+    }
+    harness
+        .get_by_label("Include previous pass item 1 (Pass 1)")
+        .click();
+    harness.run();
+
+    // 6. Clicking "+ Pass 3" in the sidebar auto-increments based on latest created pass
+    harness
+        .get_by_label("Start Pass 3 for Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    let pass3_id = harness.state().selected_mission_id.expect("pass 3 selected");
+    assert_ne!(pass3_id, pass2_id);
+    {
+        let pass3 = harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == pass3_id)
+            .unwrap();
+        assert_eq!(pass3.effective_pass_number(), 3);
+        assert_eq!(pass3.series_id, Some(pass1_id));
+    }
+
+    // 7. Collapse and expand the mission series in the sidebar
+    harness
+        .get_by_label("Toggle passes for Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)"
+            )
+            .is_none()
+    );
+    harness
+        .get_by_label("Toggle passes for Stripe webhook idempotency & replay guard")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Stripe webhook idempotency & replay guard — Pass 1 (acme-api-rust, Done)"
+            )
+            .is_some()
     );
     harness.check_accessibility();
 }

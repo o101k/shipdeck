@@ -180,6 +180,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         .map(|r| r.commands.typecheck.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("the repo's typecheck");
+    let pass_number = mission.effective_pass_number().to_string();
 
     let mut result = input
         .replace("{{REPO_NAME}}", repo_name)
@@ -192,7 +193,8 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
         .replace("{{TEST_CMD}}", test_cmd)
         .replace("{{LINT_CMD}}", lint_cmd)
         .replace("{{BUILD_CMD}}", build_cmd)
-        .replace("{{TYPECHECK_CMD}}", typecheck_cmd);
+        .replace("{{TYPECHECK_CMD}}", typecheck_cmd)
+        .replace("{{PASS_NUMBER}}", &pass_number);
 
     if let Some(r) = repo {
         for var in &r.custom_vars {

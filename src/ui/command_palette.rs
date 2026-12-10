@@ -24,6 +24,7 @@ pub enum PaletteAction {
     GoToSquadDeck,
     GoToPortsConfig,
     NewPrReview,
+    StartNextPass,
     DuplicateCurrentPr,
     CopyPromptAndWrite,
     CopyFullPrompt,
@@ -509,6 +510,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
+            title: "Start Next Pass".to_string(),
+            subtitle: "Finish pass & carry requirements".to_string(),
+            action: PaletteAction::StartNextPass,
+        },
+        PaletteEntry {
+            category: "ACTION",
             title: "Duplicate Mission".to_string(),
             subtitle: String::new(),
             action: PaletteAction::DuplicateCurrentPr,
@@ -588,7 +595,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
     ];
 
     for m in &data.missions {
-        let title = m.display_label(&data.templates, "New Mission");
+        let base_title = m.display_label(&data.templates, "New Mission");
+        let title = if m.is_follow_up_pass() {
+            format!("{base_title} (Pass {})", m.effective_pass_number())
+        } else {
+            base_title
+        };
         let status = if m.status == MissionStatus::Done {
             "Done"
         } else {
