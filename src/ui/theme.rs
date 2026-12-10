@@ -234,6 +234,14 @@ pub fn apply_theme_tokens(ctx: &egui::Context, mode: ThemeMode, t: &ThemeTokens)
     style.spacing.indent = 16.0;
     style.spacing.combo_width = 180.0;
     style.spacing.scroll.bar_width = 7.0;
+    // Scrolling stops hard at the content edges. egui 0.37 ships with
+    // iOS-style rubber-banding: past the first/last item the page keeps
+    // stretching (up to a third of the viewport) and springs back, which
+    // reads as scrolling "keeps going" past the end. Keep native trackpad
+    // momentum and the built-in wheel smoothing, but never leave the bounds.
+    style.spacing.scroll.kinetic.rubber_band = false;
+    // Touch-drag releases coast briefly instead of gliding loose.
+    style.spacing.scroll.kinetic.decay_time = 0.25;
 
     style.text_styles.insert(
         TextStyle::Heading,
