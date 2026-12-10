@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use jiff::Timestamp;
+use jiff::{Timestamp, ZonedDateTime};
 use egui::{CentralPanel, Color32, Frame, Margin, Pos2};
 use uuid::Uuid;
 
@@ -13,6 +13,7 @@ use crate::model::{
     ThemeMode,
 };
 use crate::presets::focus_chips_catalog;
+use crate::snooze::{format_wake_summary, is_indefinite_snooze};
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, DirtyStores, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
@@ -35,6 +36,9 @@ use crate::ui::simple_repos::{
 };
 use crate::ui::simple_templates::{
     FOCUS_SLOT_TPL_NAME, SimpleTemplatesState, make_blank_template, render_simple_templates,
+};
+use crate::ui::snooze_modal::{
+    CustomSnoozeModalState, CustomSnoozeOutcome, render_custom_snooze_modal,
 };
 use crate::ui::theme::{ThemeTokens, apply_theme, apply_theme_tokens, install_fonts};
 use crate::ui::top_bar::render_top_bar;
@@ -85,6 +89,7 @@ pub struct ShipDeckApp {
     pub command_palette: CommandPaletteState,
     pub confirm_modal: ConfirmDeleteState,
     pub new_pr_modal: NewPrModalState,
+    pub custom_snooze_modal: CustomSnoozeModalState,
     pub feedback: FeedbackEngine,
     last_disk_sync: Instant,
     known_missions_mtime: Option<SystemTime>,
@@ -161,6 +166,17 @@ impl ShipDeckApp {
 
         let known_missions_mtime = file_mtime(&storage.missions_index_path());
 
+        let mut left_rail_state = LeftRailState::default();
+        if let Some(sel_id) = selected_mission_id
+            && data
+                .missions
+                .iter()
+                .find(|m| m.id == sel_id)
+                .is_some_and(|m| m.is_snoozed_at(Timestamp::now()))
+        {
+            left_rail_state.snoozed_section_expanded = true;
+        }
+
         let initial_tokens = ThemeTokens::for_mode(data.settings.theme);
 
         Self {
@@ -173,7 +189,7 @@ impl ShipDeckApp {
             output_tab: OutputTab::OneLiner,
             selected_mission_id,
             sidebar_filter: initial_sidebar_filter,
-            left_rail_state: LeftRailState::default(),
+            left_rail_state,
             wizard_state: WizardState::default(),
             repos_state,
             templates_state,
@@ -181,6 +197,7 @@ impl ShipDeckApp {
             command_palette: CommandPaletteState::default(),
             confirm_modal: ConfirmDeleteState::default(),
             new_pr_modal: NewPrModalState::default(),
+            custom_snooze_modal: CustomSnoozeModalState::default(),
             feedback,
             last_disk_sync: Instant::now(),
             known_missions_mtime,
@@ -231,6 +248,23 @@ impl ShipDeckApp {
         self.sync_focus_menu_bar();
         if self.sprint_running {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        self.request_repaint_for_next_snooze(ctx);
+    }
+
+    fn request_repaint_for_next_snooze(&self, ctx: &egui::Context) {
+        let now = Timestamp::now();
+        let next = self
+            .data
+            .missions
+            .iter()
+            .filter(|m| m.status != MissionStatus::Done)
+            .filter_map(|m| m.snoozed_until)
+            .filter(|until| *until > now && !is_indefinite_snooze(*until))
+            .min();
+        if let Some(until) = next {
+            let secs = (until.as_second() - now.as_second()).clamp(1, 60) as u64;
+            ctx.request_repaint_after(Duration::from_secs(secs));
         }
     }
 
@@ -324,7 +358,9 @@ impl ShipDeckApp {
             self.command_palette.is_open
                 || self.confirm_modal.is_open()
                 || self.new_pr_modal.is_open()
-                || self.left_rail_state.is_menu_open(),
+                || self.custom_snooze_modal.is_open()
+                || self.left_rail_state.is_menu_open()
+                || self.left_rail_state.is_snooze_menu_open(),
         );
 
         let prev_active_app = self.active_app;
@@ -341,6 +377,9 @@ impl ShipDeckApp {
             self.data.settings.default_sprint_minutes,
         );
         self.apply_top_bar_actions(top_actions);
+
+        // Wake expired snoozes before the sidebar renders so they reappear immediately.
+        self.tick_snoozes(&ctx, &tokens);
 
         if self.active_app == ActiveApp::SquadDeck {
             let left_actions = render_left_rail(
@@ -801,6 +840,14 @@ impl ShipDeckApp {
             request_form_entry_focus(&ctx);
         }
 
+        if let Some(CustomSnoozeOutcome::Confirmed {
+            mission_id,
+            snoozed_until,
+        }) = render_custom_snooze_modal(&ctx, &tokens, &mut self.custom_snooze_modal)
+        {
+            self.snooze_mission(&ctx, mission_id, snoozed_until, &tokens);
+        }
+
         if self.active_app != prev_active_app || self.main_view != prev_main_view {
             anchor_focus_to_central_panel(&ctx);
         }
@@ -885,7 +932,7 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
     ) {
         if actions.new_pr_review {
-            self.left_rail_state.close_menu();
+            self.left_rail_state.close_all_menus();
             self.open_new_pr_modal(ctx, Some(FOCUS_SLOT_NEW_PR_BTN));
         }
         if let Some(id) = actions.select_mission {
@@ -971,12 +1018,28 @@ impl ShipDeckApp {
             self.duplicate_pr_review(id, tokens);
         }
         if let Some(req) = actions.request_delete {
-            self.left_rail_state.close_menu();
+            self.left_rail_state.close_all_menus();
             self.confirm_modal.open(req);
+        }
+        if let Some((mission_id, snoozed_until)) = actions.snooze_mission {
+            self.snooze_mission(ctx, mission_id, snoozed_until, tokens);
+        }
+        if actions.snooze_preset_expired {
+            self.feedback.push_toast(
+                "That snooze time has passed. Choose another time.",
+                tokens.accent_amber,
+            );
+        }
+        if let Some(mission_id) = actions.unsnooze_mission {
+            self.unsnooze_mission(mission_id, tokens);
+        }
+        if let Some(req) = actions.request_custom_snooze {
+            self.left_rail_state.close_snooze_menu();
+            self.custom_snooze_modal.open(req);
         }
         if actions.open_repos {
             self.left_rail_state.cancel_rename();
-            self.left_rail_state.close_menu();
+            self.left_rail_state.close_all_menus();
             if let MainView::Wizard(cur_step) = self.main_view {
                 self.return_wizard_step = Some(cur_step);
             }
@@ -984,7 +1047,7 @@ impl ShipDeckApp {
         }
         if actions.open_templates {
             self.left_rail_state.cancel_rename();
-            self.left_rail_state.close_menu();
+            self.left_rail_state.close_all_menus();
             if let MainView::Wizard(cur_step) = self.main_view {
                 self.return_wizard_step = Some(cur_step);
             }
@@ -1000,6 +1063,9 @@ impl ShipDeckApp {
                 }
                 if self.left_rail_state.open_menu_mission_id == Some(mission_id) {
                     self.left_rail_state.close_menu();
+                }
+                if self.left_rail_state.open_snooze_menu_mission_id == Some(mission_id) {
+                    self.left_rail_state.close_snooze_menu();
                 }
                 let Some(removed_pos) = self.data.missions.iter().position(|m| m.id == mission_id)
                 else {
@@ -1262,6 +1328,7 @@ impl ShipDeckApp {
         restore_focus_slot: Option<&'static str>,
     ) {
         let prev_focus = ctx.memory(|m| m.focused());
+        self.left_rail_state.close_all_menus();
         self.new_pr_modal.open(prev_focus, restore_focus_slot);
     }
 
@@ -1294,7 +1361,7 @@ impl ShipDeckApp {
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
-        self.left_rail_state.close_menu();
+        self.left_rail_state.close_all_menus();
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
         self.wizard_state.pr_squad_editor_open = false;
@@ -1350,7 +1417,7 @@ impl ShipDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.expand_series(series_id);
         self.left_rail_state.cancel_rename();
-        self.left_rail_state.close_menu();
+        self.left_rail_state.close_all_menus();
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
         self.wizard_state.pr_squad_editor_open = false;
@@ -1380,7 +1447,7 @@ impl ShipDeckApp {
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
-        self.left_rail_state.close_menu();
+        self.left_rail_state.close_all_menus();
         self.wizard_state.new_extra_check.clear();
         self.wizard_state.customize_subagents_open = false;
         self.wizard_state.pr_squad_editor_open = false;
@@ -1515,6 +1582,10 @@ impl ShipDeckApp {
             }
             MissionStatus::Done => {
                 self.data.missions[idx].completed_at = Some(Timestamp::now());
+                self.data.missions[idx].snoozed_until = None;
+                if self.left_rail_state.open_snooze_menu_mission_id == Some(mission_id) {
+                    self.left_rail_state.close_snooze_menu();
+                }
                 if !was_done {
                     if let Some(origin) = burst_origin {
                         self.feedback.spawn_burst(
@@ -1534,10 +1605,11 @@ impl ShipDeckApp {
                 }
 
                 if is_selected {
+                    let now = Timestamp::now();
                     let next_active = self.data.missions[idx + 1..]
                         .iter()
                         .chain(self.data.missions[..idx].iter())
-                        .find(|m| m.status != MissionStatus::Done)
+                        .find(|m| m.status != MissionStatus::Done && !m.is_snoozed_at(now))
                         .map(|m| (m.id, default_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
@@ -1580,6 +1652,181 @@ impl ShipDeckApp {
         self.dirty = true;
     }
 
+    fn snooze_mission(
+        &mut self,
+        ctx: &egui::Context,
+        mission_id: Uuid,
+        snoozed_until: Timestamp,
+        tokens: &ThemeTokens,
+    ) {
+        let Some(idx) = self
+            .data
+            .missions
+            .iter()
+            .position(|m| m.id == mission_id)
+        else {
+            return;
+        };
+        let group_key = self.data.missions[idx].group_key();
+        let label = self.data.missions[idx].display_label(&self.data.templates, "Mission");
+
+        for mission in &mut self.data.missions {
+            if mission.group_key() == group_key && mission.status != MissionStatus::Done {
+                mission.snoozed_until = Some(snoozed_until);
+            }
+        }
+
+        let group_ids: Vec<Uuid> = self
+            .data
+            .missions
+            .iter()
+            .filter(|m| m.group_key() == group_key)
+            .map(|m| m.id)
+            .collect();
+        if let Some(renaming_id) = self.left_rail_state.renaming_mission_id
+            && group_ids.contains(&renaming_id)
+        {
+            self.left_rail_state.cancel_rename();
+        }
+        if let Some(menu_id) = self.left_rail_state.open_menu_mission_id
+            && group_ids.contains(&menu_id)
+        {
+            self.left_rail_state.close_menu();
+        }
+        if let Some(snooze_id) = self.left_rail_state.open_snooze_menu_mission_id
+            && group_ids.contains(&snooze_id)
+        {
+            self.left_rail_state.close_snooze_menu();
+        }
+
+        let msg = if is_indefinite_snooze(snoozed_until) {
+            format!("Snoozed \"{label}\" indefinitely")
+        } else {
+            format!(
+                "Snoozed \"{label}\" — {}",
+                format_wake_summary(snoozed_until, &ZonedDateTime::now())
+            )
+        };
+        self.feedback.push_toast(msg, tokens.accent_amber);
+
+        let selected_in_group = self
+            .selected_mission_id
+            .is_some_and(|selected| group_ids.contains(&selected));
+        if selected_in_group
+            && self.sidebar_filter == SidebarFilter::Active
+            && !self.left_rail_state.snoozed_section_expanded
+        {
+            let now = Timestamp::now();
+            let next_active = self.data.missions[idx + 1..]
+                .iter()
+                .chain(self.data.missions[..idx].iter())
+                .find(|m| m.status != MissionStatus::Done && !m.is_snoozed_at(now))
+                .map(|m| (m.id, default_step_for_mission(m)));
+
+            self.wizard_state.new_extra_check.clear();
+            self.wizard_state.customize_subagents_open = false;
+            self.wizard_state.pr_squad_editor_open = false;
+            self.wizard_state.reset_step2_editors();
+            self.return_wizard_step = None;
+
+            if let Some((next_id, next_step)) = next_active {
+                self.set_selected_mission(Some(next_id));
+                if matches!(self.main_view, MainView::Wizard(_)) {
+                    self.main_view = MainView::Wizard(next_step);
+                    request_form_entry_focus(ctx);
+                }
+            } else {
+                self.set_selected_mission(None);
+                if matches!(self.main_view, MainView::Wizard(_)) {
+                    self.main_view = MainView::Wizard(WizardStep::Step1Repo);
+                    request_form_entry_focus(ctx);
+                }
+            }
+        }
+
+        self.dirty = true;
+        ctx.request_repaint();
+    }
+
+    fn unsnooze_mission(&mut self, mission_id: Uuid, tokens: &ThemeTokens) {
+        let Some(idx) = self
+            .data
+            .missions
+            .iter()
+            .position(|m| m.id == mission_id)
+        else {
+            return;
+        };
+        let group_key = self.data.missions[idx].group_key();
+        let label = self.data.missions[idx].display_label(&self.data.templates, "Mission");
+
+        for mission in &mut self.data.missions {
+            if mission.group_key() == group_key {
+                mission.snoozed_until = None;
+            }
+        }
+
+        let group_ids: Vec<Uuid> = self
+            .data
+            .missions
+            .iter()
+            .filter(|m| m.group_key() == group_key)
+            .map(|m| m.id)
+            .collect();
+        if let Some(snooze_id) = self.left_rail_state.open_snooze_menu_mission_id
+            && group_ids.contains(&snooze_id)
+        {
+            self.left_rail_state.close_snooze_menu();
+        }
+
+        self.feedback
+            .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
+        self.dirty = true;
+    }
+
+    fn tick_snoozes(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        let now = Timestamp::now();
+        let mut woken_groups: Vec<Uuid> = Vec::new();
+        let mut woke_any = false;
+        let mut cleared_stale_done = false;
+
+        for mission in &mut self.data.missions {
+            let Some(until) = mission.snoozed_until else {
+                continue;
+            };
+            if mission.status == MissionStatus::Done {
+                mission.snoozed_until = None;
+                cleared_stale_done = true;
+                continue;
+            }
+            if until <= now {
+                mission.snoozed_until = None;
+                let group_key = mission.group_key();
+                if !woken_groups.contains(&group_key) {
+                    woken_groups.push(group_key);
+                }
+                woke_any = true;
+            }
+        }
+
+        for group_key in woken_groups {
+            if let Some(mission) = self
+                .data
+                .missions
+                .iter()
+                .find(|m| m.group_key() == group_key)
+            {
+                let label = mission.display_label(&self.data.templates, "Mission");
+                self.feedback
+                    .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
+            }
+        }
+        if woke_any || cleared_stale_done {
+            self.dirty = true;
+        }
+        self.request_repaint_for_next_snooze(ctx);
+    }
+
     fn apply_palette_action(
         &mut self,
         ctx: &egui::Context,
@@ -1607,7 +1854,7 @@ impl ShipDeckApp {
             }
             PaletteAction::NewPrReview => {
                 self.active_app = ActiveApp::SquadDeck;
-                self.left_rail_state.close_menu();
+                self.left_rail_state.close_all_menus();
                 self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
             }
@@ -1806,7 +2053,10 @@ impl ShipDeckApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
-        if self.confirm_modal.is_open() || self.new_pr_modal.is_open() {
+        if self.confirm_modal.is_open()
+            || self.new_pr_modal.is_open()
+            || self.custom_snooze_modal.is_open()
+        {
             return;
         }
 
@@ -1818,7 +2068,7 @@ impl ShipDeckApp {
                     restore_focus_id(ctx, prev);
                 }
             } else {
-                self.left_rail_state.close_menu();
+                self.left_rail_state.close_all_menus();
                 let prev_focus = ctx.memory(|m| m.focused());
                 self.command_palette.open_with_restore(prev_focus);
             }
@@ -1853,7 +2103,7 @@ impl ShipDeckApp {
         } else if cmd_d {
             self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
-            self.left_rail_state.close_menu();
+            self.left_rail_state.close_all_menus();
             self.open_new_pr_modal(ctx, None);
         } else if let Some(m_id) = self.selected_mission_id {
             if cmd_1 {

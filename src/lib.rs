@@ -8,6 +8,7 @@ pub mod ports;
 pub mod presets;
 pub mod repo_inspect;
 pub mod report_cli;
+pub mod snooze;
 pub mod storage;
 pub mod ui;
 

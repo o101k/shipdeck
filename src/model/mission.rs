@@ -264,6 +264,10 @@ pub struct Mission {
     pub created_at: Timestamp,
     pub dispatched_at: Option<Timestamp>,
     pub completed_at: Option<Timestamp>,
+    /// When set and still in the future, this mission is hidden from the active
+    /// sidebar list until it wakes (or is explicitly woken).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<Timestamp>,
     /// Review reports attached to this mission (oldest first).
     #[serde(default)]
     pub reports: Vec<AgentReport>,
@@ -333,6 +337,7 @@ impl Default for Mission {
             created_at: Timestamp::now(),
             dispatched_at: None,
             completed_at: None,
+            snoozed_until: None,
             reports: Vec::new(),
             template_customizations: BTreeMap::new(),
             local_templates: Vec::new(),
@@ -361,6 +366,20 @@ impl Mission {
     /// Returns true when this mission is a follow-up pass (`Pass 2+`).
     pub fn is_follow_up_pass(&self) -> bool {
         self.effective_pass_number() > 1
+    }
+
+    /// Returns true when this mission is currently snoozed at `now`.
+    ///
+    /// Done missions are never considered snoozed, even if a stale
+    /// `snoozed_until` value is still persisted.
+    pub fn is_snoozed_at(&self, now: Timestamp) -> bool {
+        self.status != MissionStatus::Done
+            && self.snoozed_until.is_some_and(|until| until > now)
+    }
+
+    /// Returns true when this mission is currently snoozed.
+    pub fn is_snoozed(&self) -> bool {
+        self.is_snoozed_at(Timestamp::now())
     }
 
     /// Returns the grouping key linking passes of the same mission together.
@@ -701,6 +720,7 @@ impl Mission {
             created_at: Timestamp::now(),
             dispatched_at: None,
             completed_at: None,
+            snoozed_until: None,
             reports: Vec::new(),
             template_customizations,
             local_templates,
@@ -795,6 +815,7 @@ impl Mission {
             created_at: Timestamp::now(),
             dispatched_at: None,
             completed_at: None,
+            snoozed_until: None,
             reports: Vec::new(),
             template_customizations,
             local_templates,

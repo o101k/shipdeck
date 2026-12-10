@@ -4,9 +4,14 @@ use egui::{
     Color32, CornerRadius, Frame, Margin, Modifiers, Order, Panel, RichText, ScrollArea, Sense,
     Shadow, Shape, Stroke, StrokeKind, Ui,
 };
+use jiff::{Timestamp, ZonedDateTime};
 use uuid::Uuid;
 
 use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
+use crate::snooze::{
+    SnoozePreset, format_snoozed_until_phrase, is_indefinite_snooze, pick_snooze_preset,
+    resolve_snooze_presets, snooze_wake_label,
+};
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::motion::{
@@ -14,6 +19,7 @@ use super::motion::{
     entrance_progress, paint_click_ring, paint_left_accent_bar, transition_progress,
     with_slide_fade,
 };
+use super::snooze_modal::CustomSnoozeRequest;
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, consume_escape_in_workspace,
@@ -52,6 +58,30 @@ impl<'a> SidebarGroup<'a> {
         }
     }
 
+    /// True when the group has active passes and every one is currently snoozed.
+    fn is_snoozed_at(&self, now: Timestamp) -> bool {
+        self.has_active()
+            && self
+                .passes
+                .iter()
+                .filter(|m| m.status != MissionStatus::Done)
+                .all(|m| m.is_snoozed_at(now))
+    }
+
+    /// True when the group has at least one active, unsnoozed pass.
+    fn is_unsnoozed_active_at(&self, now: Timestamp) -> bool {
+        self.has_active() && !self.is_snoozed_at(now)
+    }
+
+    /// Earliest wake time among currently snoozed passes in this group.
+    fn earliest_snooze_until(&self, now: Timestamp) -> Option<Timestamp> {
+        self.passes
+            .iter()
+            .filter(|m| m.is_snoozed_at(now))
+            .filter_map(|m| m.snoozed_until)
+            .min()
+    }
+
     fn latest_pass(&self) -> &'a Mission {
         self.passes.last().expect("SidebarGroup is non-empty")
     }
@@ -88,6 +118,14 @@ pub enum SidebarFilter {
     All,
 }
 
+/// Where the snooze dropdown parks keyboard focus when it opens without a
+/// pointer click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnoozeMenuInitialFocus {
+    First,
+    Last,
+}
+
 #[derive(Default)]
 pub struct LeftRailState {
     pub renaming_mission_id: Option<Uuid>,
@@ -100,6 +138,13 @@ pub struct LeftRailState {
     menu_trigger_id: Option<egui::Id>,
     pub menu_cursor_pos: Option<egui::Pos2>,
     pub collapsed_series: HashSet<Uuid>,
+    pub open_snooze_menu_mission_id: Option<Uuid>,
+    snooze_menu_open_generation: u64,
+    snooze_menu_initial_focus: Option<SnoozeMenuInitialFocus>,
+    snooze_menu_opened_this_frame: bool,
+    snooze_menu_trigger_id: Option<egui::Id>,
+    pub snooze_menu_presets: Vec<SnoozePreset>,
+    pub snoozed_section_expanded: bool,
 }
 
 impl LeftRailState {
@@ -109,6 +154,7 @@ impl LeftRailState {
 
     pub fn start_rename(&mut self, mission: &Mission) {
         self.close_menu();
+        self.close_snooze_menu();
         self.renaming_mission_id = Some(mission.id);
         self.rename_buf = mission.title.clone();
         self.rename_just_started = true;
@@ -159,6 +205,38 @@ impl LeftRailState {
         self.menu_cursor_pos = None;
         self.menu_trigger_id.take()
     }
+
+    pub fn is_snooze_menu_open(&self) -> bool {
+        self.open_snooze_menu_mission_id.is_some()
+    }
+
+    /// Opens the snooze dropdown, resolving the live preset list exactly once.
+    pub fn open_snooze_menu(
+        &mut self,
+        mission_id: Uuid,
+        trigger_id: egui::Id,
+        initial_focus: Option<SnoozeMenuInitialFocus>,
+    ) {
+        self.open_snooze_menu_mission_id = Some(mission_id);
+        self.snooze_menu_open_generation = self.snooze_menu_open_generation.wrapping_add(1);
+        self.snooze_menu_initial_focus = initial_focus;
+        self.snooze_menu_opened_this_frame = true;
+        self.snooze_menu_trigger_id = Some(trigger_id);
+        self.snooze_menu_presets = resolve_snooze_presets(&ZonedDateTime::now());
+    }
+
+    pub fn close_snooze_menu(&mut self) -> Option<egui::Id> {
+        self.open_snooze_menu_mission_id = None;
+        self.snooze_menu_initial_focus = None;
+        self.snooze_menu_opened_this_frame = false;
+        self.snooze_menu_trigger_id.take()
+    }
+
+    /// Closes both the context menu and the snooze dropdown.
+    pub fn close_all_menus(&mut self) {
+        self.close_menu();
+        self.close_snooze_menu();
+    }
 }
 
 pub struct LeftRailActions {
@@ -169,6 +247,11 @@ pub struct LeftRailActions {
     pub rename_mission: Option<(Uuid, String)>,
     pub duplicate_mission: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
+    pub snooze_mission: Option<(Uuid, Timestamp)>,
+    pub unsnooze_mission: Option<Uuid>,
+    pub request_custom_snooze: Option<CustomSnoozeRequest>,
+    /// Set when a fixed-time preset lapsed while the menu stayed open.
+    pub snooze_preset_expired: bool,
     pub open_repos: bool,
     pub open_templates: bool,
 }
@@ -194,6 +277,10 @@ pub fn render_left_rail(
         rename_mission: None,
         duplicate_mission: None,
         request_delete: None,
+        snooze_mission: None,
+        unsnooze_mission: None,
+        request_custom_snooze: None,
+        snooze_preset_expired: false,
         open_repos: false,
         open_templates: false,
     };
@@ -208,8 +295,16 @@ pub fn render_left_rail(
     {
         state.close_menu();
     }
+    if let Some(snooze_id) = state.open_snooze_menu_mission_id
+        && (state.renaming_mission_id.is_some() || !missions.iter().any(|m| m.id == snooze_id))
+    {
+        state.close_snooze_menu();
+    }
 
+    let now = Timestamp::now();
+    let now_zoned = ZonedDateTime::now();
     let mut active_menu_anchor: Option<(Uuid, String, egui::Rect, egui::Id)> = None;
+    let mut active_snooze_anchor: Option<(Uuid, String, egui::Rect, egui::Id)> = None;
 
     let panel_resp = Panel::left("squaddeck_left_rail")
         .exact_size(250.0)
@@ -248,7 +343,10 @@ pub fn render_left_rail(
             ui.add_space(6.0);
 
             let all_groups = build_sidebar_groups(missions);
-            let active_count = all_groups.iter().filter(|g| g.has_active()).count();
+            let active_count = all_groups
+                .iter()
+                .filter(|g| g.is_unsnoozed_active_at(now))
+                .count();
             let done_count = all_groups.iter().filter(|g| g.all_done()).count();
             let all_count = all_groups.len();
 
@@ -352,18 +450,43 @@ pub fn render_left_rail(
                                 |ui| {
                             let filtered_groups: Vec<&SidebarGroup<'_>> = all_groups
                                 .iter()
-                                .filter(|g| g.matches_filter(*filter))
+                                .filter(|g| match *filter {
+                                    SidebarFilter::Active => g.is_unsnoozed_active_at(now),
+                                    _ => g.matches_filter(*filter),
+                                })
                                 .collect();
+
+                            let snoozed_groups: Vec<&SidebarGroup<'_>> =
+                                if *filter == SidebarFilter::Active {
+                                    let mut groups: Vec<&SidebarGroup<'_>> = all_groups
+                                        .iter()
+                                        .filter(|g| g.is_snoozed_at(now))
+                                        .collect();
+                                    groups.sort_by_key(|g| {
+                                        g.earliest_snooze_until(now)
+                                            .map(|until| until.as_second())
+                                            .unwrap_or(i64::MAX)
+                                    });
+                                    groups
+                                } else {
+                                    Vec::new()
+                                };
 
                             let showing_pr_view = !in_repos_view && !in_templates_view;
                             let displayed_mission_id =
                                 showing_pr_view.then_some(selected_mission_id).flatten();
 
+                            let snoozed_visible = *filter == SidebarFilter::Active
+                                && state.snoozed_section_expanded;
                             let hidden_selected = displayed_mission_id.and_then(|sel_id| {
-                                if filtered_groups
+                                let in_main = filtered_groups
                                     .iter()
-                                    .any(|g| g.passes.iter().any(|m| m.id == sel_id))
-                                {
+                                    .any(|g| g.passes.iter().any(|m| m.id == sel_id));
+                                let in_shelf = snoozed_visible
+                                    && snoozed_groups
+                                        .iter()
+                                        .any(|g| g.passes.iter().any(|m| m.id == sel_id));
+                                if in_main || in_shelf {
                                     None
                                 } else {
                                     missions.iter().find(|m| m.id == sel_id)
@@ -373,8 +496,17 @@ pub fn render_left_rail(
                                 let title_text =
                                     sel_mission.display_label(templates, "New Mission");
                                 let is_open_done = sel_mission.status == MissionStatus::Done;
-                                let open_group = if is_open_done { "Done" } else { "Active" };
-                                let s_color = if is_open_done {
+                                let is_open_snoozed = sel_mission.is_snoozed_at(now);
+                                let open_group = if is_open_snoozed {
+                                    "Snoozed"
+                                } else if is_open_done {
+                                    "Done"
+                                } else {
+                                    "Active"
+                                };
+                                let s_color = if is_open_snoozed {
+                                    tokens.accent_amber
+                                } else if is_open_done {
                                     tokens.accent_mint
                                 } else {
                                     tokens.accent_sky
@@ -498,13 +630,22 @@ pub fn render_left_rail(
                                     )
                                 });
                                 finalize_interactive_response(ui, &pin_resp, radius, tokens, false);
-                                let pin_resp = pin_resp.on_hover_text(format!(
-                                    "Open from {open_group} — click to switch to {open_group}"
-                                ));
+                                let pin_resp = pin_resp.on_hover_text(if is_open_snoozed {
+                                    let phrase = sel_mission
+                                        .snoozed_until
+                                        .map(|until| format_snoozed_until_phrase(until, &now_zoned))
+                                        .unwrap_or_else(|| "Snoozed".to_string());
+                                    format!("{phrase} — click to show")
+                                } else {
+                                    format!(
+                                        "Open from {open_group} — click to switch to {open_group}"
+                                    )
+                                });
                                 if pin_resp.secondary_clicked() {
                                     if state.renaming_mission_id.is_some() {
                                         state.cancel_rename();
                                     }
+                                    state.close_snooze_menu();
                                     let cursor_pos =
                                         pointer_cursor_pos(ui, pin_resp.rect.center());
                                     state.open_menu_at_cursor(
@@ -514,16 +655,22 @@ pub fn render_left_rail(
                                     );
                                 } else if pin_resp.clicked() {
                                     state.close_menu();
+                                    state.close_snooze_menu();
                                     state.expand_series(sel_mission.group_key());
                                     let group_all_done = all_groups
                                         .iter()
                                         .find(|g| g.group_key == sel_mission.group_key())
                                         .map_or(is_open_done, SidebarGroup::all_done);
-                                    *filter = if group_all_done {
-                                        SidebarFilter::Done
+                                    if is_open_snoozed {
+                                        *filter = SidebarFilter::Active;
+                                        state.snoozed_section_expanded = true;
                                     } else {
-                                        SidebarFilter::Active
-                                    };
+                                        *filter = if group_all_done {
+                                            SidebarFilter::Done
+                                        } else {
+                                            SidebarFilter::Active
+                                        };
+                                    }
                                     actions.select_mission = Some(sel_mission.id);
                                 }
                                 if state.open_menu_mission_id == Some(sel_mission.id) {
@@ -539,36 +686,72 @@ pub fn render_left_rail(
                                 ui.add_space(6.0);
                             }
 
+                            let snoozed_count = snoozed_groups.len();
                             if filtered_groups.is_empty() {
-                                let empty_msg = match filter {
-                                    SidebarFilter::Active => "No active missions",
-                                    SidebarFilter::Done => "No done missions",
-                                    SidebarFilter::All => "No missions",
-                                };
-                                ui.add_space(20.0);
-                                ui.vertical_centered(|ui| {
+                                let show_shelf =
+                                    *filter == SidebarFilter::Active && snoozed_count > 0;
+                                if show_shelf {
+                                    ui.add_space(8.0);
                                     ui.label(
-                                        RichText::new(empty_msg)
-                                            .size(12.0)
+                                        RichText::new("No active missions")
+                                            .size(11.5)
                                             .color(tokens.text_muted),
                                     );
-                                });
-                                return;
+                                } else {
+                                    let empty_msg = match filter {
+                                        SidebarFilter::Active => "No active missions",
+                                        SidebarFilter::Done => "No done missions",
+                                        SidebarFilter::All => "No missions",
+                                    };
+                                    ui.add_space(20.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new(empty_msg)
+                                                .size(12.0)
+                                                .color(tokens.text_muted),
+                                        );
+                                    });
+                                    return;
+                                }
                             }
 
-                            for (card_idx, group) in filtered_groups.into_iter().enumerate() {
+                            let mut sequence: Vec<Option<&SidebarGroup<'_>>> =
+                                filtered_groups.iter().map(|group| Some(*group)).collect();
+                            if *filter == SidebarFilter::Active && snoozed_count > 0 {
+                                sequence.push(None);
+                                if state.snoozed_section_expanded {
+                                    sequence.extend(
+                                        snoozed_groups.iter().map(|group| Some(*group)),
+                                    );
+                                }
+                            }
+
+                            let mut card_idx = 0usize;
+                            for item in sequence {
+                                let Some(group) = item else {
+                                    render_snoozed_section_header(
+                                        ui,
+                                        tokens,
+                                        state,
+                                        snoozed_count,
+                                    );
+                                    continue;
+                                };
+                                let is_first_card = card_idx == 0;
+                                card_idx += 1;
                                 if group.passes.len() > 1 {
                                     render_mission_series_card(
                                         ui,
                                         tokens,
                                         group,
-                                        card_idx == 0,
+                                        is_first_card,
                                         repos,
                                         templates,
                                         displayed_mission_id,
                                         state,
                                         &mut actions,
                                         &mut active_menu_anchor,
+                                        &mut active_snooze_anchor,
                                     );
                                     ui.add_space(6.0);
                                     continue;
@@ -579,8 +762,11 @@ pub fn render_left_rail(
                                 let is_selected = displayed_mission_id == Some(mission.id);
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
                                 let is_done = mission.status == MissionStatus::Done;
+                                let is_snoozed = mission.is_snoozed_at(now);
                                 let s_color = if is_done {
                                     tokens.accent_mint
+                                } else if is_snoozed {
+                                    tokens.accent_amber
                                 } else {
                                     tokens.accent_sky
                                 };
@@ -612,7 +798,13 @@ pub fn render_left_rail(
                                         .or(attached_repo_name)
                                         .unwrap_or("No repo")
                                 };
-                                let status_text = if is_done { "Done" } else { "Active" };
+                                let status_text = if is_done {
+                                    "Done"
+                                } else if is_snoozed {
+                                    "Snoozed"
+                                } else {
+                                    "Active"
+                                };
                                 let title_color = if is_selected || is_renaming {
                                     tokens.text_primary
                                 } else {
@@ -798,8 +990,10 @@ pub fn render_left_rail(
                                 }
 
                                 let mut menu_slot_rect = None;
+                                let mut snooze_slot_rect = None;
 
-                                // Line 1: colored status dot + wrapped full title (+ reserved slot for actions menu when selected)
+                                // Line 1: colored status dot + wrapped full title (+ reserved slots
+                                // for the snooze clock & actions menu when selected).
                                 prepared.content_ui.horizontal_top(|ui| {
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 16.0),
@@ -816,6 +1010,15 @@ pub fn render_left_rail(
                                                     Sense::hover(),
                                                 );
                                                 menu_slot_rect = Some(menu_slot);
+
+                                                if !is_done {
+                                                    ui.add_space(2.0);
+                                                    let (snooze_slot, _) = ui.allocate_exact_size(
+                                                        egui::vec2(20.0, 20.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    snooze_slot_rect = Some(snooze_slot);
+                                                }
 
                                                 ui.add_space(3.0);
 
@@ -960,6 +1163,9 @@ pub fn render_left_rail(
                                                 );
                                             });
                                     }
+                                    if is_snoozed && let Some(until) = mission.snoozed_until {
+                                        render_snooze_badge(ui, tokens, until, now, &now_zoned);
+                                    }
                                 });
 
                                 // Line 3 (optional): attached local repo worktree / current branch badge
@@ -1103,13 +1309,38 @@ pub fn render_left_rail(
                                 } else {
                                     card_resp
                                 };
-                                if card_idx == 0 {
+                                if is_first_card {
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render inline PR Actions Menu button AFTER the card interaction
-                                // via `new_child` so it sits on top in hit-testing, follows the card
-                                // cleanly in left-to-right Tab order, and does NOT rewind the cursor.
+                                // Render inline clock + actions buttons AFTER the card interaction
+                                // via `new_child` so they sit on top in hit-testing, follow the card
+                                // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
+                                let mut snooze_interacted = false;
+                                let mut snooze_anchor: Option<(egui::Rect, egui::Id)> = None;
+                                if let Some(slot) = snooze_slot_rect {
+                                    let mut snooze_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(slot).layout(
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::TopDown,
+                                            ),
+                                        ),
+                                    );
+                                    snooze_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                                    let (snooze_resp, snooze_id, interacted) =
+                                        render_snooze_trigger(
+                                            &mut snooze_ui,
+                                            tokens,
+                                            state,
+                                            mission.id,
+                                            &title_text,
+                                            is_snoozed,
+                                            mission.snoozed_until,
+                                        );
+                                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
+                                    snooze_interacted = interacted;
+                                }
+
                                 let mut menu_interacted = false;
                                 let mut trigger_anchor: Option<(egui::Rect, egui::Id)> = None;
                                 if let Some(slot) = menu_slot_rect {
@@ -1139,6 +1370,7 @@ pub fn render_left_rail(
                                         if state.renaming_mission_id.is_some() {
                                             state.cancel_rename();
                                         }
+                                        state.close_snooze_menu();
                                         let cursor_pos = pointer_cursor_pos(
                                             &menu_ui,
                                             menu_resp.rect.left_bottom(),
@@ -1169,6 +1401,7 @@ pub fn render_left_rail(
                                                 restore_focus_id(menu_ui.ctx(), menu_btn_id);
                                             }
                                         } else {
+                                            state.close_snooze_menu();
                                             let initial_focus =
                                                 if pointer_clicked { None } else { Some(0) };
                                             state.open_menu(
@@ -1192,10 +1425,12 @@ pub fn render_left_rail(
                                         });
                                         if arrow_down {
                                             menu_interacted = true;
+                                            state.close_snooze_menu();
                                             state.open_menu(mission.id, menu_btn_id, Some(0));
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         } else if arrow_up {
                                             menu_interacted = true;
+                                            state.close_snooze_menu();
                                             state.open_menu(
                                                 mission.id,
                                                 menu_btn_id,
@@ -1206,27 +1441,97 @@ pub fn render_left_rail(
                                     }
                                 }
 
-                                if !menu_interacted && card_resp.secondary_clicked() {
+                                // Hover overlay clock for unselected active rows (also kept
+                                // visible while its snooze menu is open).
+                                let show_hover_clock = !is_selected
+                                    && !is_done
+                                    && (hovered
+                                        || ui.rect_contains_pointer(card_resp.rect)
+                                        || state.open_snooze_menu_mission_id == Some(mission.id));
+                                if show_hover_clock {
+                                    let rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            card_resp.rect.right() - 28.0,
+                                            card_resp.rect.top() + 7.0,
+                                        ),
+                                        egui::vec2(20.0, 20.0),
+                                    );
+                                    if ui.is_rect_visible(rect) {
+                                        ui.painter().rect_filled(
+                                            rect.expand(2.0),
+                                            CornerRadius::same(6),
+                                            color_with_alpha(
+                                                tokens.bg_surface_elevated,
+                                                if tokens.is_dark { 225 } else { 240 },
+                                            ),
+                                        );
+                                    }
+                                    let mut snooze_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(rect).layout(
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::TopDown,
+                                            ),
+                                        ),
+                                    );
+                                    let (snooze_resp, snooze_id, interacted) =
+                                        render_snooze_trigger(
+                                            &mut snooze_ui,
+                                            tokens,
+                                            state,
+                                            mission.id,
+                                            &title_text,
+                                            is_snoozed,
+                                            mission.snoozed_until,
+                                        );
+                                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
+                                    snooze_interacted = interacted;
+                                }
+
+                                if !menu_interacted
+                                    && !snooze_interacted
+                                    && card_resp.secondary_clicked()
+                                {
                                     if state.renaming_mission_id.is_some() {
                                         state.cancel_rename();
                                     }
+                                    state.close_snooze_menu();
                                     let restore_id = trigger_anchor
                                         .map(|(_, id)| id)
                                         .unwrap_or(card_resp.id);
                                     let cursor_pos =
                                         pointer_cursor_pos(ui, card_resp.rect.center());
                                     state.open_menu_at_cursor(mission.id, restore_id, cursor_pos);
-                                } else if !menu_interacted && card_resp.double_clicked() {
+                                } else if !menu_interacted
+                                    && !snooze_interacted
+                                    && card_resp.double_clicked()
+                                {
                                     actions.select_mission = Some(mission.id);
                                     state.start_rename(mission);
-                                } else if !menu_interacted && card_resp.clicked() {
+                                } else if !menu_interacted
+                                    && !snooze_interacted
+                                    && card_resp.clicked()
+                                {
                                     if state.renaming_mission_id.is_some() {
                                         state.cancel_rename();
                                     }
                                     if state.open_menu_mission_id != Some(mission.id) {
                                         state.close_menu();
                                     }
+                                    if state.open_snooze_menu_mission_id != Some(mission.id) {
+                                        state.close_snooze_menu();
+                                    }
                                     actions.select_mission = Some(mission.id);
+                                }
+
+                                if state.open_snooze_menu_mission_id == Some(mission.id) {
+                                    let (anchor_rect, restore_id) = snooze_anchor
+                                        .unwrap_or((egui::Rect::NOTHING, card_resp.id));
+                                    active_snooze_anchor = Some((
+                                        mission.id,
+                                        title_text.clone(),
+                                        anchor_rect,
+                                        restore_id,
+                                    ));
                                 }
 
                                 if state.open_menu_mission_id == Some(mission.id) {
@@ -1296,6 +1601,23 @@ pub fn render_left_rail(
         state.close_menu();
     }
 
+    if let Some((snooze_mission_id, snooze_title, trigger_rect, trigger_id)) = active_snooze_anchor
+    {
+        render_snooze_menu_popup(
+            ui.ctx(),
+            tokens,
+            missions,
+            state,
+            &mut actions,
+            snooze_mission_id,
+            &snooze_title,
+            trigger_rect,
+            trigger_id,
+        );
+    } else if state.open_snooze_menu_mission_id.is_some() {
+        state.close_snooze_menu();
+    }
+
     set_focus_region_bounds(ui.ctx(), None, Some(panel_resp.response.rect.right()));
 
     actions
@@ -1313,7 +1635,10 @@ fn render_mission_series_card(
     state: &mut LeftRailState,
     actions: &mut LeftRailActions,
     active_menu_anchor: &mut Option<(Uuid, String, egui::Rect, egui::Id)>,
+    active_snooze_anchor: &mut Option<(Uuid, String, egui::Rect, egui::Id)>,
 ) {
+    let now = Timestamp::now();
+    let now_zoned = ZonedDateTime::now();
     let latest = group.latest_pass();
     let title_text = latest.display_label(templates, "New Mission");
     let group_has_selected =
@@ -1325,6 +1650,8 @@ fn render_mission_series_card(
         state.collapsed_series.contains(&group.group_key) && renaming_in_group.is_none();
     let group_dot_col = if group.all_done() {
         tokens.accent_mint
+    } else if group.is_snoozed_at(now) {
+        tokens.accent_amber
     } else {
         tokens.accent_sky
     };
@@ -1592,6 +1919,9 @@ fn render_mission_series_card(
                             );
                         });
                 }
+                if let Some(until) = group.earliest_snooze_until(now) {
+                    render_snooze_badge(ui, tokens, until, now, &now_zoned);
+                }
             });
 
             if let Some((badge, label)) = &attached_target {
@@ -1619,14 +1949,23 @@ fn render_mission_series_card(
                     for (sub_idx, pass) in group.passes.iter().enumerate() {
                 let is_selected = displayed_mission_id == Some(pass.id);
                 let pass_done = pass.status == MissionStatus::Done;
+                let pass_is_snoozed = pass.is_snoozed_at(now);
                 let pass_dot_col = if pass_done {
                     tokens.accent_mint
+                } else if pass_is_snoozed {
+                    tokens.accent_amber
                 } else {
                     tokens.accent_sky
                 };
                 let pass_num = pass.effective_pass_number();
                 let pass_label = format!("Pass {pass_num}");
-                let pass_status_text = if pass_done { "Done" } else { "Active" };
+                let pass_status_text = if pass_done {
+                    "Done"
+                } else if pass_is_snoozed {
+                    "Snoozed"
+                } else {
+                    "Active"
+                };
                 let pass_menu_title = format!("{title_text} — {pass_label}");
                 let sub_radius = CornerRadius::same(7);
 
@@ -1650,6 +1989,7 @@ fn render_mission_series_card(
                     .set_min_width(prepared.content_ui.available_width());
 
                 let mut menu_slot_rect = None;
+                let mut snooze_slot_rect = None;
 
                 prepared.content_ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
@@ -1674,6 +2014,15 @@ fn render_mission_series_card(
                             );
                             menu_slot_rect = Some(menu_slot);
 
+                            if !pass_done {
+                                ui.add_space(2.0);
+                                let (snooze_slot, _) = ui.allocate_exact_size(
+                                    egui::vec2(20.0, 15.0),
+                                    Sense::hover(),
+                                );
+                                snooze_slot_rect = Some(snooze_slot);
+                            }
+
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
@@ -1692,6 +2041,20 @@ fn render_mission_series_card(
                                                 RichText::new("Done")
                                                     .size(9.5)
                                                     .color(tokens.accent_mint),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    } else if pass_is_snoozed
+                                        && let Some(until) = pass.snoozed_until
+                                    {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "Snoozed {}",
+                                                    snooze_wake_label(until, now)
+                                                ))
+                                                .size(9.5)
+                                                .color(tokens.accent_amber),
                                             )
                                             .selectable(false),
                                         );
@@ -1722,6 +2085,18 @@ fn render_mission_series_card(
                                         .selectable(false),
                                     );
                                 },
+                            );
+                        } else if pass_is_snoozed && let Some(until) = pass.snoozed_until {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "Snoozed {}",
+                                        snooze_wake_label(until, now)
+                                    ))
+                                    .size(9.5)
+                                    .color(tokens.accent_amber),
+                                )
+                                .selectable(false),
                             );
                         }
                     }
@@ -1778,6 +2153,28 @@ fn render_mission_series_card(
                     claim_focus_slot(ui, &sub_resp, FOCUS_SLOT_FIRST_PR_CARD);
                 }
 
+                let mut snooze_interacted = false;
+                let mut snooze_anchor: Option<(egui::Rect, egui::Id)> = None;
+                if let Some(slot) = snooze_slot_rect {
+                    let mut snooze_ui = ui.new_child(
+                        egui::UiBuilder::new().max_rect(slot).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        ),
+                    );
+                    snooze_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
+                    let (snooze_resp, snooze_id, interacted) = render_snooze_trigger(
+                        &mut snooze_ui,
+                        tokens,
+                        state,
+                        pass.id,
+                        &pass_menu_title,
+                        pass_is_snoozed,
+                        pass.snoozed_until,
+                    );
+                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
+                    snooze_interacted = interacted;
+                }
+
                 let mut menu_interacted = false;
                 let mut trigger_anchor: Option<(egui::Rect, egui::Id)> = None;
                 if let Some(slot) = menu_slot_rect {
@@ -1803,6 +2200,7 @@ fn render_mission_series_card(
                         if state.renaming_mission_id.is_some() {
                             state.cancel_rename();
                         }
+                        state.close_snooze_menu();
                         let cursor_pos =
                             pointer_cursor_pos(&menu_ui, menu_resp.rect.left_bottom());
                         state.open_menu_at_cursor(pass.id, menu_btn_id, cursor_pos);
@@ -1823,6 +2221,7 @@ fn render_mission_series_card(
                                 restore_focus_id(menu_ui.ctx(), menu_btn_id);
                             }
                         } else {
+                            state.close_snooze_menu();
                             let initial_focus = if pointer_clicked { None } else { Some(0) };
                             state.open_menu(pass.id, menu_btn_id, initial_focus);
                             if !pointer_clicked {
@@ -1838,10 +2237,12 @@ fn render_mission_series_card(
                         });
                         if arrow_down {
                             menu_interacted = true;
+                            state.close_snooze_menu();
                             state.open_menu(pass.id, menu_btn_id, Some(0));
                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                         } else if arrow_up {
                             menu_interacted = true;
+                            state.close_snooze_menu();
                             state.open_menu(
                                 pass.id,
                                 menu_btn_id,
@@ -1852,21 +2253,70 @@ fn render_mission_series_card(
                     }
                 }
 
-                if !menu_interacted && sub_resp.secondary_clicked() {
+                let show_hover_clock = !is_selected
+                    && !pass_done
+                    && (hovered
+                        || ui.rect_contains_pointer(sub_resp.rect)
+                        || state.open_snooze_menu_mission_id == Some(pass.id));
+                if show_hover_clock {
+                    let rect = egui::Rect::from_center_size(
+                        egui::pos2(sub_resp.rect.right() - 14.0, sub_resp.rect.center().y),
+                        egui::vec2(20.0, 15.0),
+                    );
+                    if ui.is_rect_visible(rect) {
+                        ui.painter().rect_filled(
+                            rect.expand(1.5),
+                            CornerRadius::same(5),
+                            color_with_alpha(
+                                tokens.bg_surface_elevated,
+                                if tokens.is_dark { 225 } else { 240 },
+                            ),
+                        );
+                    }
+                    let mut snooze_ui = ui.new_child(
+                        egui::UiBuilder::new().max_rect(rect).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        ),
+                    );
+                    let (snooze_resp, snooze_id, interacted) = render_snooze_trigger(
+                        &mut snooze_ui,
+                        tokens,
+                        state,
+                        pass.id,
+                        &pass_menu_title,
+                        pass_is_snoozed,
+                        pass.snoozed_until,
+                    );
+                    snooze_anchor = Some((snooze_resp.rect, snooze_id));
+                    snooze_interacted = interacted;
+                }
+
+                if !menu_interacted && !snooze_interacted && sub_resp.secondary_clicked() {
                     if state.renaming_mission_id.is_some() {
                         state.cancel_rename();
                     }
+                    state.close_snooze_menu();
                     let restore_id = trigger_anchor.map(|(_, id)| id).unwrap_or(sub_resp.id);
                     let cursor_pos = pointer_cursor_pos(ui, sub_resp.rect.center());
                     state.open_menu_at_cursor(pass.id, restore_id, cursor_pos);
-                } else if !menu_interacted && sub_resp.clicked() {
+                } else if !menu_interacted && !snooze_interacted && sub_resp.clicked() {
                     if state.renaming_mission_id.is_some() {
                         state.cancel_rename();
                     }
                     if state.open_menu_mission_id != Some(pass.id) {
                         state.close_menu();
                     }
+                    if state.open_snooze_menu_mission_id != Some(pass.id) {
+                        state.close_snooze_menu();
+                    }
                     actions.select_mission = Some(pass.id);
+                }
+
+                if state.open_snooze_menu_mission_id == Some(pass.id) {
+                    let (anchor_rect, restore_id) =
+                        snooze_anchor.unwrap_or((egui::Rect::NOTHING, sub_resp.id));
+                    *active_snooze_anchor =
+                        Some((pass.id, pass_menu_title.clone(), anchor_rect, restore_id));
                 }
 
                 if state.open_menu_mission_id == Some(pass.id) {
@@ -2024,6 +2474,639 @@ fn pr_actions_menu_trigger(
         });
     }
     resp.on_hover_text("Mission actions")
+}
+
+fn paint_clock_icon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    color: Color32,
+    stroke_width: f32,
+) {
+    painter.circle_stroke(center, radius, Stroke::new(stroke_width, color));
+    let hand_stroke = Stroke::new((stroke_width * 0.9).max(1.0), color);
+    // Minute hand up to 12 o'clock, hour hand angled down-right toward 4 o'clock.
+    painter.line_segment(
+        [center, center + egui::vec2(0.0, -radius * 0.56)],
+        hand_stroke,
+    );
+    painter.line_segment(
+        [center, center + egui::vec2(radius * 0.42, radius * 0.22)],
+        hand_stroke,
+    );
+}
+
+fn render_snooze_badge(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    until: Timestamp,
+    now: Timestamp,
+    now_zoned: &ZonedDateTime,
+) {
+    let label = snooze_wake_label(until, now);
+    let accent = tokens.accent_amber;
+    let response = Frame::new()
+        .fill(color_with_alpha(
+            accent,
+            if tokens.is_dark { 34 } else { 22 },
+        ))
+        .stroke(Stroke::new(
+            0.8,
+            color_with_alpha(accent, if tokens.is_dark { 135 } else { 105 }),
+        ))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(5, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
+                paint_clock_icon(ui.painter(), icon_rect.center(), 3.6, accent, 1.1);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(label)
+                            .size(9.5)
+                            .strong()
+                            .color(accent),
+                    )
+                    .selectable(false),
+                );
+            });
+        })
+        .response;
+    response.on_hover_text(format_snoozed_until_phrase(until, now_zoned));
+}
+
+fn render_snoozed_section_header(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    state: &mut LeftRailState,
+    count: usize,
+) {
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(5.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
+        paint_clock_icon(ui.painter(), icon_rect.center(), 5.0, tokens.text_muted, 1.2);
+        let resp = ui.add(
+            StyledButton::new(tokens, format!("Snoozed ({count})"), ButtonTone::Ghost)
+                .disclosure_chevron(state.snoozed_section_expanded)
+                .font_size(11.0)
+                .strong()
+                .text_color(tokens.text_muted)
+                .corner_radius(6)
+                .padding(egui::vec2(6.0, 3.0))
+                .accessible_label(format!("Snoozed missions ({count})")),
+        );
+        ui.ctx().accesskit_node_builder(resp.id, |builder| {
+            builder.set_expanded(state.snoozed_section_expanded);
+        });
+        if resp.clicked() {
+            state.snoozed_section_expanded = !state.snoozed_section_expanded;
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn render_snooze_trigger(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    state: &mut LeftRailState,
+    mission_id: Uuid,
+    title_text: &str,
+    is_snoozed: bool,
+    snoozed_until: Option<Timestamp>,
+) -> (egui::Response, egui::Id, bool) {
+    let trigger_id = egui::Id::unique(("snooze_menu_btn", mission_id));
+    let is_open = state.open_snooze_menu_mission_id == Some(mission_id);
+    let resp = snooze_menu_trigger(
+        ui,
+        tokens,
+        trigger_id,
+        title_text,
+        is_open,
+        is_snoozed,
+        snoozed_until,
+    );
+    let mut interacted = false;
+
+    if resp.clicked() {
+        interacted = true;
+        let pointer_clicked = resp.clicked_by(egui::PointerButton::Primary)
+            && ui.input(|i| {
+                i.pointer.primary_clicked()
+                    || i.pointer.any_released()
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::PointerButton { .. }))
+            });
+        if is_open {
+            state.close_snooze_menu();
+            if !pointer_clicked {
+                set_keyboard_focus_visible(ui.ctx(), true);
+                restore_focus_id(ui.ctx(), trigger_id);
+            }
+        } else {
+            state.close_menu();
+            state.cancel_rename();
+            let initial_focus = if pointer_clicked {
+                None
+            } else {
+                Some(SnoozeMenuInitialFocus::First)
+            };
+            state.open_snooze_menu(mission_id, trigger_id, initial_focus);
+            if !pointer_clicked {
+                set_keyboard_focus_visible(ui.ctx(), true);
+            }
+        }
+    } else if !is_open && resp.has_focus() {
+        let (arrow_down, arrow_up) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, egui::Key::ArrowUp),
+            )
+        });
+        if arrow_down || arrow_up {
+            interacted = true;
+            state.close_menu();
+            state.cancel_rename();
+            // Presets are resolved once inside `open_snooze_menu`; `Last` parks
+            // focus on the final entry (the custom-snooze row).
+            let initial_focus = Some(if arrow_down {
+                SnoozeMenuInitialFocus::First
+            } else {
+                SnoozeMenuInitialFocus::Last
+            });
+            state.open_snooze_menu(mission_id, trigger_id, initial_focus);
+            set_keyboard_focus_visible(ui.ctx(), true);
+        }
+    }
+
+    (resp, trigger_id, interacted)
+}
+
+fn snooze_menu_trigger(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id: egui::Id,
+    title_text: &str,
+    is_open: bool,
+    is_snoozed: bool,
+    snoozed_until: Option<Timestamp>,
+) -> egui::Response {
+    let desired = ui.available_size();
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    let acc_label = format!("Snooze mission: {title_text}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &acc_label));
+    ui.ctx().accesskit_node_builder(resp.id, |builder| {
+        builder.set_expanded(is_open);
+        builder.set_has_popup(egui::accesskit::HasPopup::Menu);
+    });
+
+    let accent = if is_snoozed {
+        tokens.accent_amber
+    } else {
+        tokens.accent_primary
+    };
+    let radius = CornerRadius::same(5);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), id.with("hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), id.with("press"), pressed, 0.075);
+    let open_t = anim_bool(ui.ctx(), id.with("open"), is_open, DURATION_FAST);
+
+    let bg_alpha = ((if tokens.is_dark { 38.0 } else { 24.0 })
+        * open_t.max(hover_t * 0.7).max(press_t))
+    .round() as u8;
+    let fill = if bg_alpha > 0 {
+        color_with_alpha(accent, bg_alpha)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke_t = open_t.max(press_t).max(hover_t * 0.65);
+    let stroke = if stroke_t > 0.02 {
+        Stroke::new(
+            1.0,
+            color_with_alpha(
+                accent,
+                ((if tokens.is_dark { 170.0 } else { 135.0 }) * stroke_t).round() as u8,
+            ),
+        )
+    } else {
+        Stroke::NONE
+    };
+
+    let rest_color = if is_snoozed {
+        tokens.accent_amber
+    } else {
+        tokens.text_muted
+    };
+    let active = open_t.max(hover_t).max(press_t);
+    let icon_color = blend_color(rest_color, tokens.text_primary, active);
+
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+        let center = rect.center() + egui::vec2(0.0, press_t * 0.8);
+        let icon_radius = (rect.width().min(rect.height()) * 0.5 - 3.0).max(4.0);
+        paint_clock_icon(ui.painter(), center, icon_radius, icon_color, 1.4);
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, false);
+    if resp.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+
+    let hover_text = if is_snoozed {
+        let phrase = snoozed_until
+            .map(|until| format_snoozed_until_phrase(until, &ZonedDateTime::now()))
+            .unwrap_or_else(|| "Snoozed".to_string());
+        format!("{phrase} — click to change or wake")
+    } else {
+        "Snooze mission".to_string()
+    };
+    resp.on_hover_text(hover_text)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_snooze_menu_popup(
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+    missions: &[Mission],
+    state: &mut LeftRailState,
+    actions: &mut LeftRailActions,
+    mission_id: Uuid,
+    menu_title: &str,
+    trigger_rect: egui::Rect,
+    trigger_id: egui::Id,
+) {
+    let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape));
+    if esc_pressed {
+        state.close_snooze_menu();
+        set_keyboard_focus_visible(ctx, true);
+        restore_focus_id(ctx, trigger_id);
+        return;
+    }
+
+    let now = Timestamp::now();
+    let is_snoozed = missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .is_some_and(|m| m.is_snoozed_at(now));
+    let presets = state.snooze_menu_presets.clone();
+
+    let menu_w = 216.0;
+    let item_count = presets.len() + 1 + usize::from(is_snoozed);
+    let separator_count = if is_snoozed { 2 } else { 1 };
+    let estimated_menu_h =
+        (item_count as f32 * 31.0) + (separator_count as f32 * 7.0) + 10.0;
+    let content_rect = ctx.content_rect();
+    let x = (trigger_rect.right() - menu_w)
+        .clamp(8.0, (content_rect.right() - menu_w - 8.0).max(8.0));
+    let y = if trigger_rect.bottom() + 4.0 + estimated_menu_h <= content_rect.bottom() - 8.0 {
+        trigger_rect.bottom() + 4.0
+    } else {
+        (trigger_rect.top() - estimated_menu_h - 4.0).max(8.0)
+    };
+
+    let open_t = entrance_progress(
+        ctx,
+        egui::Id::unique((
+            "snooze_menu_enter",
+            state.snooze_menu_open_generation,
+        )),
+        DURATION_FAST,
+    );
+    let y_slide = (1.0 - open_t) * 5.0;
+    let shadow_alpha = ((if tokens.is_dark { 130.0 } else { 45.0 }) * open_t).round() as u8;
+
+    let menu_area_id = egui::Id::unique(("snooze_menu_popup", mission_id));
+    let wake_item_id = egui::Id::unique(("snooze_menu_wake", mission_id));
+    let custom_item_id = egui::Id::unique(("snooze_menu_custom", mission_id));
+
+    let mut item_ids: Vec<egui::Id> = Vec::with_capacity(item_count);
+    if is_snoozed {
+        item_ids.push(wake_item_id);
+    }
+    item_ids.extend(
+        presets
+            .iter()
+            .map(|preset| snooze_preset_item_id(mission_id, &preset.id)),
+    );
+    item_ids.push(custom_item_id);
+
+    let mut wake_clicked = false;
+    let mut custom_clicked = false;
+    let mut preset_clicked: Option<SnoozePreset> = None;
+
+    let area_resp = egui::Area::new(menu_area_id)
+        .kind(egui::UiKind::Menu)
+        .order(Order::Foreground)
+        .fixed_pos(egui::Pos2::new(x, y + y_slide))
+        .show(ctx, |ui| {
+            if open_t < 0.999 {
+                ui.multiply_opacity(open_t.clamp(0.05, 1.0));
+            }
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(
+                    1.0,
+                    blend_color(
+                        tokens.border_subtle,
+                        tokens.accent_amber,
+                        if tokens.is_dark { 0.45 } else { 0.35 },
+                    ),
+                ))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(5))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: color_with_alpha(Color32::BLACK, shadow_alpha),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(menu_w - 10.0);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+
+                    if is_snoozed
+                        && snooze_menu_row(
+                            ui,
+                            tokens,
+                            wake_item_id,
+                            "Wake now",
+                            None,
+                            tokens.accent_mint,
+                        )
+                        .clicked()
+                    {
+                        wake_clicked = true;
+                    }
+                    if is_snoozed {
+                        snooze_menu_separator(ui, tokens);
+                    }
+
+                    for preset in &presets {
+                        let when = if is_indefinite_snooze(preset.snoozed_until) {
+                            "∞"
+                        } else {
+                            preset.when_label.as_str()
+                        };
+                        if snooze_menu_row(
+                            ui,
+                            tokens,
+                            snooze_preset_item_id(mission_id, &preset.id),
+                            &preset.label,
+                            Some(when),
+                            tokens.accent_primary,
+                        )
+                        .clicked()
+                        {
+                            preset_clicked = Some(preset.clone());
+                        }
+                    }
+
+                    snooze_menu_separator(ui, tokens);
+
+                    if snooze_menu_row(
+                        ui,
+                        tokens,
+                        custom_item_id,
+                        "Custom…",
+                        None,
+                        tokens.accent_sky,
+                    )
+                    .clicked()
+                    {
+                        custom_clicked = true;
+                    }
+                });
+        });
+
+    ctx.accesskit_node_builder(menu_area_id, |builder| {
+        builder.set_role(egui::accesskit::Role::Menu);
+        builder.set_label(format!("Snooze menu: {menu_title}"));
+    });
+
+    if wake_clicked {
+        state.close_snooze_menu();
+        actions.unsnooze_mission = Some(mission_id);
+        return;
+    }
+    if let Some(preset) = preset_clicked {
+        state.close_snooze_menu();
+        match pick_snooze_preset(&preset, Timestamp::now()) {
+            Some(when) => actions.snooze_mission = Some((mission_id, when)),
+            None => actions.snooze_preset_expired = true,
+        }
+        return;
+    }
+    if custom_clicked {
+        state.close_snooze_menu();
+        actions.request_custom_snooze = Some(CustomSnoozeRequest {
+            mission_id,
+            mission_title: menu_title.to_string(),
+            restore_focus: Some(trigger_id),
+        });
+        return;
+    }
+
+    if let Some(initial_focus) = state.snooze_menu_initial_focus.take() {
+        let target = match initial_focus {
+            SnoozeMenuInitialFocus::First => item_ids[0],
+            SnoozeMenuInitialFocus::Last => item_ids[item_ids.len() - 1],
+        };
+        ctx.memory_mut(|m| {
+            m.request_focus(target);
+            m.move_focus(egui::FocusDirection::None);
+        });
+    } else {
+        if state.snooze_menu_opened_this_frame {
+            state.snooze_menu_opened_this_frame = false;
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused());
+        let cur_idx = item_ids.iter().position(|id| Some(*id) == focused);
+        let (arrow_down, arrow_up, home, end, tab) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, egui::Key::Home),
+                i.consume_key(Modifiers::NONE, egui::Key::End),
+                i.consume_key(Modifiers::NONE, egui::Key::Tab)
+                    || i.consume_key(Modifiers::SHIFT, egui::Key::Tab),
+            )
+        });
+
+        if tab {
+            state.close_snooze_menu();
+            return;
+        }
+        let target = if arrow_down {
+            Some(cur_idx.map_or(0, |idx| (idx + 1) % item_ids.len()))
+        } else if arrow_up {
+            Some(cur_idx.map_or(item_ids.len() - 1, |idx| {
+                (idx + item_ids.len() - 1) % item_ids.len()
+            }))
+        } else if home {
+            Some(0)
+        } else if end {
+            Some(item_ids.len() - 1)
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            set_keyboard_focus_visible(ctx, true);
+            ctx.memory_mut(|m| {
+                m.request_focus(item_ids[target]);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        }
+
+        let clicked_outside = ctx.input(|i| {
+            if !i.pointer.any_pressed() {
+                return false;
+            }
+            let Some(pos) = i.pointer.interact_pos() else {
+                return true;
+            };
+            let on_trigger = trigger_rect.contains(pos);
+            !area_resp.response.rect.contains(pos) && !on_trigger
+        });
+        if clicked_outside {
+            state.close_snooze_menu();
+            return;
+        }
+    }
+
+    state.snooze_menu_opened_this_frame = false;
+}
+
+fn snooze_preset_item_id(mission_id: Uuid, preset_id: &str) -> egui::Id {
+    egui::Id::unique(("snooze_menu_preset", mission_id, preset_id))
+}
+
+fn snooze_menu_separator(ui: &mut Ui, tokens: &ThemeTokens) {
+    let (_, sep_rect) = ui.allocate_space(egui::vec2(ui.available_width(), 5.0));
+    if ui.is_rect_visible(sep_rect) {
+        let sep_y = sep_rect.center().y;
+        ui.painter().line_segment(
+            [
+                egui::Pos2::new(sep_rect.left() + 4.0, sep_y),
+                egui::Pos2::new(sep_rect.right() - 4.0, sep_y),
+            ],
+            Stroke::new(1.0, tokens.border_subtle),
+        );
+    }
+}
+
+fn snooze_menu_row(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    id: egui::Id,
+    label: &str,
+    right_text: Option<&str>,
+    accent: Color32,
+) -> egui::Response {
+    let desired = egui::vec2(ui.available_width(), 28.0);
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    ui.ctx().accesskit_node_builder(resp.id, |builder| {
+        builder.set_role(egui::accesskit::Role::MenuItem);
+        builder.set_label(label);
+    });
+
+    let radius = CornerRadius::same(6);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let focused = resp.has_focus();
+    let active = hovered || focused || pressed;
+    let active_t = anim_bool(ui.ctx(), id.with("active"), active, DURATION_MICRO);
+
+    let fill = if active_t > 0.01 {
+        color_with_alpha(
+            accent,
+            ((if tokens.is_dark { 46.0 } else { 28.0 }) * active_t).round() as u8,
+        )
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if active_t > 0.05 {
+        Stroke::new(
+            1.0,
+            color_with_alpha(
+                accent,
+                ((if tokens.is_dark { 130.0 } else { 100.0 }) * active_t).round() as u8,
+            ),
+        )
+    } else {
+        Stroke::NONE
+    };
+
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let dot_pos = egui::Pos2::new(rect.left() + 11.0, rect.center().y);
+        let dot_col = blend_color(tokens.text_muted, accent, active_t.max(0.55));
+        ui.painter().circle_filled(dot_pos, 2.4, dot_col);
+
+        let text_col = blend_color(tokens.text_secondary, tokens.text_primary, active_t.max(0.45));
+        let font_id = egui::FontId::new(12.0, super::theme::semibold_family());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_id, text_col);
+        let text_pos = egui::Pos2::new(
+            rect.left() + 21.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, text_col);
+
+        if let Some(right_text) = right_text
+            && !right_text.is_empty()
+        {
+            let right_col = tokens.text_muted;
+            let right_galley = ui.painter().layout_no_wrap(
+                right_text.to_string(),
+                egui::FontId::new(11.0, super::theme::semibold_family()),
+                right_col,
+            );
+            let right_pos = egui::Pos2::new(
+                rect.right() - 8.0 - right_galley.size().x,
+                rect.center().y - right_galley.size().y * 0.5,
+            );
+            ui.painter().galley(right_pos, right_galley, right_col);
+        }
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, false);
+    if resp.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    tab: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
