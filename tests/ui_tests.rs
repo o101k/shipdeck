@@ -4620,3 +4620,268 @@ fn scrolling_stops_at_content_edges_without_rubber_banding() {
         assert_eq!(style.spacing.scroll.bar_width, 7.0);
     }
 }
+
+#[test]
+fn snooze_clock_menu_preset_snoozes_and_wakes_mission() {
+    let tmp = TempDir::new("snooze_clock_menu");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let mission_id = harness.state().data.missions[0].id;
+    let title = "Stripe webhook idempotency & replay guard";
+    let clock_label = format!("Snooze mission: {title}");
+    assert!(
+        harness.query_by_label(&clock_label).is_some(),
+        "Selected active mission should expose a snooze clock next to the 3-dots menu"
+    );
+
+    // Opening the clock shows the snooze dropdown, not the custom modal.
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    assert_eq!(
+        harness.state().left_rail_state.open_snooze_menu_mission_id,
+        Some(mission_id)
+    );
+    assert!(!harness.state().custom_snooze_modal.is_open());
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "In 1 hour")
+            .is_some()
+    );
+
+    // Clicking a preset snoozes immediately and closes the menu.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "In 1 hour")
+        .click();
+    harness.run_steps(2);
+    let until = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .and_then(|m| m.snoozed_until)
+        .expect("mission should be snoozed");
+    assert!(until > jiff::Timestamp::now());
+    assert!(!harness.state().left_rail_state.is_snooze_menu_open());
+    assert!(
+        harness.query_by_label("Active 2").is_some(),
+        "Active count should drop by one after snoozing"
+    );
+    assert!(
+        harness.query_by_label("Snoozed missions (1)").is_some(),
+        "Collapsed Snoozed shelf should appear below the active list"
+    );
+
+    // Expand the shelf and select the snoozed mission.
+    harness.get_by_label("Snoozed missions (1)").click();
+    harness.run();
+    assert!(harness.state().left_rail_state.snoozed_section_expanded);
+    let snoozed_card_label = format!("Mission: {title} (acme-api-rust, Snoozed)");
+    harness.get_by_label(&snoozed_card_label).click();
+    harness.run();
+
+    // Its clock menu now offers Wake now.
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Wake now")
+            .is_some()
+    );
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Wake now")
+        .click();
+    harness.run_steps(2);
+
+    let woken = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap();
+    assert!(woken.snoozed_until.is_none());
+    assert!(
+        harness.query_by_label("Active 3").is_some(),
+        "Waking the mission should restore the Active count"
+    );
+    assert!(harness.query_by_label("Snoozed missions (1)").is_none());
+    harness.check_accessibility();
+}
+
+#[test]
+fn snooze_custom_option_opens_modal_and_supports_duration_and_datetime() {
+    let tmp = TempDir::new("snooze_custom_modal");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let mission_id = harness.state().data.missions[0].id;
+    let title = "Stripe webhook idempotency & replay guard";
+
+    let clock_label = format!("Snooze mission: {title}");
+
+    // Escape dismisses the snooze dropdown cleanly and restores focus to the
+    // clock trigger that opened it.
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    assert!(harness.state().left_rail_state.is_snooze_menu_open());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(
+        !harness.state().left_rail_state.is_snooze_menu_open(),
+        "Escape should dismiss the snooze dropdown"
+    );
+    assert!(
+        harness.get_by_label(&clock_label).is_focused(),
+        "Escape from the snooze dropdown should restore focus to the clock trigger"
+    );
+    harness.check_accessibility();
+
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Custom…")
+        .click();
+    harness.run();
+    assert!(harness.state().custom_snooze_modal.is_open());
+    assert!(!harness.state().left_rail_state.is_snooze_menu_open());
+
+    // Invalid date/time keeps the modal open with an inline error.
+    harness.state_mut().custom_snooze_modal.date_input = "not-a-date".to_string();
+    harness.run();
+    harness.get_by_label("Snooze").click();
+    harness.run();
+    assert!(harness.state().custom_snooze_modal.is_open());
+    assert!(harness.state().custom_snooze_modal.error.is_some());
+
+    // Switch to Duration mode and submit a valid 2-hour snooze.
+    harness.get_by_label("Duration").click();
+    harness.run();
+    assert_eq!(
+        harness.state().custom_snooze_modal.mode,
+        shipdeck::snooze::CustomSnoozeMode::Duration
+    );
+    harness.state_mut().custom_snooze_modal.duration_amount = "2".to_string();
+    harness.state_mut().custom_snooze_modal.duration_unit =
+        shipdeck::snooze::DurationUnit::Hours;
+    harness.run();
+    harness.get_by_label("Snooze").click();
+    harness.run_steps(2);
+
+    assert!(!harness.state().custom_snooze_modal.is_open());
+    let duration_until = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap()
+        .snoozed_until
+        .expect("duration snooze should set snoozed_until");
+
+    // Reopen Custom… on the snoozed card and submit a valid future date & time.
+    harness.state_mut().sidebar_filter = SidebarFilter::Active;
+    harness.state_mut().left_rail_state.snoozed_section_expanded = true;
+    harness.state_mut().selected_mission_id = Some(mission_id);
+    harness.run();
+    harness.get_by_label(&clock_label).click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Custom…")
+        .click();
+    harness.run();
+    assert!(harness.state().custom_snooze_modal.is_open());
+    assert_eq!(
+        harness.state().custom_snooze_modal.mode,
+        shipdeck::snooze::CustomSnoozeMode::DateTime
+    );
+
+    // Pick a deterministic future wall-clock time: local noon two days out,
+    // which is always a valid (non-DST-gap) instant.
+    let future_date = jiff::ZonedDateTime::now()
+        .date()
+        .checked_add(jiff::Span::new().days(2))
+        .expect("future date two days out");
+    let date = format!(
+        "{:04}-{:02}-{:02}",
+        future_date.year(),
+        future_date.month(),
+        future_date.day()
+    );
+    let time = "12:00".to_string();
+    {
+        let modal = &mut harness.state_mut().custom_snooze_modal;
+        modal.date_input = date.clone();
+        modal.time_input = time.clone();
+    }
+    harness.run();
+    let expected =
+        shipdeck::snooze::resolve_custom_date_time(&date, &time, &jiff::ZonedDateTime::now())
+            .expect("future noon date/time should resolve");
+    harness.get_by_label("Snooze").click();
+    harness.run_steps(2);
+
+    assert!(!harness.state().custom_snooze_modal.is_open());
+    let mission = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap();
+    assert_eq!(
+        mission.snoozed_until,
+        Some(expected),
+        "Date & time submission should update snoozed_until"
+    );
+    assert_ne!(
+        mission.snoozed_until,
+        Some(duration_until),
+        "A second snooze should replace the previous wake time"
+    );
+    harness.check_accessibility();
+}
+
+#[test]
+fn expired_snooze_auto_wakes_on_frame() {
+    let tmp = TempDir::new("snooze_expired_auto_wake");
+    let mut harness = new_test_harness(&tmp);
+    harness.run();
+
+    let mission_id = harness.state().data.missions[1].id;
+    let past = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 60)
+        .expect("past timestamp");
+    {
+        let mission = harness
+            .state_mut()
+            .data
+            .missions
+            .iter_mut()
+            .find(|m| m.id == mission_id)
+            .unwrap();
+        mission.snoozed_until = Some(past);
+    }
+    harness.run();
+
+    let mission = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == mission_id)
+        .unwrap();
+    assert!(
+        mission.snoozed_until.is_none(),
+        "Expired snoozes should wake automatically on the next frame"
+    );
+    assert!(
+        harness
+            .query_by_label(
+                "Mission: Accessible auth modal & keyboard focus trap (pulse-web-app, Active)"
+            )
+            .is_some(),
+        "Auto-woken mission should be visible in the Active list"
+    );
+    harness.check_accessibility();
+}

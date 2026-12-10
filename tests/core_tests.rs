@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-use jiff::{Timestamp, ZonedDateTime, civil::Date};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use uuid::Uuid;
 
 use shipdeck::compiler::{
@@ -17,6 +18,11 @@ use shipdeck::model::{
 use shipdeck::presets::{focus_chips_catalog, seed_initial_data, starter_templates_catalog};
 use shipdeck::repo_inspect::{inspect_git_workspace, inspect_local_repo};
 use shipdeck::report_cli::run_report_command;
+use shipdeck::snooze::{
+    DurationUnit, default_custom_date_time, format_snoozed_until_phrase, format_wake_summary,
+    indefinite_snooze_until, is_indefinite_snooze, pick_snooze_preset, resolve_custom_date_time,
+    resolve_custom_duration, resolve_snooze_presets, snooze_wake_label,
+};
 use shipdeck::storage::mission_writer::mission_filename;
 use shipdeck::storage::{
     AppData, StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
@@ -1741,4 +1747,256 @@ fn unhobbled_final_prompt_avoids_boosters_rituals_and_mandatory_delegation() {
     );
     assert!(!auto.mission_md.contains("## Execution Waves"));
     assert!(!auto.mission_md.contains("## Final Output Contract"));
+}
+
+fn utc_zoned(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+    jiff::civil::date(year, month, day)
+        .at(hour, minute, 0, 0)
+        .to_zoned_datetime(TimeZone::UTC)
+        .expect("valid UTC zoned datetime")
+}
+
+#[test]
+fn legacy_missions_toml_without_snooze_field_loads_cleanly() {
+    let tmp = TempDir::new("legacy_missions_snooze");
+    let storage = StorageManager::with_root(&tmp.path);
+    let legacy_id = Uuid::new_v4();
+    let legacy_toml = format!(
+        r##"schema_version = 1
+
+[data]
+items = [
+  {{ id = "{legacy_id}", title = "Legacy Mission", pr_ref = "#7", branch = "feat/legacy", base_branch = "main", status = "Queued", active_chip_ids = [], disabled_step_ids = [], extra_checks = [], dispatch_style = "Concise", autonomy = "Guided", mode = "Normal", notes = "", created_at = "2026-11-25T18:00:00Z" }}
+]
+"##
+    );
+    fs::write(storage.missions_index_path(), legacy_toml).expect("write legacy missions.toml");
+
+    let loaded = storage.load_missions().expect("load legacy missions");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].id, legacy_id);
+    assert_eq!(loaded[0].snoozed_until, None);
+    assert!(!loaded[0].is_snoozed_at(Timestamp::now()));
+}
+
+#[test]
+fn mission_snooze_persists_round_trip() {
+    let tmp = TempDir::new("mission_snooze_round_trip");
+    let storage = StorageManager::with_root(&tmp.path);
+    let until: Timestamp = "2026-12-14T09:00:00Z".parse().unwrap();
+    let mission = Mission {
+        id: Uuid::new_v4(),
+        title: "Snoozed Mission".to_string(),
+        status: MissionStatus::Queued,
+        snoozed_until: Some(until),
+        ..Default::default()
+    };
+
+    storage
+        .save_missions(std::slice::from_ref(&mission))
+        .expect("save snoozed mission");
+    let loaded = storage.load_missions().expect("reload snoozed mission");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0], mission);
+    assert_eq!(loaded[0].snoozed_until, Some(until));
+    let just_before = Timestamp::from_second(until.as_second() - 1).unwrap();
+    assert!(loaded[0].is_snoozed_at(just_before));
+
+    assert_eq!(mission.duplicated(&[]).snoozed_until, None);
+    assert_eq!(mission.next_pass(2, mission.id).snoozed_until, None);
+
+    let report = AgentReport {
+        id: Uuid::new_v4(),
+        created_at: Timestamp::now(),
+        agent: "Verifier".to_string(),
+        verdict: ReportVerdict::Approve,
+        summary: "Looks good".to_string(),
+        findings: Vec::new(),
+    };
+    let follow_up = mission.next_pass_from_report(&report, 2, mission.id);
+    assert_eq!(follow_up.snoozed_until, None);
+}
+
+#[test]
+fn snooze_presets_resolve_sort_dedupe_and_skip_past_evening() {
+    // Thursday 2026-12-10, 09:00 UTC.
+    let morning = utc_zoned(2026, 12, 10, 9, 0);
+    let presets = resolve_snooze_presets(&morning);
+    let labels: Vec<&str> = presets.iter().map(|preset| preset.label.as_str()).collect();
+    assert!(labels.contains(&"This evening"));
+    assert_eq!(presets.last().map(|p| p.label.as_str()), Some("Indefinitely"));
+    assert!(is_indefinite_snooze(
+        presets.last().expect("indefinite preset").snoozed_until
+    ));
+
+    let finite: Vec<_> = presets
+        .iter()
+        .filter(|preset| !is_indefinite_snooze(preset.snoozed_until))
+        .collect();
+    for pair in finite.windows(2) {
+        assert!(
+            pair[0].snoozed_until <= pair[1].snoozed_until,
+            "finite presets should be sorted soonest-first"
+        );
+    }
+    let minutes: HashSet<i64> = finite
+        .iter()
+        .map(|preset| preset.snoozed_until.as_second().div_euclid(60))
+        .collect();
+    assert_eq!(
+        minutes.len(),
+        finite.len(),
+        "presets should be deduplicated by wake minute"
+    );
+
+    let hour = presets
+        .iter()
+        .find(|preset| preset.id == "after:60")
+        .expect("one hour preset");
+    assert_eq!(hour.when_label, "10:00 AM");
+    let evening = presets
+        .iter()
+        .find(|preset| preset.id == "at:today:18:00")
+        .expect("evening preset");
+    assert_eq!(evening.when_label, "6:00 PM");
+    let tomorrow = presets
+        .iter()
+        .find(|preset| preset.id == "at:tomorrow:09:00")
+        .expect("tomorrow preset");
+    assert_eq!(tomorrow.when_label, "9:00 AM");
+    let monday = presets
+        .iter()
+        .find(|preset| preset.id == "at:monday:09:00")
+        .expect("monday preset");
+    assert_eq!(monday.label, "Next week");
+    assert_eq!(monday.when_label, "Mon 9:00 AM");
+
+    // After 18:00 local the evening preset is omitted.
+    let evening_now = utc_zoned(2026, 12, 10, 19, 0);
+    let evening_presets = resolve_snooze_presets(&evening_now);
+    assert!(
+        !evening_presets
+            .iter()
+            .any(|preset| preset.id == "at:today:18:00")
+    );
+
+    // Sunday: tomorrow (Monday 09:00) and the next-Monday preset collapse.
+    let sunday = utc_zoned(2026, 12, 13, 9, 0);
+    let sunday_presets = resolve_snooze_presets(&sunday);
+    let tomorrow_count = sunday_presets
+        .iter()
+        .filter(|preset| preset.label == "Tomorrow")
+        .count();
+    assert_eq!(tomorrow_count, 1);
+    let sunday_minutes: HashSet<i64> = sunday_presets
+        .iter()
+        .filter(|preset| !is_indefinite_snooze(preset.snoozed_until))
+        .map(|preset| preset.snoozed_until.as_second().div_euclid(60))
+        .collect();
+    assert_eq!(
+        sunday_minutes.len(),
+        sunday_presets.len() - 1,
+        "Sunday presets should not duplicate wake minutes"
+    );
+    assert_eq!(
+        sunday_presets.last().map(|p| p.label.as_str()),
+        Some("Indefinitely")
+    );
+}
+
+#[test]
+fn custom_snooze_resolution_validates_date_time_and_duration() {
+    let now = utc_zoned(2026, 12, 10, 9, 0);
+    let now_ts = now.timestamp();
+
+    let wake = resolve_custom_date_time("2026-12-14", "14:30", &now).expect("valid date/time");
+    assert_eq!(
+        format_wake_summary(wake, &now),
+        "Mon, Dec 14 at 2:30 PM"
+    );
+    assert_eq!(
+        format_snoozed_until_phrase(wake, &now),
+        "Snoozed until Mon, Dec 14 at 2:30 PM"
+    );
+    assert_eq!(
+        format_snoozed_until_phrase(indefinite_snooze_until(), &now),
+        "Snoozed indefinitely"
+    );
+    let wake_12h =
+        resolve_custom_date_time("2026-12-14", "2:30 PM", &now).expect("valid 12h time");
+    assert_eq!(wake, wake_12h);
+
+    assert!(resolve_custom_date_time("2026-02-30", "10:00", &now).is_err());
+    assert!(resolve_custom_date_time("2026-12-14", "25:00", &now).is_err());
+    assert!(resolve_custom_date_time("2026-12-14", "10:75", &now).is_err());
+    assert!(resolve_custom_date_time("2026-12-09", "10:00", &now).is_err());
+
+    let plus_45 = resolve_custom_duration("45", DurationUnit::Minutes, now_ts)
+        .expect("45 minutes");
+    assert_eq!(plus_45.as_second(), now_ts.as_second() + 45 * 60);
+    let plus_2h = resolve_custom_duration("2", DurationUnit::Hours, now_ts).expect("2 hours");
+    assert_eq!(plus_2h.as_second(), now_ts.as_second() + 2 * 3600);
+    let plus_3d = resolve_custom_duration("3", DurationUnit::Days, now_ts).expect("3 days");
+    assert_eq!(plus_3d.as_second(), now_ts.as_second() + 3 * 86_400);
+    assert!(resolve_custom_duration("0", DurationUnit::Minutes, now_ts).is_err());
+    assert!(resolve_custom_duration("-1", DurationUnit::Hours, now_ts).is_err());
+    assert!(resolve_custom_duration("abc", DurationUnit::Days, now_ts).is_err());
+
+    assert_eq!(
+        snooze_wake_label(
+            Timestamp::from_second(now_ts.as_second() + 45 * 60).unwrap(),
+            now_ts
+        ),
+        "45m"
+    );
+    assert_eq!(
+        snooze_wake_label(
+            Timestamp::from_second(now_ts.as_second() + 2 * 3600).unwrap(),
+            now_ts
+        ),
+        "2h"
+    );
+    assert_eq!(
+        snooze_wake_label(
+            Timestamp::from_second(now_ts.as_second() + 3 * 86_400).unwrap(),
+            now_ts
+        ),
+        "3d"
+    );
+    assert_eq!(
+        snooze_wake_label(indefinite_snooze_until(), now_ts),
+        "∞"
+    );
+    assert_eq!(snooze_wake_label(now_ts, now_ts), "now");
+
+    let presets = resolve_snooze_presets(&now);
+    let one_hour = presets
+        .iter()
+        .find(|preset| preset.id == "after:60")
+        .expect("one hour preset");
+    let click = Timestamp::from_second(now_ts.as_second() + 600).unwrap();
+    assert_eq!(
+        pick_snooze_preset(one_hour, click)
+            .expect("duration preset always resolves")
+            .as_second(),
+        click.as_second() + 3600
+    );
+    let evening = presets
+        .iter()
+        .find(|preset| preset.id == "at:today:18:00")
+        .expect("evening preset");
+    let after_evening = utc_zoned(2026, 12, 10, 20, 0).timestamp();
+    assert!(pick_snooze_preset(evening, after_evening).is_none());
+    let indefinite = presets
+        .iter()
+        .find(|preset| preset.id == "indefinite")
+        .expect("indefinite preset");
+    assert_eq!(
+        pick_snooze_preset(indefinite, now_ts),
+        Some(indefinite_snooze_until())
+    );
+
+    let (date, time) = default_custom_date_time(&now);
+    assert_eq!(date, "2026-12-10");
+    assert_eq!(time, "10:00");
 }
