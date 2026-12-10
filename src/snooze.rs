@@ -16,10 +16,11 @@ use jiff::{
 /// Maximum snooze duration accepted by the custom duration picker (100 years).
 const MAX_CUSTOM_DURATION_SECONDS: i64 = 100 * 365 * 24 * 60 * 60;
 
-/// Sentinel timestamp used for indefinite snoozes (`9999-12-31T23:59:59Z`).
+/// Sentinel timestamp used for indefinite snoozes (`9999-01-01T00:00:00Z`),
+/// chosen comfortably inside `jiff::Timestamp::MAX` across all time zones.
 pub fn indefinite_snooze_until() -> Timestamp {
-    jiff::civil::date(9999, 12, 31)
-        .at(23, 59, 59, 0)
+    jiff::civil::date(9999, 1, 1)
+        .at(0, 0, 0, 0)
         .to_zoned_datetime(TimeZone::UTC)
         .expect("the indefinite snooze sentinel is always a valid UTC instant")
         .timestamp()
