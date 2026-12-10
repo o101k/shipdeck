@@ -139,7 +139,7 @@ pub fn snooze_wake_label(until: Timestamp, now: Timestamp) -> String {
     if until <= now {
         return "now".to_string();
     }
-    let minutes = (until.as_second().div_euclid(60) - now.as_second().div_euclid(60)).max(1);
+    let minutes = (until.as_second().div_euclid(60) - now.as_second().div_euclid(60)).max(1) as u64;
     if minutes < 60 {
         format!("{minutes}m")
     } else if minutes < 24 * 60 {
