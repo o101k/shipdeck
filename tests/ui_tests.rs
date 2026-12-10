@@ -4594,3 +4594,29 @@ fn attach_local_repo_worktree_picker_sidebar_badge_and_prompt() {
     );
     harness.check_accessibility();
 }
+
+#[test]
+fn scrolling_stops_at_content_edges_without_rubber_banding() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let ctx = egui::Context::default();
+        shipdeck::ui::theme::apply_theme(&ctx, mode);
+
+        let egui_theme = match mode {
+            ThemeMode::Dark => egui::Theme::Dark,
+            ThemeMode::Light => egui::Theme::Light,
+        };
+        let style = ctx.style_of(egui_theme);
+
+        // Overscroll stretch + spring-back must stay off so scrolling stops
+        // hard at the first/last item instead of "keeping going" past the end.
+        assert!(
+            !style.spacing.scroll.kinetic.rubber_band,
+            "{mode:?}: rubber-banding must be disabled app-wide"
+        );
+        // Touch-drag releases coast briefly (`UIScrollView` `.fast` ≈ 0.1 s,
+        // `.normal` ≈ 0.5 s): keep the glide short and controlled.
+        assert_eq!(style.spacing.scroll.kinetic.decay_time, 0.25);
+        // The overlay scrollbar itself must stay in place.
+        assert_eq!(style.spacing.scroll.bar_width, 7.0);
+    }
+}
