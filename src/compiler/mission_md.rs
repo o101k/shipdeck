@@ -129,7 +129,7 @@ pub fn render_mission_markdown(
             out.push('\n');
         }
         out.push_str("### From Previous Passes (Already Covered — Keep Intact)\n\n");
-        for check in active_carried {
+        for check in &active_carried {
             let verify_prefix = if check.disposition == CarriedDisposition::VerifyFix {
                 "[Verify Fix] "
             } else {
