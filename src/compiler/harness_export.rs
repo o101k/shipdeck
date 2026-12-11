@@ -110,7 +110,7 @@ fn slugify(value: &str) -> String {
 }
 
 fn yaml_quote(value: &str) -> String {
-    let single_line = value.replace('\r', " ").replace('\n', " ");
+    let single_line = value.replace(['\r', '\n'], " ");
     format!(
         "\"{}\"",
         single_line.replace('\\', "\\\\").replace('"', "\\\"")

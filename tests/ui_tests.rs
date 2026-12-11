@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use uuid::Uuid;
 
 use shipdeck::app::{ActiveApp, MainView};
@@ -351,7 +351,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
     let mission = harness.state().data.missions[0].clone();
     harness.state_mut().left_rail_state.open_menu_at_cursor(
         mission.id,
-        egui::Id::new("test-menu-trigger"),
+        egui::Id::unique("test-menu-trigger"),
         egui::pos2(300.0, 300.0),
     );
     harness.run();
@@ -373,7 +373,7 @@ fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs(
     harness.state_mut().selected_mission_id = Some(fast_id);
     harness.state_mut().left_rail_state.open_menu_at_cursor(
         fast_id,
-        egui::Id::new("fast-test-menu-trigger"),
+        egui::Id::unique("fast-test-menu-trigger"),
         egui::pos2(300.0, 300.0),
     );
     harness.run();
@@ -429,7 +429,7 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
     let mission = harness.state().data.missions[0].clone();
     harness.state_mut().left_rail_state.open_menu_at_cursor(
         mission.id,
-        egui::Id::new("test-menu-trigger"),
+        egui::Id::unique("test-menu-trigger"),
         egui::pos2(300.0, 300.0),
     );
     harness.run();
@@ -441,7 +441,7 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
     harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
     harness.state_mut().left_rail_state.open_menu_at_cursor(
         mission.id,
-        egui::Id::new("test-menu-trigger"),
+        egui::Id::unique("test-menu-trigger"),
         egui::pos2(300.0, 300.0),
     );
     harness.run();
