@@ -414,18 +414,20 @@ pub fn searchable_scroll_area<R>(
         d.get_temp_mut_or_default::<Vec<&'static str>>(temp_id("parent_stack")).pop();
     });
 
+    let end_idx = paint_index(&ctx, layer_id);
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Vec<ScrollRecord>>(temp_id("registry")).push(ScrollRecord {
-            key,
-            parent,
-            layer_id,
-            start_idx,
-            end_idx: paint_index(&ctx, layer_id),
-            viewport: out.inner_rect,
-            content_origin,
-            content_size: out.content_size,
-            vertical: axis == FindAxis::Vertical,
-        });
+        d.get_temp_mut_or_default::<Vec<ScrollRecord>>(temp_id("registry"))
+            .push(ScrollRecord {
+                key,
+                parent,
+                layer_id,
+                start_idx,
+                end_idx,
+                viewport: out.inner_rect,
+                content_origin,
+                content_size: out.content_size,
+                vertical: axis == FindAxis::Vertical,
+            });
     });
 
     out
@@ -433,12 +435,11 @@ pub fn searchable_scroll_area<R>(
 
 fn take_pending_scroll(ctx: &Context, key: &str) -> Option<PendingScrollTarget> {
     ctx.data_mut(|d| {
-        d.get_temp::<PendingScrollTarget>(temp_id("pending_scroll"))
-            .filter(|pending| pending.scroll_key == key)
-            .map(|pending| {
-                d.remove_temp::<PendingScrollTarget>(temp_id("pending_scroll"));
-                pending
-            })
+        let pending = d
+            .get_temp::<PendingScrollTarget>(temp_id("pending_scroll"))
+            .filter(|pending| pending.scroll_key == key)?;
+        d.remove_temp::<PendingScrollTarget>(temp_id("pending_scroll"));
+        Some(pending)
     })
 }
 
