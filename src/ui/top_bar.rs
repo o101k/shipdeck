@@ -9,7 +9,7 @@ use crate::model::ThemeMode;
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_color, anim_f32,
     anim_rect, click_pulse, motion_enabled, paint_elevated_glow,
-    paint_pulsing_status_dot, paint_sheen_sweep, pulse_wave,
+    paint_pulsing_status_dot, paint_sheen_sweep,
 };
 use super::theme::{ThemeTokens, blend_color, color_with_alpha, lighten_color, semibold_family};
 use super::widgets::{
@@ -204,8 +204,12 @@ pub fn render_top_bar(
                     );
                     let sprint_accent =
                         blend_color(tokens.accent_sky, tokens.accent_amber, running_t);
+                    // Gentle time-based breathing glow. Deliberately schedules no repaints: it
+                    // advances on the app's existing ~4Hz sprint countdown ticks instead of
+                    // forcing a continuous 60 FPS repaint loop while a sprint is running.
                     let breathe = if sprint_running && motion_enabled(ui.ctx()) {
-                        0.5 + 0.5 * (pulse_wave(ui.ctx(), 2.0) * std::f32::consts::TAU).sin()
+                        let phase = (ui.ctx().input(|i| i.time) % 2.0) * std::f64::consts::PI;
+                        0.5 + 0.5 * phase.sin() as f32
                     } else {
                         0.0
                     };

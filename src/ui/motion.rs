@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use egui::emath::TSTransform;
 use egui::epaint::RectShape;
 use egui::{
@@ -212,6 +210,18 @@ pub fn reset_anim_rect(ctx: &egui::Context, id: Id) {
     ctx.data_mut(|d| d.remove::<EasedRectState>(id));
 }
 
+/// Removes the `anim_f32` state stored under `id` so transient widgets (e.g. expired toasts)
+/// never pin their easing state in `ctx.data`. No-op when nothing is stored.
+pub fn remove_anim_f32(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<EasedF32State>(id));
+}
+
+/// Removes the `entrance_progress` state stored under `id` so the next call replays its
+/// entrance and so cleared widgets never leak per-trigger entries in `ctx.data`.
+pub fn remove_entrance_progress(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<EntranceState>(id));
+}
+
 #[inline]
 pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     let t = t.clamp(0.0, 1.0);
@@ -404,17 +414,6 @@ pub fn shake_offset_x(ctx: &egui::Context, id: Id, trigger_count: u64) -> f32 {
     (u * 3.0 * std::f32::consts::TAU).sin() * decay * 5.0
 }
 
-/// Smooth looping `0.0..1.0` phase for subtle live ambient indicators (pulsing status dots).
-/// Only schedules gentle 60fps repaints while `motion_enabled(ctx)` is true.
-pub fn pulse_wave(ctx: &egui::Context, period_secs: f32) -> f32 {
-    if !motion_enabled(ctx) || period_secs <= 0.0 {
-        return 0.0;
-    }
-    ctx.request_repaint_after(Duration::from_millis(16));
-    let now = ctx.input(|i| i.time);
-    ((now % f64::from(period_secs)) / f64::from(period_secs)) as f32
-}
-
 /// Renders an animated slide + opacity entrance without affecting hit-testing or AccessKit rects.
 /// Always uses a consistent child `Ui` scope so widget IDs and keyboard focus never shift
 /// when the transition finishes.
@@ -591,30 +590,26 @@ pub fn paint_sheen_sweep(
     );
 }
 
-/// Paints a crisp status dot with an optional soft radar-pulse halo when `pulse_active` is true.
+/// Paints a crisp status dot with an optional static ambient halo when `show_halo` is true.
+///
+/// The halo is a fixed concentric composition (soft translucent fill + subtle outer ring), so it
+/// never schedules repaints: an idle view with live/current indicators stays at zero FPS.
 pub fn paint_pulsing_status_dot(
     ui: &Ui,
     center: Pos2,
     radius: f32,
     color: Color32,
-    pulse_active: bool,
+    show_halo: bool,
 ) {
     let painter = ui.painter();
-    if pulse_active && motion_enabled(ui.ctx()) {
-        let phase = pulse_wave(ui.ctx(), 1.9);
-        let eased = ease_out_cubic(phase);
-        let halo_r = radius + eased * 4.8;
-        let halo_alpha = ((1.0 - eased) * 125.0).round() as u8;
-        if halo_alpha > 0 {
-            painter.circle_stroke(
-                center,
-                halo_r,
-                Stroke::new(1.25, color_with_alpha(color, halo_alpha)),
-            );
-        }
-        let breathe = 0.5 + 0.5 * (phase * std::f32::consts::TAU).sin();
-        let glow_alpha = (28.0 + 26.0 * breathe).round() as u8;
-        painter.circle_filled(center, radius + 1.8, color_with_alpha(color, glow_alpha));
+    if show_halo {
+        painter.circle_filled(center, radius + 3.6, color_with_alpha(color, 30));
+        painter.circle_filled(center, radius + 1.6, color_with_alpha(color, 64));
+        painter.circle_stroke(
+            center,
+            radius + 3.6,
+            Stroke::new(1.0, color_with_alpha(color, 110)),
+        );
     }
     painter.circle_filled(center, radius, color);
 }

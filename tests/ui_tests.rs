@@ -511,15 +511,58 @@ fn focus_timer_syncs_with_menu_bar_and_handles_menu_bar_commands() {
 
 #[test]
 fn unified_svg_arrow_and_chevron_icons_load_and_orient_cleanly() {
-    use shipdeck::ui::icon::{ARROW_SVG_URI, CHEVRON_SVG_URI, Direction, UiIcon};
+    use shipdeck::ui::icon::{Direction, UiIcon};
     use std::f32::consts::{FRAC_PI_2, PI};
 
-    assert_eq!(UiIcon::arrow_up().uri(), ARROW_SVG_URI);
+    // Orientation / rotation angles.
     assert_eq!(UiIcon::arrow_right().rotation_radians(), FRAC_PI_2);
     assert_eq!(UiIcon::Arrow(Direction::Left).rotation_radians(), -FRAC_PI_2);
     assert_eq!(UiIcon::arrow_down().rotation_radians(), PI);
-    assert_eq!(UiIcon::chevron_down().uri(), CHEVRON_SVG_URI);
     assert_eq!(UiIcon::chevron_up().rotation_radians(), PI);
+    assert_eq!(UiIcon::chevron_animated(0.5).rotation_radians(), 0.5 * PI);
+    assert_eq!(UiIcon::chevron_animated(0.25).rotation_radians(), 0.25 * PI);
+
+    // Painting the icons emits crisp vector shapes with zero image loaders/textures.
+    let ctx = egui::Context::default();
+    let glyph = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(16.0, 16.0));
+    let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for icon in [
+            UiIcon::arrow_up(),
+            UiIcon::arrow_down(),
+            UiIcon::arrow_left(),
+            UiIcon::arrow_right(),
+            UiIcon::chevron_down(),
+            UiIcon::chevron_up(),
+            UiIcon::chevron_animated(0.25),
+        ] {
+            icon.paint_at(ui, glyph, egui::Color32::WHITE);
+        }
+    });
+
+    assert!(!full.shapes.is_empty());
+    let line_segments = full
+        .shapes
+        .iter()
+        .filter(|clipped| matches!(clipped.shape, egui::Shape::LineSegment { .. }))
+        .count();
+    let paths = full
+        .shapes
+        .iter()
+        .filter(|clipped| matches!(clipped.shape, egui::Shape::Path(_)))
+        .count();
+    assert!(line_segments >= 4, "arrows should draw shafts: {line_segments}");
+    assert!(paths >= 7, "icons should draw polylines: {paths}");
+    assert!(
+        full.shapes
+            .iter()
+            .all(|clipped| !matches!(clipped.shape, egui::Shape::Mesh(_))),
+        "vector icons must not rasterize to textured meshes"
+    );
+
+    // Only the egui font-atlas placeholder texture is allocated: zero per-icon image textures.
+    assert_eq!(ctx.tex_manager().read().num_allocated(), 1);
+
+    full.textures_delta.clear();
 }
 
 #[test]

@@ -1,28 +1,9 @@
-use std::borrow::Cow;
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-/// Unique byte URI for the bundled directional arrow SVG (`assets/icons/arrow.svg`).
-pub const ARROW_SVG_URI: &str = "bytes://shipdeck/icons/arrow.svg";
-/// Unique byte URI for the bundled disclosure chevron SVG (`assets/icons/chevron.svg`).
-pub const CHEVRON_SVG_URI: &str = "bytes://shipdeck/icons/chevron.svg";
-
-const ARROW_SVG_BYTES: &[u8] = include_bytes!("../../assets/icons/arrow.svg");
-const CHEVRON_SVG_BYTES: &[u8] = include_bytes!("../../assets/icons/chevron.svg");
-
-/// Ensures `egui_extras` SVG image loaders are installed on `ctx` once.
-pub fn ensure_svg_loaders_installed(ctx: &egui::Context) {
-    let flag_id = egui::Id::unique("shipdeck_svg_loaders_installed");
-    let installed = ctx.data(|d| d.get_temp::<bool>(flag_id).unwrap_or(false));
-    if !installed {
-        egui_extras::install_image_loaders(ctx);
-        ctx.data_mut(|d| d.insert_temp(flag_id, true));
-    }
-}
-
-/// Cardinal orientation for the unified directional arrow SVG.
+/// Cardinal orientation for the directional arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
     Up,
@@ -31,12 +12,12 @@ pub enum Direction {
     Right,
 }
 
-/// Vector SVG icons used across ShipDeck UI controls.
+/// Vector icons used across ShipDeck UI controls, drawn natively on `egui::Painter`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiIcon {
-    /// Single arrow SVG (`arrow.svg`, pointing Up by default), rotated/flipped by direction.
+    /// Single arrow (pointing Up by default), rotated by direction.
     Arrow(Direction),
-    /// Single chevron SVG (`chevron.svg`, pointing Down by default), flipped `0..PI` as `open_progress` goes `0..1`.
+    /// Single chevron (pointing Down by default), rotated `0..PI` as `open_progress` goes `0..1`.
     Chevron { open_progress: f32 },
 }
 
@@ -75,24 +56,6 @@ impl UiIcon {
         Self::Chevron { open_progress }
     }
 
-    pub const fn uri(self) -> &'static str {
-        match self {
-            Self::Arrow(_) => ARROW_SVG_URI,
-            Self::Chevron { .. } => CHEVRON_SVG_URI,
-        }
-    }
-
-    pub fn source(self) -> egui::ImageSource<'static> {
-        let (uri, bytes) = match self {
-            Self::Arrow(_) => (ARROW_SVG_URI, ARROW_SVG_BYTES),
-            Self::Chevron { .. } => (CHEVRON_SVG_URI, CHEVRON_SVG_BYTES),
-        };
-        egui::ImageSource::Bytes {
-            uri: Cow::Borrowed(uri),
-            bytes: egui::load::Bytes::Static(bytes),
-        }
-    }
-
     pub fn rotation_radians(self) -> f32 {
         match self {
             Self::Arrow(Direction::Up) => 0.0,
@@ -103,20 +66,59 @@ impl UiIcon {
         }
     }
 
-    /// Rasterizes and paints the tinted SVG icon inside `rect`.
+    /// Draws the tinted vector icon inside `rect` directly on `ui.painter()`.
+    ///
+    /// The icon geometry lives in a local `[0..16] x [0..16]` coordinate space centered at
+    /// `(8, 8)`; it is scaled to `rect` and rotated around `rect.center()` by
+    /// [`Self::rotation_radians`] with no rasterization, image loaders, or textures.
     pub fn paint_at(self, ui: &egui::Ui, rect: egui::Rect, tint: egui::Color32) {
         if rect.width() <= 0.5 || rect.height() <= 0.5 {
             return;
         }
-        ensure_svg_loaders_installed(ui.ctx());
-        let mut img = egui::Image::new(self.source())
-            .tint(tint)
-            .show_loading_spinner(false);
-        let angle = self.rotation_radians();
-        if angle.abs() > 1e-4 {
-            img = img.rotate(angle, egui::Vec2::splat(0.5));
+
+        let painter = ui.painter();
+        let scale = rect.width().min(rect.height()) / 16.0;
+        let center = rect.center();
+        let (sin_a, cos_a) = self.rotation_radians().sin_cos();
+
+        let map = |x: f32, y: f32| {
+            let dx = (x - 8.0) * scale;
+            let dy = (y - 8.0) * scale;
+            egui::pos2(
+                center.x + dx * cos_a - dy * sin_a,
+                center.y + dx * sin_a + dy * cos_a,
+            )
+        };
+
+        match self {
+            Self::Arrow(_) => {
+                let stroke_w = (1.75 * scale).clamp(1.1, 3.0);
+                let stroke = egui::Stroke::new(stroke_w, tint);
+                let cap_r = stroke_w * 0.5;
+                let shaft_base = map(8.0, 12.5);
+                let shaft_tip = map(8.0, 3.5);
+                painter.line_segment([shaft_base, shaft_tip], stroke);
+
+                let p_left = map(4.25, 7.25);
+                let p_right = map(11.75, 7.25);
+                painter.add(egui::Shape::line(vec![p_left, shaft_tip, p_right], stroke));
+                for pt in [shaft_base, p_left, shaft_tip, p_right] {
+                    painter.circle_filled(pt, cap_r, tint);
+                }
+            }
+            Self::Chevron { .. } => {
+                let stroke_w = (1.85 * scale).clamp(1.1, 3.0);
+                let stroke = egui::Stroke::new(stroke_w, tint);
+                let cap_r = stroke_w * 0.5;
+                let p_left = map(4.0, 6.0);
+                let p_tip = map(8.0, 10.0);
+                let p_right = map(12.0, 6.0);
+                painter.add(egui::Shape::line(vec![p_left, p_tip, p_right], stroke));
+                for pt in [p_left, p_tip, p_right] {
+                    painter.circle_filled(pt, cap_r, tint);
+                }
+            }
         }
-        img.paint_at(ui, rect);
     }
 }
 

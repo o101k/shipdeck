@@ -716,9 +716,12 @@ fn render_step1_repo(
         ui.add_space(12.0);
 
         let selected_repo_id = data.missions[m_idx].repo_id;
-        let repos_snapshot = data.repos.clone();
+        let repos_empty = data.repos.is_empty();
+        // The grid borrows `data.repos` in place (no per-frame `Vec<RepoProfile>` clone) and only
+        // records the clicked repo; the mission mutation happens after the borrow ends.
+        let mut clicked_repo_id: Option<Uuid> = None;
 
-        if repos_snapshot.is_empty() {
+        if repos_empty {
             ui.label(
                 RichText::new(
                     "No saved repos yet. Add one below, use Manage Repos, or click Next to skip — selecting a repo is optional.",
@@ -730,7 +733,7 @@ fn render_step1_repo(
         }
 
         // 2-column grid of clickable Repo Cards
-        for (pair_idx, pair) in repos_snapshot.chunks(2).enumerate() {
+        for (pair_idx, pair) in data.repos.chunks(2).enumerate() {
             ui.columns(2, |cols| {
                 for (col_idx, repo) in pair.iter().enumerate() {
                     let ui = &mut cols[col_idx];
@@ -799,46 +802,15 @@ fn render_step1_repo(
                         claim_form_entry_focus(ui, &card_resp);
                     }
                     if card_resp.clicked() {
-                        let mission = &mut data.missions[m_idx];
-                        let repo_changed = mission.repo_id != Some(repo.id);
-                        mission.repo_id = Some(repo.id);
-                        if mission.playbook_id.is_none() || repo_changed {
-                            mission.playbook_id = repo.default_playbook_id;
-                            if let Some(default_id) = repo.default_playbook_id
-                                && let Some(playbook) = data
-                                    .playbooks
-                                    .iter()
-                                    .find(|playbook| playbook.id == default_id)
-                            {
-                                mission.fresh_review = playbook.fresh_review;
-                            } else if repo_changed && repo.default_playbook_id.is_none() {
-                                mission.fresh_review = false;
-                            }
-                            state.reset_step2_editors();
-                        }
-                        let mut stay_for_worktree_choice = false;
-                        if let Some(saved_local) = &repo.local_path
-                            && mission.attached_repo_path.is_none()
-                            && saved_local.is_dir()
-                            && let Some(wt_count) = attach_local_folder_to_mission(
-                                mission,
-                                saved_local,
-                                state,
-                                tokens,
-                                actions,
-                            )
-                            && wt_count > 1
-                        {
-                            stay_for_worktree_choice = true;
-                        }
-                        actions.dirty = true;
-                        if !stay_for_worktree_choice {
-                            actions.next_step = Some(WizardStep::Step2Checks);
-                        }
+                        clicked_repo_id = Some(repo.id);
                     }
                 }
             });
             ui.add_space(8.0);
+        }
+
+        if let Some(repo_id) = clicked_repo_id {
+            apply_repo_card_selection(data, m_idx, repo_id, state, tokens, actions);
         }
 
         ui.add_space(6.0);
@@ -881,7 +853,7 @@ fn render_step1_repo(
                     .selected(state.add_repo_open)
                     .corner_radius(8),
                 );
-                if repos_snapshot.is_empty() {
+                if repos_empty {
                     claim_form_entry_focus(ui, &toggle_resp);
                 }
                 claim_focus_slot(ui, &toggle_resp, FOCUS_SLOT_ADD_REPO_TOGGLE);
@@ -1016,7 +988,7 @@ fn render_step1_repo(
 
         // Optional local folder attachment + worktree / current branch selector
         let saved_repo_local_hint = data.missions[m_idx].repo_id.and_then(|rid| {
-            repos_snapshot.iter().find(|r| r.id == rid).and_then(|r| {
+            data.repos.iter().find(|r| r.id == rid).and_then(|r| {
                 r.local_path
                     .clone()
                     .map(|p| (r.name.trim().to_string(), p))
@@ -1052,6 +1024,57 @@ fn render_step1_repo(
             });
         });
     });
+}
+
+/// Applies a Step 1 repo card click to mission `m_idx`: selects the repo, carries over its
+/// default playbook / fresh-review default, and attaches its saved local folder (read-only git
+/// inspection). Split out of the card loop so the loop can borrow `data.repos` in place.
+fn apply_repo_card_selection(
+    data: &mut AppData,
+    m_idx: usize,
+    repo_id: Uuid,
+    state: &mut WizardState,
+    tokens: &ThemeTokens,
+    actions: &mut WizardActions,
+) {
+    let Some(repo) = data.repos.iter().find(|r| r.id == repo_id) else {
+        return;
+    };
+    let Some(mission) = data.missions.get_mut(m_idx) else {
+        return;
+    };
+
+    let repo_changed = mission.repo_id != Some(repo.id);
+    mission.repo_id = Some(repo.id);
+    if mission.playbook_id.is_none() || repo_changed {
+        mission.playbook_id = repo.default_playbook_id;
+        if let Some(default_id) = repo.default_playbook_id
+            && let Some(playbook) = data
+                .playbooks
+                .iter()
+                .find(|playbook| playbook.id == default_id)
+        {
+            mission.fresh_review = playbook.fresh_review;
+        } else if repo_changed && repo.default_playbook_id.is_none() {
+            mission.fresh_review = false;
+        }
+        state.reset_step2_editors();
+    }
+
+    let mut stay_for_worktree_choice = false;
+    if let Some(saved_local) = &repo.local_path
+        && mission.attached_repo_path.is_none()
+        && saved_local.is_dir()
+        && let Some(wt_count) =
+            attach_local_folder_to_mission(mission, saved_local, state, tokens, actions)
+        && wt_count > 1
+    {
+        stay_for_worktree_choice = true;
+    }
+    actions.dirty = true;
+    if !stay_for_worktree_choice {
+        actions.next_step = Some(WizardStep::Step2Checks);
+    }
 }
 
 fn render_step1_fast_repo(
@@ -1765,7 +1788,8 @@ fn render_step2_checks(
         return;
     }
 
-    let playbooks = data.playbooks.clone();
+    // Borrow the playbooks in place; only the mission is mutated below.
+    let playbooks: &[Playbook] = &data.playbooks;
     let mission = &mut data.missions[m_idx];
     section_card(ui, tokens, |ui| {
         ui.label(
@@ -1846,7 +1870,7 @@ fn render_step2_checks(
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-            for playbook in &playbooks {
+            for playbook in playbooks {
                 let selected = mission.playbook_id == Some(playbook.id);
                 let playbook_name = if playbook.name.trim().is_empty() {
                     "Untitled Playbook"
@@ -1872,7 +1896,7 @@ fn render_step2_checks(
                 }
             }
         });
-        if let Some(playbook) = mission.resolve_playbook(&playbooks) {
+        if let Some(playbook) = mission.resolve_playbook(playbooks) {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 let checklist_count = playbook
@@ -1907,7 +1931,7 @@ fn render_step2_checks(
         render_scope_guardrails_section(ui, tokens, mission, state, actions);
 
         ui.add_space(12.0);
-        let lock_reason = step2_lock_reason(mission, &playbooks, &state.new_extra_check);
+        let lock_reason = step2_lock_reason(mission, playbooks, &state.new_extra_check);
         let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
@@ -1958,7 +1982,7 @@ fn render_step2_fast_checks(
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
-    let playbooks = data.playbooks.clone();
+    let playbooks: &[Playbook] = &data.playbooks;
     let mission = &mut data.missions[m_idx];
     section_card(ui, tokens, |ui| {
         ui.horizontal(|ui| {
@@ -1994,7 +2018,7 @@ fn render_step2_fast_checks(
         render_scope_guardrails_section(ui, tokens, mission, state, actions);
 
         ui.add_space(12.0);
-        let lock_reason = step2_lock_reason(mission, &playbooks, &state.new_extra_check);
+        let lock_reason = step2_lock_reason(mission, playbooks, &state.new_extra_check);
         let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
