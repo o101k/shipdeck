@@ -1,5 +1,6 @@
 use egui::{CornerRadius, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 
+use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
     InteractiveCardStyle, claim_form_entry_focus, handle_horizontal_group_arrows, interactive_card,
@@ -22,10 +23,14 @@ impl HomeActions {
 pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
     let mut actions = HomeActions::empty();
 
-    ScrollArea::vertical()
-        .id_salt("home_apps_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    searchable_scroll_area(
+        ScrollArea::vertical()
+            .id_salt("home_apps_scroll")
+            .auto_shrink([false, false]),
+        ui,
+        "home_apps_scroll",
+        FindAxis::Vertical,
+        |ui| {
             ui.add_space(10.0);
 
             // Header
@@ -134,7 +139,8 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
             });
 
             handle_horizontal_group_arrows(ui, &tile_items);
-        });
+        },
+    );
 
     actions
 }

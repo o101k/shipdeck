@@ -9,6 +9,7 @@ use crate::repo_inspect::inspect_local_repo;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade,
@@ -263,10 +264,14 @@ pub fn render_simple_repos(
         DURATION_FAST,
     );
 
-    ScrollArea::vertical()
-        .id_salt("simple_repos_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    searchable_scroll_area(
+        ScrollArea::vertical()
+            .id_salt("simple_repos_scroll")
+            .auto_shrink([false, false]),
+        ui,
+        "simple_repos_scroll",
+        FindAxis::Vertical,
+        |ui| {
             with_slide_fade(ui, repo_switch_t, egui::vec2(0.0, 8.0), |ui| {
             // ONE simple form for the selected repo
             section_card(ui, tokens, |ui| {
@@ -1567,7 +1572,8 @@ pub fn render_simple_repos(
                 );
             });
             });
-        });
+        },
+    );
 
     actions
 }

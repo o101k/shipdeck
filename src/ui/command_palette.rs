@@ -23,6 +23,7 @@ pub enum PaletteAction {
     GoToHome,
     GoToMissions,
     GoToPortsConfig,
+    FindInPage,
     NewPrReview,
     StartNextPass,
     DuplicateCurrentPr,
@@ -500,6 +501,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             title: "PortsConfig".to_string(),
             subtitle: "Ports".to_string(),
             action: PaletteAction::GoToPortsConfig,
+        },
+        PaletteEntry {
+            category: "ACTION",
+            title: "Find in Page".to_string(),
+            subtitle: shortcut_label("F"),
+            action: PaletteAction::FindInPage,
         },
         PaletteEntry {
             category: "ACTION",

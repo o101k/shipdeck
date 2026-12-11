@@ -16,6 +16,7 @@ use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, anim_bool, anim_color, anim_rect, animated_disclosure,
@@ -386,28 +387,34 @@ pub fn render_wizard(
     if step_changed {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
-    scroll.show(ui, |ui| {
-        with_slide_fade(ui, step_t, slide_offset, |ui| match step {
-            WizardStep::Step1Repo => {
-                render_step1_repo(ui, tokens, data, m_idx, state, &mut actions);
-            }
-            WizardStep::Step2Checks => {
-                render_step2_checks(ui, tokens, data, m_idx, chips_catalog, state, &mut actions);
-            }
-            WizardStep::Step3Copy => {
-                render_step3_copy(
-                    ui,
-                    tokens,
-                    data,
-                    m_idx,
-                    output_tab,
-                    compiled,
-                    state,
-                    &mut actions,
-                );
-            }
-        });
-    });
+    searchable_scroll_area(
+        scroll,
+        ui,
+        "wizard_center_scroll",
+        FindAxis::Vertical,
+        |ui| {
+            with_slide_fade(ui, step_t, slide_offset, |ui| match step {
+                WizardStep::Step1Repo => {
+                    render_step1_repo(ui, tokens, data, m_idx, state, &mut actions);
+                }
+                WizardStep::Step2Checks => {
+                    render_step2_checks(ui, tokens, data, m_idx, chips_catalog, state, &mut actions);
+                }
+                WizardStep::Step3Copy => {
+                    render_step3_copy(
+                        ui,
+                        tokens,
+                        data,
+                        m_idx,
+                        output_tab,
+                        compiled,
+                        state,
+                        &mut actions,
+                    );
+                }
+            });
+        },
+    );
 
     actions
 }
@@ -2682,12 +2689,16 @@ fn render_step3_copy(
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     with_slide_fade(ui, preview_t, egui::vec2(0.0, 5.0), |ui| {
-                        ScrollArea::vertical()
-                            .id_salt("wizard_step4_preview_scroll")
-                            .max_height(185.0)
-                            .min_scrolled_height(145.0)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                        searchable_scroll_area(
+                            ScrollArea::vertical()
+                                .id_salt("wizard_step4_preview_scroll")
+                                .max_height(185.0)
+                                .min_scrolled_height(145.0)
+                                .auto_shrink([false, false]),
+                            ui,
+                            "wizard_step4_preview_scroll",
+                            FindAxis::Vertical,
+                            |ui| {
                                 let mut preview_str: &str = match output_tab {
                                     OutputTab::OneLiner => &c.one_liner,
                                     OutputTab::FullPrompt => &c.full_prompt,
@@ -2700,7 +2711,8 @@ fn render_step3_copy(
                                         .frame(Frame::NONE),
                                 );
                                 enhance_standard_focus(ui, &preview_resp, 6, tokens);
-                            });
+                            },
+                        );
                     });
                 });
 

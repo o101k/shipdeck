@@ -6,6 +6,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, St
 
 use crate::ports::{KillPortError, KillPortOutcome, kill_port, parse_port};
 
+use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, entrance_progress, paint_pulsing_status_dot, shake_offset_x, with_slide_fade,
@@ -163,10 +164,14 @@ pub fn render_ports_config(
 
     ui.add_space(12.0);
 
-    ScrollArea::vertical()
-        .id_salt("ports_config_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    searchable_scroll_area(
+        ScrollArea::vertical()
+            .id_salt("ports_config_scroll")
+            .auto_shrink([false, false]),
+        ui,
+        "ports_config_scroll",
+        FindAxis::Vertical,
+        |ui| {
             // 1. Primary Kill Port card
             section_card(ui, tokens, |ui| {
                 ui.horizontal(|ui| {
@@ -415,7 +420,8 @@ pub fn render_ports_config(
                     }
                 });
             }
-        });
+        },
+    );
 
     actions
 }
