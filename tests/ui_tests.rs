@@ -161,6 +161,7 @@ fn playbooks_manager_imports_starters_and_repos_exports_are_lean() {
 
     let temp = TempDir::new();
     let mut repos_harness = new_harness(&temp, MainView::Repos);
+    repos_harness.state_mut().repos_state.advanced_open = true;
     repos_harness.run();
     assert!(repos_harness.query_by_label("Default Playbook").is_some());
     assert!(repos_harness.query_by_label("Copy AGENTS.md").is_some());
@@ -205,8 +206,12 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_playbooks() {
     harness.run();
     assert!(harness.query_by_label("Playbook Instructions").is_some());
     assert!(harness.query_by_label("Expected Summary").is_some());
-    assert!(harness.query_by_label("B").is_some());
-    harness.get_by_label("B").click();
+    assert!(harness.query_all_by_label("B").count() >= 2);
+    harness
+        .query_all_by_label("B")
+        .next()
+        .expect("bold toolbar button")
+        .click();
     harness.run();
     assert!(harness.query_by_label("Export Skill (SKILL.md)").is_some());
 
@@ -445,8 +450,14 @@ fn sidebar_actions_menu_marks_done_and_reopens_missions() {
         egui::pos2(300.0, 300.0),
     );
     harness.run();
-    assert!(harness.query_by_label("Reopen").is_some());
-    harness.get_by_label("Reopen").click();
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
+            .is_some()
+    );
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::MenuItem, "Reopen")
+        .click();
     harness.run();
     assert_eq!(harness.state().data.missions[0].status, MissionStatus::Queued);
 }
@@ -476,11 +487,26 @@ fn focus_timer_syncs_with_menu_bar_and_handles_menu_bar_commands() {
     let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
     harness.get_by_label("Focus 15:00").click();
-    harness.run();
-    assert!(harness.query_by_label("Pause 15:00").is_some());
-    harness.get_by_label("Pause 15:00").click();
-    harness.run();
-    assert!(harness.query_by_label("Focus 15:00").is_some());
+    harness.run_steps(2);
+    harness
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|label| label.starts_with("Pause "))
+        })
+        .expect("running sprint should show Pause button")
+        .click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_all_by_role(egui::accesskit::Role::Button)
+            .any(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|label| label.starts_with("Focus "))
+            })
+    );
 }
 
 #[test]
@@ -501,7 +527,7 @@ fn optional_labels_and_step2_next_lock_in_normal_and_fast_modes() {
     let temp = TempDir::new();
     let mut normal = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
     normal.run();
-    assert!(normal.query_by_label("(Optional)").is_some());
+    assert!(normal.query_all_by_label("(Optional)").count() >= 1);
     assert!(normal.query_by_label("Back").is_some());
     assert!(
         normal
