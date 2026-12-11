@@ -77,6 +77,11 @@ pub struct ShipDeckApp {
     return_wizard_step: Option<WizardStep>,
     pub output_tab: OutputTab,
     pub selected_mission_id: Option<Uuid>,
+    /// Compiled prompt for the selected mission, only while Missions → Step 3 (`3. Prompt`) is on
+    /// screen. Tracks `(mission_id, utc_day_index, compiled)` so midnight rollovers and data
+    /// mutations both refresh cleanly while avoiding per-frame recompilation or retention away
+    /// from Step 3.
+    cached_step3_compiled: Option<(Uuid, i64, CompiledMission)>,
     pub sidebar_filter: SidebarFilter,
     pub left_rail_state: LeftRailState,
     pub wizard_state: WizardState,
@@ -185,6 +190,7 @@ impl ShipDeckApp {
             return_wizard_step: None,
             output_tab: OutputTab::OneLiner,
             selected_mission_id,
+            cached_step3_compiled: None,
             sidebar_filter: initial_sidebar_filter,
             left_rail_state,
             wizard_state: WizardState::default(),
@@ -279,6 +285,49 @@ impl ShipDeckApp {
             &missions_dir,
             Timestamp::now(),
         ))
+    }
+
+    /// True while Missions → Step 3 (`3. Prompt`) is the active view.
+    fn is_on_step3(&self) -> bool {
+        self.active_app == ActiveApp::Missions
+            && self.main_view == MainView::Wizard(WizardStep::Step3Copy)
+    }
+
+    /// Ensures the Step 3 preview uses an up-to-date compiled prompt without recompiling it on
+    /// every frame. The cache lives only while Missions → `Step3Copy` is the active view and is
+    /// rebuilt whenever the selected mission changes, the UTC date rolls over, or any data
+    /// mutation flagged `dirty`.
+    fn sync_step3_compiled_cache(&mut self) {
+        if !self.is_on_step3() {
+            self.cached_step3_compiled = None;
+            return;
+        }
+
+        let today_utc_day = Timestamp::now().as_second().div_euclid(86_400);
+        let cache_matches = self
+            .cached_step3_compiled
+            .as_ref()
+            .is_some_and(|(id, day, _)| {
+                Some(*id) == self.selected_mission_id && *day == today_utc_day
+            });
+        if self.dirty || !cache_matches {
+            self.cached_step3_compiled = self
+                .selected_mission_id
+                .zip(self.compiled_selected())
+                .map(|(id, compiled)| (id, today_utc_day, compiled));
+        }
+    }
+
+    /// Releases the compiled prompt strings as soon as the user leaves Step 3 (other steps,
+    /// Repos, Playbooks, Apps, PortsConfig), so they are never retained while out of view.
+    /// Also drops them when something mutated app data this frame and requests one repaint so
+    /// an in-view Step 3 edit refreshes immediately on the next pass.
+    fn invalidate_step3_compiled_cache(&mut self, ctx: &egui::Context) {
+        if !self.is_on_step3() {
+            self.cached_step3_compiled = None;
+        } else if self.dirty && self.cached_step3_compiled.take().is_some() {
+            ctx.request_repaint();
+        }
     }
 
     pub fn render_ui(&mut self, ctx: &egui::Context) {
@@ -469,11 +518,11 @@ impl ShipDeckApp {
                                 }
                                 ActiveApp::Missions => match self.main_view {
                                     MainView::Wizard(step) => {
-                                        let compiled = if step == WizardStep::Step3Copy {
-                                            self.compiled_selected()
-                                        } else {
-                                            None
-                                        };
+                                        self.sync_step3_compiled_cache();
+                                        let compiled = self
+                                            .cached_step3_compiled
+                                            .as_ref()
+                                            .map(|(_, _, cached)| cached);
                                         let w_actions = render_wizard(
                                             ui,
                                             &tokens,
@@ -482,8 +531,14 @@ impl ShipDeckApp {
                                             self.selected_mission_id,
                                             &self.chips_catalog,
                                             &mut self.output_tab,
-                                            compiled.as_ref(),
+                                            compiled,
                                             &mut self.wizard_state,
+                                        );
+                                        // Read everything the cached prompt is needed for before
+                                        // the `&mut self` action handlers below run.
+                                        let copy_path_text = compiled_path_text(
+                                            w_actions.copy_file_path,
+                                            compiled,
                                         );
                                         if w_actions.dirty {
                                             self.dirty = true;
@@ -509,11 +564,8 @@ impl ShipDeckApp {
                                                 Some(origin),
                                             );
                                         }
-                                        if w_actions.copy_file_path
-                                            && let Some(c) = compiled.as_ref()
-                                        {
-                                            let p = c.mission_file_path.display().to_string();
-                                            self.copy_text_safe(&ctx, &p);
+                                        if let Some(path_text) = copy_path_text {
+                                            self.copy_text_safe(&ctx, &path_text);
                                             self.feedback.push_toast(
                                                 "Path copied",
                                                 tokens.accent_sky,
@@ -782,8 +834,9 @@ impl ShipDeckApp {
             anchor_focus_to_central_panel(&ctx);
         }
 
-        self.feedback
-            .tick_and_render(&ctx, &tokens, self.sprint_running);
+        self.feedback.tick_and_render(&ctx, &tokens);
+
+        self.invalidate_step3_compiled_cache(&ctx);
 
         if self.dirty {
             self.persist_now(&tokens);
@@ -791,6 +844,9 @@ impl ShipDeckApp {
     }
 
     fn set_selected_mission(&mut self, id: Option<Uuid>) {
+        if self.selected_mission_id != id {
+            self.cached_step3_compiled = None;
+        }
         self.selected_mission_id = id;
         if self.data.settings.selected_mission_id != id {
             self.data.settings.selected_mission_id = id;
@@ -2115,6 +2171,8 @@ impl ShipDeckApp {
 
         self.last_persisted.missions = new_missions.clone();
         self.data.missions = new_missions;
+        // The reload does not flag `dirty`, so drop the Step 3 prompt cache explicitly.
+        self.cached_step3_compiled = None;
         if let Some(sel_id) = self.selected_mission_id
             && !self.data.missions.iter().any(|m| m.id == sel_id)
         {
@@ -2193,6 +2251,8 @@ impl ShipDeckApp {
                     self.last_persisted.missions = self.data.missions.clone();
                     self.known_missions_mtime =
                         file_mtime(&self.storage.missions_index_path());
+                    // Saving may have merged external reports into the missions.
+                    self.cached_step3_compiled = None;
                     if merged_reports > 0 {
                         self.feedback.push_toast(
                             format!("Merged {merged_reports} report(s)"),
@@ -2209,6 +2269,14 @@ impl ShipDeckApp {
 
         self.dirty = false;
     }
+}
+
+/// Mission file path text for the Step 3 "Copy Path" action, when requested and available.
+fn compiled_path_text(copy_requested: bool, compiled: Option<&CompiledMission>) -> Option<String> {
+    if !copy_requested {
+        return None;
+    }
+    compiled.map(|cached| cached.mission_file_path.display().to_string())
 }
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {

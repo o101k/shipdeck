@@ -676,6 +676,46 @@ struct RichEditorUiState {
     toolbar_roving_idx: usize,
 }
 
+/// Most recently used editor states kept in `ctx.data`. Browsing many missions, repos, or
+/// playbooks creates one [`RichEditorUiState`] per editor id; without a cap every parsed
+/// `RichDoc` stays pinned for the lifetime of the app.
+const MAX_CACHED_RICH_EDITORS: usize = 8;
+
+fn rich_editor_mru_id() -> Id {
+    Id::unique("shipdeck_rich_editor_mru")
+}
+
+/// Moves `state_id` to the most-recent position of the editor MRU list and drops the
+/// [`RichEditorUiState`] of any editor evicted past [`MAX_CACHED_RICH_EDITORS`].
+///
+/// Eviction is lossless for the document itself: an editor that renders again rebuilds its state
+/// from its bound `text`, and caret/selection positions live in egui's `TextEditState`.
+fn track_rich_editor_mru(ctx: &egui::Context, state_id: Id) {
+    let mut evicted = Vec::new();
+    ctx.data_mut(|d| {
+        let mru = d.get_temp_mut_or_insert_with::<Vec<Id>>(rich_editor_mru_id(), Vec::new);
+        if let Some(pos) = mru.iter().position(|id| *id == state_id) {
+            mru.remove(pos);
+        }
+        mru.push(state_id);
+        while mru.len() > MAX_CACHED_RICH_EDITORS {
+            match mru.first().copied() {
+                // Never evict the editor that was just touched (more editors than the cap in
+                // one frame): drop the next-oldest entry instead so the list keeps shrinking.
+                Some(oldest) if oldest == state_id => break,
+                Some(oldest) => {
+                    mru.remove(0);
+                    evicted.push(oldest);
+                }
+                None => break,
+            }
+        }
+    });
+    for id in evicted {
+        ctx.data_mut(|d| d.remove::<RichEditorUiState>(id));
+    }
+}
+
 /// Renders an always-formatted WYSIWYG rich-text editor (like Word / Notion / Google Docs)
 /// backed transparently by standard Markdown in `text`.
 ///
@@ -1627,6 +1667,7 @@ pub fn rich_text_editor(
 
     ui.ctx()
         .data_mut(|d| d.insert_temp(state_id, ui_state));
+    track_rich_editor_mru(ui.ctx(), state_id);
 
     result
 }

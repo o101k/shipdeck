@@ -8,7 +8,8 @@ use crate::ports::{KillPortError, KillPortOutcome, kill_port, parse_port};
 
 use super::icon::UiIcon;
 use super::motion::{
-    DURATION_FAST, entrance_progress, paint_pulsing_status_dot, shake_offset_x, with_slide_fade,
+    DURATION_FAST, entrance_progress, paint_pulsing_status_dot, remove_entrance_progress,
+    shake_offset_x, with_slide_fade,
 };
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
@@ -18,6 +19,14 @@ use super::widgets::{
 
 const FOCUS_SLOT_PORTS_INPUT: &str = "ports_config_port_input";
 const COMMON_PORTS: &[u16] = &[3000, 5173, 8000, 8080, 5432];
+
+/// Single stable entrance id for the validation error banner. Its state is cleared whenever the
+/// error is cleared or re-triggered (see [`PortsConfigState::clear_validation_error`] and
+/// [`PortsConfigState::set_validation_error`]), so the entrance still replays for every new error
+/// without leaking one `ctx.data` entry per error trigger.
+fn ports_err_enter_id() -> egui::Id {
+    egui::Id::unique("ports_err_enter")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortActionKind {
@@ -49,9 +58,23 @@ pub struct PortsConfigState {
 }
 
 impl PortsConfigState {
+    /// Clears the validation error and releases its entrance animation state from `ctx.data`.
+    fn clear_validation_error(&mut self, ctx: &egui::Context) {
+        if self.validation_error.take().is_some() {
+            remove_entrance_progress(ctx, ports_err_enter_id());
+        }
+    }
+
+    /// Shows a validation error, bumping the shake trigger and restarting the banner entrance.
+    fn set_validation_error(&mut self, ctx: &egui::Context, err: String) {
+        self.validation_error = Some(err);
+        self.error_trigger = self.error_trigger.wrapping_add(1).max(1);
+        remove_entrance_progress(ctx, ports_err_enter_id());
+    }
+
     /// Spawns a background worker thread to kill the requested port without blocking the UI.
     pub fn start_kill_port(&mut self, ctx: &egui::Context, port: u16) {
-        self.validation_error = None;
+        self.clear_validation_error(ctx);
         self.busy_port = Some(port);
 
         let (tx, rx) = mpsc::channel();
@@ -207,7 +230,7 @@ pub fn render_ports_config(
                     claim_focus_slot(ui, &port_resp, FOCUS_SLOT_PORTS_INPUT);
 
                     if port_resp.changed() {
-                        state.validation_error = None;
+                        state.clear_validation_error(ui.ctx());
                     }
 
                     let submit_on_enter = !is_busy
@@ -233,12 +256,11 @@ pub fn render_ports_config(
                     if kill_clicked || submit_on_enter {
                         match parse_port(&state.port_input) {
                             Ok(port) => {
-                                state.validation_error = None;
+                                state.clear_validation_error(ui.ctx());
                                 actions.kill_port = Some(port);
                             }
                             Err(err) => {
-                                state.validation_error = Some(err);
-                                state.error_trigger = state.error_trigger.wrapping_add(1).max(1);
+                                state.set_validation_error(ui.ctx(), err);
                                 request_focus_slot(ui.ctx(), FOCUS_SLOT_PORTS_INPUT);
                                 actions.toast = Some((
                                     "Invalid port (1–65535)".to_string(),
@@ -252,11 +274,7 @@ pub fn render_ports_config(
                 // Validation error with smooth entrance & micro-shake
                 if let Some(err) = &state.validation_error {
                     ui.add_space(6.0);
-                    let enter_t = entrance_progress(
-                        ui.ctx(),
-                        egui::Id::unique(("ports_err_enter", state.error_trigger)),
-                        DURATION_FAST,
-                    );
+                    let enter_t = entrance_progress(ui.ctx(), ports_err_enter_id(), DURATION_FAST);
                     let shake_x = shake_offset_x(
                         ui.ctx(),
                         egui::Id::unique("ports_err_shake"),
@@ -307,7 +325,7 @@ pub fn render_ports_config(
                             .clicked()
                         {
                             state.port_input = port.to_string();
-                            state.validation_error = None;
+                            state.clear_validation_error(ui.ctx());
                             request_focus_slot(ui.ctx(), FOCUS_SLOT_PORTS_INPUT);
                         }
                     }

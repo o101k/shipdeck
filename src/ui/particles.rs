@@ -5,7 +5,7 @@ use egui::{
 };
 
 use super::motion::{
-    DURATION_MEDIUM, anim_f32, ease_out_cubic, ease_out_quint, motion_enabled,
+    DURATION_MEDIUM, anim_f32, ease_out_cubic, ease_out_quint, motion_enabled, remove_anim_f32,
 };
 use super::theme::{ThemeTokens, color_with_alpha, lighten_color};
 
@@ -40,6 +40,9 @@ struct Toast {
 pub struct FeedbackEngine {
     particles: Vec<Particle>,
     toasts: Vec<Toast>,
+    /// Toast ids removed since the last render pass; their egui temp state is
+    /// released on the next `tick_and_render` so `ctx.data` never accumulates.
+    expired_toast_ids: Vec<u64>,
     last_frame_at: Instant,
     next_toast_id: u64,
     seed: u64,
@@ -50,11 +53,17 @@ impl Default for FeedbackEngine {
         Self {
             particles: Vec::new(),
             toasts: Vec::new(),
+            expired_toast_ids: Vec::new(),
             last_frame_at: Instant::now(),
             next_toast_id: 1,
             seed: 0x9E37_79B9_7F4A_7C15,
         }
     }
+}
+
+/// egui id of the stack-glide animation state belonging to toast `id`.
+fn toast_stack_anim_id(id: u64) -> egui::Id {
+    egui::Id::unique(("shipdeck_toast", id)).with("stack_y")
 }
 
 impl FeedbackEngine {
@@ -68,7 +77,8 @@ impl FeedbackEngine {
             age_secs: 0.0,
         });
         if self.toasts.len() > 4 {
-            self.toasts.remove(0);
+            let evicted = self.toasts.remove(0);
+            self.expired_toast_ids.push(evicted.id);
         }
     }
 
@@ -117,12 +127,7 @@ impl FeedbackEngine {
         ((val >> 40) as f32) / ((1u32 << 24) as f32)
     }
 
-    pub fn tick_and_render(
-        &mut self,
-        ctx: &egui::Context,
-        tokens: &ThemeTokens,
-        sprint_running: bool,
-    ) {
+    pub fn tick_and_render(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
         let now = Instant::now();
         let wall_dt = (now - self.last_frame_at).as_secs_f32().clamp(0.0, 0.05);
         self.last_frame_at = now;
@@ -143,13 +148,27 @@ impl FeedbackEngine {
             p.angle += p.angular_vel * dt;
         }
         self.particles.retain(|p| p.age < p.lifetime);
+        // Release the burst buffer once effects settle so a large celebration burst
+        // doesn't pin its peak capacity for the rest of the session.
+        if self.particles.is_empty() && self.particles.capacity() > 64 {
+            self.particles.shrink_to_fit();
+        }
 
         // Age & prune expired toasts (> 3.2s of simulated frame time)
         const TOAST_TTL: f32 = 3.2;
         for t in &mut self.toasts {
             t.age_secs += dt;
         }
+        let expired_ids = &mut self.expired_toast_ids;
+        for t in self.toasts.iter().filter(|t| t.age_secs >= TOAST_TTL) {
+            expired_ids.push(t.id);
+        }
         self.toasts.retain(|t| t.age_secs < TOAST_TTL);
+
+        // Drop the egui temp state of every toast that left the stack (expired or evicted).
+        for id in self.expired_toast_ids.drain(..) {
+            remove_anim_f32(ctx, toast_stack_anim_id(id));
+        }
 
         // Paint particles on foreground tooltip layer
         if !self.particles.is_empty() {
@@ -224,7 +243,7 @@ impl FeedbackEngine {
                 let toast_area_id = egui::Id::unique(("shipdeck_toast", toast.id));
                 let animated_y = anim_f32(
                     ctx,
-                    toast_area_id.with("stack_y"),
+                    toast_stack_anim_id(toast.id),
                     target_y,
                     DURATION_MEDIUM,
                 );
@@ -294,8 +313,9 @@ impl FeedbackEngine {
             }
         }
 
-        // Only request continuous repaints while animations or sprint countdown are active.
-        if !self.particles.is_empty() || !self.toasts.is_empty() || sprint_running {
+        // Only request continuous repaints while particles or toasts are animating. A running
+        // sprint countdown is refreshed by the app's own coarse timer ticks instead.
+        if !self.particles.is_empty() || !self.toasts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }

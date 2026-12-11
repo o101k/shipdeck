@@ -14,7 +14,7 @@ pub fn semibold_family() -> FontFamily {
 }
 
 pub fn build_font_definitions() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
 
     fonts.font_data.insert(
         "inter_regular".to_owned(),
@@ -35,26 +35,27 @@ pub fn build_font_definitions() -> FontDefinitions {
         ))),
     );
 
-    // Primary UI typeface: Inter Regular, preserving egui's built-in fallbacks (symbols/emoji).
-    fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "inter_regular".to_owned());
+    // Primary UI typeface: Inter Regular, with JetBrains Mono as the symbol/numeric fallback.
+    fonts.families.insert(
+        FontFamily::Proportional,
+        vec!["inter_regular".to_owned(), "jetbrains_mono".to_owned()],
+    );
 
-    // Monospace typeface: JetBrains Mono, preserving egui's built-in fallbacks.
-    fonts
-        .families
-        .entry(FontFamily::Monospace)
-        .or_default()
-        .insert(0, "jetbrains_mono".to_owned());
+    // Monospace typeface: JetBrains Mono, falling back to Inter Regular.
+    fonts.families.insert(
+        FontFamily::Monospace,
+        vec!["jetbrains_mono".to_owned(), "inter_regular".to_owned()],
+    );
 
-    // SemiBold family for crisp headings & brand title, falling back to Inter Regular + defaults.
-    let mut semibold_stack = vec!["inter_semibold".to_owned()];
-    if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
-        semibold_stack.extend(prop.iter().cloned());
-    }
-    fonts.families.insert(semibold_family(), semibold_stack);
+    // SemiBold family for crisp headings & brand title.
+    fonts.families.insert(
+        semibold_family(),
+        vec![
+            "inter_semibold".to_owned(),
+            "inter_regular".to_owned(),
+            "jetbrains_mono".to_owned(),
+        ],
+    );
 
     fonts
 }
@@ -220,7 +221,6 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> ThemeTokens {
 
 pub fn apply_theme_tokens(ctx: &egui::Context, mode: ThemeMode, t: &ThemeTokens) {
     ensure_fonts_installed(ctx);
-    super::icon::ensure_svg_loaders_installed(ctx);
     let egui_theme = match mode {
         ThemeMode::Dark => Theme::Dark,
         ThemeMode::Light => Theme::Light,
