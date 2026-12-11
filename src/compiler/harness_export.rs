@@ -1,6 +1,7 @@
-use crate::model::{Playbook, RepoProfile};
+use crate::model::{Mission, Playbook, RepoProfile};
 
 use super::agents_md::render_agents_md;
+use super::substitute_vars;
 
 pub fn render_claude_skill(
     playbook: &Playbook,
@@ -24,17 +25,28 @@ pub fn render_claude_skill(
 
     let mut content = format!(
         "---\nname: {}\ndescription: {}\n---\n\n# {name}\n\n",
-        yaml_quote(name),
+        slug,
         yaml_quote(&description)
     );
+    let mission = repo.map_or_else(Mission::default, |repo| Mission {
+        repo_id: Some(repo.id),
+        ..Default::default()
+    });
     if !playbook.instructions.trim().is_empty() {
-        content.push_str(playbook.instructions.trim());
+        content.push_str(&substitute_vars(
+            playbook.instructions.trim(),
+            &mission,
+            repo,
+        ));
         content.push_str("\n\n");
     }
     if !playbook.checklist.is_empty() {
         content.push_str("## Checklist\n\n");
         for item in playbook.checklist.iter().filter(|item| !item.trim().is_empty()) {
-            content.push_str(&format!("- [ ] {}\n", item.trim()));
+            content.push_str(&format!(
+                "- [ ] {}\n",
+                substitute_vars(item.trim(), &mission, repo)
+            ));
         }
         content.push('\n');
     }
@@ -45,13 +57,12 @@ pub fn render_claude_skill(
     }
     if !playbook.output_notes.trim().is_empty() {
         content.push_str("## Expected Summary\n\n");
-        content.push_str(playbook.output_notes.trim());
+        content.push_str(&substitute_vars(
+            playbook.output_notes.trim(),
+            &mission,
+            repo,
+        ));
         content.push('\n');
-    }
-    if let Some(repo) = repo {
-        let repo_guidance = render_agents_md(repo);
-        content.push_str("\n## Repository Context\n\n");
-        content.push_str(&repo_guidance);
     }
 
     (format!(".claude/skills/{slug}/SKILL.md"), content)
@@ -63,9 +74,14 @@ pub fn render_cursor_rule(repo: &RepoProfile) -> (String, String) {
     } else {
         &repo.slug
     });
+    let repo_name = if repo.name.trim().is_empty() {
+        "this repository"
+    } else {
+        repo.name.trim()
+    };
     let content = format!(
         "---\ndescription: {}\nglobs: \"**/*\"\nalwaysApply: true\n---\n\n{}",
-        yaml_quote(&format!("Repository guidance for {}", repo.name.trim())),
+        yaml_quote(&format!("Repository guidance for {repo_name}")),
         render_agents_md(repo)
     );
     (format!(".cursor/rules/{slug}.mdc"), content)
@@ -94,5 +110,9 @@ fn slugify(value: &str) -> String {
 }
 
 fn yaml_quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    let single_line = value.replace('\r', " ").replace('\n', " ");
+    format!(
+        "\"{}\"",
+        single_line.replace('\\', "\\\\").replace('"', "\\\"")
+    )
 }

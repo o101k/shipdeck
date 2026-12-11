@@ -25,13 +25,13 @@ use super::rich_editor::{
     RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
     starts_with_structured_block,
 };
-use super::theme::{ThemeTokens, blend_color, color_with_alpha, parse_hex_color};
+use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
     claim_form_entry_focus, consume_escape_in_workspace, enhance_checkbox_focus,
     enhance_standard_focus, handle_horizontal_group_arrows, interactive_card,
     interactive_card_labelled_by, optional_field_label, optional_tag, pill_chip,
-    request_focus_slot, restore_focus_id, right_aligned_horizontal, section_card, shortcut_label,
+    request_focus_slot, right_aligned_horizontal, section_card, shortcut_label,
 };
 
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
@@ -811,6 +811,8 @@ fn render_step1_repo(
                                     .find(|playbook| playbook.id == default_id)
                             {
                                 mission.fresh_review = playbook.fresh_review;
+                            } else if repo_changed && repo.default_playbook_id.is_none() {
+                                mission.fresh_review = false;
                             }
                             state.reset_step2_editors();
                         }
@@ -1846,10 +1848,15 @@ fn render_step2_checks(
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
             for playbook in &playbooks {
                 let selected = mission.playbook_id == Some(playbook.id);
+                let playbook_name = if playbook.name.trim().is_empty() {
+                    "Untitled Playbook"
+                } else {
+                    playbook.name.trim()
+                };
                 if pill_chip(
                     ui,
                     tokens,
-                    &playbook.name,
+                    playbook_name,
                     selected,
                     tokens.accent_amber,
                 )
@@ -1897,14 +1904,49 @@ fn render_step2_checks(
         }
 
         ui.add_space(12.0);
-        ui.label(
-            RichText::new("Scope & Execution")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
-        ui.add_space(4.0);
         render_scope_guardrails_section(ui, tokens, mission, state, actions);
+
+        ui.add_space(12.0);
+        let lock_reason = step2_lock_reason(mission, &playbooks, &state.new_extra_check);
+        let can_continue = lock_reason.is_none();
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
+                        .font_size(12.5)
+                        .corner_radius(9)
+                        .min_size(egui::vec2(96.0, 36.0))
+                        .accessible_label("Back"),
+                )
+                .clicked()
+            {
+                actions.next_step = Some(WizardStep::Step1Repo);
+            }
+
+            right_aligned_horizontal(ui, "wizard_step2_bottom_nav_actions", |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(reason) = lock_reason {
+                    ui.label(RichText::new(reason).size(11.5).color(tokens.accent_amber));
+                }
+                let mut next_resp = ui.add_enabled(
+                    can_continue,
+                    StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
+                        .trailing_icon(UiIcon::arrow_right())
+                        .font_size(13.0)
+                        .strong()
+                        .corner_radius(9)
+                        .min_size(egui::vec2(150.0, 36.0))
+                        .accessible_label("Next: Prompt"),
+                );
+                if let Some(reason) = lock_reason {
+                    next_resp = next_resp.on_disabled_hover_text(reason);
+                }
+                if can_continue && next_resp.clicked() {
+                    actions.next_step = Some(WizardStep::Step3Copy);
+                }
+            });
+        });
     });
 }
 
@@ -1916,6 +1958,7 @@ fn render_step2_fast_checks(
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
+    let playbooks = data.playbooks.clone();
     let mission = &mut data.missions[m_idx];
     section_card(ui, tokens, |ui| {
         ui.horizontal(|ui| {
@@ -1948,17 +1991,53 @@ fn render_step2_fast_checks(
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
         ui.add_space(12.0);
-        ui.label(
-            RichText::new("Scope & Execution")
-                .size(12.5)
-                .strong()
-                .color(tokens.text_secondary),
-        );
-        ui.add_space(4.0);
         render_scope_guardrails_section(ui, tokens, mission, state, actions);
+
+        ui.add_space(12.0);
+        let lock_reason = step2_lock_reason(mission, &playbooks, &state.new_extra_check);
+        let can_continue = lock_reason.is_none();
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "Back", ButtonTone::Secondary)
+                        .leading_icon(UiIcon::arrow_left())
+                        .font_size(12.5)
+                        .corner_radius(9)
+                        .min_size(egui::vec2(96.0, 36.0))
+                        .accessible_label("Back"),
+                )
+                .clicked()
+            {
+                actions.next_step = Some(WizardStep::Step1Repo);
+            }
+
+            right_aligned_horizontal(ui, "wizard_step2_fast_bottom_nav_actions", |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(reason) = lock_reason {
+                    ui.label(RichText::new(reason).size(11.5).color(tokens.accent_amber));
+                }
+                let mut next_resp = ui.add_enabled(
+                    can_continue,
+                    StyledButton::new(tokens, "Next: Prompt", ButtonTone::Primary)
+                        .trailing_icon(UiIcon::arrow_right())
+                        .font_size(13.0)
+                        .strong()
+                        .corner_radius(9)
+                        .min_size(egui::vec2(150.0, 36.0))
+                        .accessible_label("Next: Prompt"),
+                );
+                if let Some(reason) = lock_reason {
+                    next_resp = next_resp.on_disabled_hover_text(reason);
+                }
+                if can_continue && next_resp.clicked() {
+                    actions.next_step = Some(WizardStep::Step3Copy);
+                }
+            });
+        });
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_extra_checks_section(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -2483,7 +2562,12 @@ fn render_step3_copy(
                 badge_pill(ui, name, tokens.accent_primary);
             }
             if let Some(playbook) = mission_playbook {
-                badge_pill(ui, &playbook.name, tokens.accent_amber);
+                let name = if playbook.name.trim().is_empty() {
+                    "Untitled Playbook"
+                } else {
+                    playbook.name.trim()
+                };
+                badge_pill(ui, name, tokens.accent_amber);
             }
             if !mission.active_chip_ids.is_empty() {
                 badge_pill(
@@ -2494,7 +2578,12 @@ fn render_step3_copy(
             }
             let requirements = mission.extra_checks.iter().filter(|check| !check.trim().is_empty()).count();
             if requirements > 0 {
-                badge_pill(ui, &format!("{requirements} requirements"), tokens.accent_mint);
+                let label = if requirements == 1 {
+                    "1 requirement".to_string()
+                } else {
+                    format!("{requirements} requirements")
+                };
+                badge_pill(ui, &label, tokens.accent_mint);
             }
             if mission.plan_before_editing {
                 badge_pill(ui, "Plan first", tokens.accent_primary);
@@ -2535,6 +2624,9 @@ fn render_step3_copy(
                                     .corner_radius(6)
                                     .padding(egui::vec2(10.0, 5.0)),
                             );
+                            if tab == OutputTab::OneLiner {
+                                claim_form_entry_focus(ui, &response);
+                            }
                             if active {
                                 active_rect = Some(response.rect);
                             }
@@ -3304,9 +3396,9 @@ fn render_scope_guardrails_section(
         + usize::from(mission.fresh_review)
         + usize::from(!mission.resource_budget.trim().is_empty());
     let label = if badge_count > 0 {
-        format!("Scope, Files & Plan Guardrails ({badge_count})")
+        format!("Scope & Execution ({badge_count})")
     } else {
-        "Scope, Files & Plan Guardrails".to_string()
+        "Scope & Execution".to_string()
     };
 
     ui.horizontal(|ui| {

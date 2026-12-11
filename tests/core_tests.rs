@@ -1,22 +1,31 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-use jiff::{Timestamp, civil::Date};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use uuid::Uuid;
 
 use shipdeck::compiler::{
     compile_mission, render_agents_md, render_claude_skill, render_cursor_rule,
 };
 use shipdeck::model::{
-    AgentReport, CarriedCheck, CarriedDisposition, CarriedNote, FocusChip, Mission, MissionMode,
-    MissionStatus, Playbook, RepoCommands, RepoProfile, ReportFinding, ReportVerdict,
+    AgentReport, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity, Mission,
+    MissionMode, MissionStatus, Playbook, RepoCommands, RepoProfile, ReportFinding,
+    ReportVerdict, ThemeMode,
 };
 use shipdeck::presets::{focus_chips_catalog, seed_initial_data, starter_playbooks_catalog};
+use shipdeck::repo_inspect::{inspect_git_workspace, inspect_local_repo};
+use shipdeck::report_cli::run_report_command;
+use shipdeck::snooze::{
+    DurationUnit, format_snoozed_until_phrase, format_wake_summary, indefinite_snooze_until,
+    is_indefinite_snooze, resolve_custom_date_time, resolve_custom_duration,
+    resolve_snooze_presets, snooze_wake_label,
+};
 use shipdeck::storage::toml_store::{
     CURRENT_SCHEMA_VERSION, load_toml_safe, write_toml_atomic,
 };
 use shipdeck::storage::{
-    AppData, DirtyStores, StorageManager, default_app_name_for_mode,
+    AppData, DirtyStores, StorageManager, default_app_name_for_mode, legacy_app_name_for_mode,
     migrate_legacy_data_dir_if_needed,
 };
 
@@ -73,6 +82,14 @@ fn sample_repo() -> RepoProfile {
     }
 }
 
+fn utc_zoned(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+    Date::new(year, month, day)
+        .expect("valid date")
+        .at(hour, minute, 0, 0)
+        .to_zoned_datetime(TimeZone::UTC)
+        .expect("valid UTC date-time")
+}
+
 #[test]
 fn clean_seed_and_four_store_persistence_are_consistent() {
     let temp = TempDir::new("four_stores");
@@ -115,7 +132,7 @@ fn clean_seed_and_four_store_persistence_are_consistent() {
 }
 
 #[test]
-fn daily_backups_locks_and_fresh_cleanup_preserve_storage_invariants() {
+fn daily_rolling_backups_snapshot_once_per_day_and_prune_oldest() {
     let temp = TempDir::new("storage_safety");
     let storage = StorageManager::with_root(&temp.0);
     storage.save_all(&AppData::default()).expect("seed four stores");
@@ -149,10 +166,23 @@ fn daily_backups_locks_and_fresh_cleanup_preserve_storage_invariants() {
         .with_missions_lock(|| Ok(()))
         .expect("acquire and release mission lock");
     assert!(!storage.missions_lock_path().exists());
+}
 
+#[test]
+fn storage_clear_all_data_removes_shipdeck_and_legacy_state_only() {
+    let temp = TempDir::new("clear_all");
+    let storage = StorageManager::with_root(&temp.0);
+    storage.save_all(&AppData::default()).expect("write active stores");
     for legacy in ["stats.toml", "blueprints.toml", "templates.toml"] {
         fs::write(temp.0.join(legacy), "legacy").expect("write legacy marker");
     }
+    fs::create_dir_all(temp.0.join("missions")).expect("create mission briefs");
+    fs::write(temp.0.join("missions/mission.md"), "brief").expect("write mission brief");
+    fs::create_dir_all(storage.report_inbox_dir()).expect("create report inbox");
+    fs::write(storage.report_inbox_dir().join("report.toml"), "report").expect("write report");
+    fs::create_dir_all(storage.backups_dir().join("manual")).expect("create backup folder");
+    fs::write(storage.missions_lock_path(), "lock").expect("create mission lock");
+    fs::write(temp.0.join("unrelated.txt"), "preserve me").expect("write unrelated file");
     storage.clear_all_data().expect("clear all current and legacy data");
     for filename in [
         "settings.toml",
@@ -167,10 +197,16 @@ fn daily_backups_locks_and_fresh_cleanup_preserve_storage_invariants() {
         assert!(!temp.0.join(filename).exists(), "{filename} was not removed");
     }
     assert!(!storage.backups_dir().exists());
+    assert!(!temp.0.join("missions").exists());
+    assert!(!storage.report_inbox_dir().exists());
+    assert_eq!(
+        fs::read_to_string(temp.0.join("unrelated.txt")).expect("unrelated file preserved"),
+        "preserve me"
+    );
 }
 
 #[test]
-fn corrupt_toml_is_backed_up_and_atomic_round_trip_works() {
+fn toml_round_trip_and_corrupt_backup_recovery() {
     assert_eq!(CURRENT_SCHEMA_VERSION, 2);
     let temp = TempDir::new("toml_roundtrip");
     let path = temp.0.join("sample.toml");
@@ -192,7 +228,7 @@ fn corrupt_toml_is_backed_up_and_atomic_round_trip_works() {
 }
 
 #[test]
-fn legacy_directory_migration_copies_current_stores_without_removing_source() {
+fn legacy_squaddeck_data_dir_migrates_non_destructively_to_shipdeck() {
     let temp = TempDir::new("legacy_directory");
     let legacy = temp.0.join("SquadDeck");
     let target = temp.0.join("ShipDeck");
@@ -203,12 +239,27 @@ fn legacy_directory_migration_copies_current_stores_without_removing_source() {
         ..Default::default()
     };
     source.save_all(&data).expect("write source stores");
+    fs::create_dir_all(legacy.join("missions")).expect("create legacy missions folder");
+    fs::write(legacy.join("missions/legacy.md"), "# Legacy mission\n")
+        .expect("write legacy mission brief");
+    fs::create_dir_all(source.backups_dir().join("2026-12-10"))
+        .expect("create legacy backup folder");
+    fs::write(
+        source.backups_dir().join("2026-12-10/settings.toml"),
+        "snapshot",
+    )
+    .expect("write legacy backup");
 
     assert!(
         migrate_legacy_data_dir_if_needed(&legacy, &target).expect("migrate current store files")
     );
     assert!(legacy.join("repos.toml").exists());
     assert!(target.join("repos.toml").exists());
+    assert_eq!(
+        fs::read_to_string(target.join("missions/legacy.md")).expect("migrated mission brief"),
+        "# Legacy mission\n"
+    );
+    assert!(target.join("backups/2026-12-10/settings.toml").exists());
     let (loaded, warnings) = StorageManager::with_root(&target)
         .load_or_seed()
         .expect("load migrated stores");
@@ -300,8 +351,12 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
     assert!(compiled.mission_md.contains("## Playbook: Feature Build"));
     assert!(compiled.mission_md.contains("## Repository Context"));
     assert!(compiled.mission_md.contains("## Execution Notes"));
+    assert!(compiled.mission_md.contains("Plan First"));
     assert!(compiled.mission_md.contains("Fresh-Context Review"));
     assert!(compiled.mission_md.contains("shipdeck report --mission"));
+    assert!(compiled.mission_md.contains("--finding \"major|Short title|path/to/file.rs:42|Details\""));
+    assert!(compiled.mission_md.contains("approve`, `request_changes`, `comment`, and `blocked"));
+    assert!(compiled.mission_md.contains("`blocker`, `major`, `minor`, `nit`, and `info`"));
     for removed in [
         ["Squad", "Deck"].concat(),
         ["Orchestrator & Model", " Policy"].concat(),
@@ -360,19 +415,37 @@ fn repo_and_playbook_harness_exports_are_lean() {
     assert!(!agents.contains("Subagent"));
     assert!(!agents.contains("Model Policy"));
 
+    let mut playbook = playbook;
+    playbook.instructions = "Use {{REPO_NAME}} and {{VERIFICATION_GUIDANCE}}.".into();
+    playbook.description = "Reusable guidance\r\nfor this repository.".into();
+    playbook.checklist[0] = "Check {{REPO_NAME}}.".into();
+    playbook.output_notes = "Report {{REPO_NAME}}.".into();
     let (skill_path, skill) = render_claude_skill(&playbook, Some(&repo));
     assert_eq!(skill_path, ".claude/skills/feature-build/SKILL.md");
-    assert!(skill.contains("name: \"Feature Build\""));
+    assert!(skill.contains("name: feature-build"));
+    assert!(skill.contains("description: \"Reusable guidance  for this repository.\""));
+    assert!(skill.contains("Use ShipDeck and Run the CI checks."));
+    assert!(skill.contains("- [ ] Check ShipDeck."));
+    assert!(skill.contains("Report ShipDeck."));
     assert!(skill.contains("## Checklist"));
     assert!(skill.contains("Fresh-Context Review"));
     assert!(skill.contains("Expected Summary"));
-    assert!(skill.contains("Repository Context"));
+    assert!(!skill.contains("## Repository Context"));
+    assert!(!skill.contains("# AGENTS.md"));
 
     let (rule_path, rule) = render_cursor_rule(&repo);
     assert_eq!(rule_path, ".cursor/rules/shipdeck.mdc");
     assert!(rule.contains("alwaysApply: true"));
     assert!(rule.contains("Generated by ShipDeck"));
     assert!(!rule.contains("Subagent"));
+
+    let mut blank_name_repo = RepoProfile {
+        name: "  ".into(),
+        ..Default::default()
+    };
+    blank_name_repo.slug = "empty-repo".into();
+    let (_, blank_rule) = render_cursor_rule(&blank_name_repo);
+    assert!(blank_rule.contains("Repository guidance for this repository"));
 }
 
 #[test]
@@ -474,6 +547,390 @@ fn external_reports_merge_under_the_mission_store_contract() {
     assert_eq!(in_memory[0].reports.len(), 1);
     assert_eq!(in_memory[0].reports[0].summary, "External report");
     assert_eq!(storage.merge_external_mission_reports(&mut in_memory), 0);
+}
+
+#[test]
+fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
+    let mut repo = sample_repo();
+    repo.has_agents_md = false;
+    repo.conventions = "Follow {{REPO_NAME}} conventions.\n\nKeep changes minimal.".into();
+    repo.architecture_notes = "Architecture for {{REPO_NAME}}:\n- Keep UI in src/ui.".into();
+    repo.verification_notes = "Run the documented checks.".into();
+    repo.commands.build = "cargo build --locked".into();
+    let playbook = Playbook {
+        name: "   ".into(),
+        instructions: "Work in {{REPO_NAME}}.".into(),
+        ..Default::default()
+    };
+    let mission = Mission {
+        title: "Context regression".into(),
+        repo_id: Some(repo.id),
+        playbook_id: Some(playbook.id),
+        reference_files: vec!["{{REPO_NAME}}/src/lib.rs".into()],
+        non_goals: vec!["Do not refactor {{REPO_NAME}}.".into()],
+        ..Default::default()
+    };
+    let compiled = compile_mission(
+        &mission,
+        Some(&repo),
+        Some(&playbook),
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+
+    assert!(compiled.mission_md.contains("Follow ShipDeck conventions."));
+    assert!(compiled.mission_md.contains("Keep changes minimal."));
+    assert!(compiled.mission_md.contains("Architecture for ShipDeck:"));
+    assert!(compiled.mission_md.contains("cargo build --locked"));
+    assert!(compiled.mission_md.contains("Run the documented checks."));
+    assert!(compiled.mission_md.contains("`ShipDeck/src/lib.rs`"));
+    assert!(compiled.mission_md.contains("Do not refactor ShipDeck."));
+    assert!(compiled.mission_md.contains("## Playbook\n"));
+    assert!(!compiled.mission_md.contains("## Playbook: \n"));
+    assert!(!compiled.mission_md.contains("## Goals & Requirements"));
+
+    let mut repo_with_agents = repo.clone();
+    repo_with_agents.has_agents_md = true;
+    let with_agents = compile_mission(
+        &mission,
+        Some(&repo_with_agents),
+        Some(&playbook),
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(with_agents.mission_md.contains("AGENTS.md"));
+    assert!(!with_agents.mission_md.contains("Follow ShipDeck conventions."));
+    assert!(!with_agents.mission_md.contains("Architecture for ShipDeck:"));
+
+    let mut no_context = Mission {
+        title: "Minimal".into(),
+        repo_id: Some(repo.id),
+        ..Default::default()
+    };
+    no_context.reference_files.clear();
+    let empty = compile_mission(
+        &no_context,
+        Some(&repo),
+        None,
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(!empty.mission_md.contains("## Context"));
+    assert!(!empty.mission_md.contains("## Goals & Requirements"));
+
+    repo.verification_notes.clear();
+    repo.commands = RepoCommands::default();
+    no_context.attached_ci_workflows = vec![".github/workflows/ci.yml".into()];
+    let fallback = compile_mission(
+        &no_context,
+        Some(&repo),
+        None,
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(fallback.mission_md.contains(".github/workflows/ci.yml"));
+    no_context.attached_ci_workflows.clear();
+    let generic_fallback = compile_mission(
+        &no_context,
+        Some(&repo),
+        None,
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(generic_fallback.mission_md.contains(
+        "Run the repository's relevant checks (tests, lint, typecheck, or build as applicable)."
+    ));
+}
+
+#[test]
+fn legacy_settings_stats_and_chrono_missions_load_cleanly() {
+    let temp = TempDir::new("legacy_formats");
+    let storage = StorageManager::with_root(&temp.0);
+    fs::write(
+        storage.settings_path(),
+        r#"
+schema_version = 1
+
+[data]
+theme = "Light"
+mcp_autostart = true
+mcp_port = 7457
+"#,
+    )
+    .expect("write legacy settings");
+    fs::write(
+        temp.0.join("stats.toml"),
+        "schema_version = 1\n[data]\ncleared_today = 3\n",
+    )
+    .expect("write ignored legacy stats");
+    fs::write(
+        storage.missions_index_path(),
+        r#"
+schema_version = 1
+
+[[data.items]]
+id = "00000005-0000-4000-8000-000000000099"
+title = "Legacy chrono mission"
+status = "Done"
+created_at = "2026-11-24T10:15:30.123456789Z"
+dispatched_at = "2026-11-24T10:20:00+00:00"
+completed_at = "2026-11-24T11:00:00Z"
+
+[[data.items.reports]]
+id = "00000006-0000-4000-8000-000000000099"
+created_at = "2026-11-24T10:45:12.5Z"
+agent = "Verifier"
+verdict = "Approve"
+summary = "Looks good"
+"#,
+    )
+    .expect("write legacy chrono missions");
+
+    let (data, warnings) = storage.load_or_seed().expect("load legacy stores");
+    assert!(warnings.is_empty(), "unexpected legacy warnings: {warnings:?}");
+    assert_eq!(data.settings.theme, ThemeMode::Light);
+    assert_eq!(legacy_app_name_for_mode(false), "SquadDeck");
+    assert_eq!(legacy_app_name_for_mode(true), "SquadDeck-dev");
+    assert_eq!(data.missions.len(), 1);
+    let mission = &data.missions[0];
+    assert_eq!(mission.title, "Legacy chrono mission");
+    assert_eq!(
+        mission.created_at,
+        "2026-11-24T10:15:30.123456789Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(
+        mission.dispatched_at,
+        Some("2026-11-24T10:20:00Z".parse::<Timestamp>().unwrap())
+    );
+    assert_eq!(mission.reports[0].verdict, ReportVerdict::Approve);
+    assert!(
+        !fs::read_dir(&temp.0)
+            .expect("scan legacy backups")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().contains("stats.toml.bak"))
+    );
+}
+
+#[test]
+fn general_work_mission_compiles_without_pr_review_assumptions() {
+    let repo = sample_repo();
+    let mut mission = Mission {
+        title: "General engineering task".into(),
+        repo_id: Some(repo.id),
+        extra_checks: vec!["Keep behavior backward-compatible.".into()],
+        notes: "Preserve the existing public API.".into(),
+        since_ref: "abc123".into(),
+        ..Default::default()
+    };
+    let first_pass_id = mission.id;
+    mission.carried_notes.push(CarriedNote {
+        from_pass: 1,
+        text: "The previous pass added a regression case.".into(),
+    });
+    let compiled = compile_mission(
+        &mission,
+        Some(&repo),
+        None,
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(compiled.mission_md.contains("## Context"));
+    assert!(compiled.mission_md.contains("Review the incremental diff since `abc123`."));
+    assert!(compiled.mission_md.contains("The previous pass added a regression case."));
+    assert!(!compiled.mission_md.contains("PR review"));
+
+    let mut next = mission.create_next_pass(2, first_pass_id);
+    next.carried_checks[0].disposition = CarriedDisposition::VerifyFix;
+    next.carried_checks.push(CarriedCheck {
+        text: "This issue is settled.".into(),
+        from_pass: 1,
+        disposition: CarriedDisposition::Settled,
+    });
+    let next_prompt = compile_mission(
+        &next,
+        Some(&repo),
+        None,
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(next_prompt.mission_md.contains("[Verify Fix]"));
+    assert!(!next_prompt.mission_md.contains("This issue is settled."));
+}
+
+#[test]
+fn local_repo_worktree_detection_prompt_compilation_and_toml_compat() {
+    let temp = TempDir::new("repo_inspection");
+    let repo_path = temp.0.join("demo-repo");
+    let worktree_path = temp.0.join("demo-feature");
+    let admin_path = repo_path.join(".git/worktrees/demo-feature");
+    fs::create_dir_all(repo_path.join(".git/refs/remotes/origin")).expect("create git metadata");
+    fs::create_dir_all(repo_path.join(".git/refs/heads")).expect("create git branch refs");
+    fs::create_dir_all(&worktree_path).expect("create linked checkout");
+    fs::write(repo_path.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write main HEAD");
+    fs::write(
+        repo_path.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/main\n",
+    )
+    .expect("write remote HEAD");
+    fs::write(repo_path.join("Cargo.toml"), "[package]\nname = \"demo-repo\"\n")
+        .expect("write Rust manifest");
+    fs::write(repo_path.join("AGENTS.md"), "# Repository rules\n").expect("write instructions");
+    fs::create_dir_all(repo_path.join(".github/workflows")).expect("create CI folder");
+    fs::write(repo_path.join(".github/workflows/ci.yml"), "name: CI\n").expect("write CI");
+    fs::create_dir_all(&admin_path).expect("create worktree admin");
+    fs::write(
+        worktree_path.join(".git"),
+        format!("gitdir: {}\n", admin_path.display()),
+    )
+    .expect("write worktree git pointer");
+    fs::write(admin_path.join("commondir"), "../..\n").expect("write common git dir");
+    fs::write(
+        admin_path.join("gitdir"),
+        format!("{}\n", worktree_path.join(".git").display()),
+    )
+    .expect("write worktree back pointer");
+    fs::write(
+        admin_path.join("HEAD"),
+        "ref: refs/heads/feature/demo\n",
+    )
+    .expect("write worktree branch");
+    fs::write(worktree_path.join("Cargo.toml"), "[package]\nname = \"demo-repo\"\n")
+        .expect("write worktree manifest");
+    fs::write(worktree_path.join("AGENTS.md"), "# Repository rules\n")
+        .expect("write worktree instructions");
+    fs::create_dir_all(worktree_path.join(".github/workflows"))
+        .expect("create worktree CI folder");
+    fs::write(
+        worktree_path.join(".github/workflows/ci.yml"),
+        "name: CI\n",
+    )
+    .expect("write worktree CI");
+
+    let inspection = inspect_local_repo(&repo_path).expect("inspect local repo");
+    assert!(inspection.has_agents_md);
+    assert!(inspection.tech_stack.iter().any(|tag| tag == "Rust"));
+    assert_eq!(inspection.ci_workflows, vec![".github/workflows/ci.yml"]);
+    let workspace = inspect_git_workspace(&worktree_path).expect("inspect linked worktree");
+    assert!(workspace.is_git_repo);
+    assert_eq!(workspace.repo_name, "demo-repo");
+    assert!(workspace.worktrees.iter().any(|worktree| {
+        worktree.path == worktree_path && worktree.branch.as_deref() == Some("feature/demo")
+    }));
+
+    let mut mission = Mission::default();
+    workspace.apply_to_mission(&mut mission, &worktree_path, None);
+    let compiled = compile_mission(
+        &mission,
+        None,
+        None,
+        &[],
+        &std::env::temp_dir(),
+        Timestamp::now(),
+    );
+    assert!(compiled.mission_md.contains("feature/demo"));
+    assert!(compiled.mission_md.contains("AGENTS.md"));
+    assert!(compiled.mission_md.contains(".github/workflows/ci.yml"));
+}
+
+#[test]
+fn report_cli_locks_storage_and_snooze_features_remain_persisted() {
+    let temp = TempDir::new("report_cli");
+    let storage = StorageManager::with_root(&temp.0);
+    let mission = Mission {
+        title: "Report CLI target".into(),
+        ..Default::default()
+    };
+    storage
+        .save_missions(std::slice::from_ref(&mission))
+        .expect("save target mission");
+    let args = vec![
+        "--mission".into(),
+        mission.id.to_string(),
+        "--agent".into(),
+        "Agent".into(),
+        "--verdict".into(),
+        "request_changes".into(),
+        "--summary".into(),
+        "A confirmed issue".into(),
+        "--finding".into(),
+        "major|Short title|src/lib.rs:42|Details".into(),
+    ];
+    let output = run_report_command(&storage, &args).expect("submit structured report");
+    assert!(output.contains("Attached Request Changes report"));
+    assert!(!storage.missions_lock_path().exists());
+    let persisted = storage.load_missions().expect("load reported mission");
+    assert_eq!(persisted[0].reports[0].agent, "Agent");
+    assert_eq!(persisted[0].reports[0].findings[0].severity, FindingSeverity::Major);
+    assert_eq!(
+        persisted[0].reports[0].findings[0].file.as_deref(),
+        Some("src/lib.rs")
+    );
+    assert_eq!(persisted[0].reports[0].findings[0].line, Some(42));
+}
+
+#[test]
+fn mission_snooze_persists_round_trip() {
+    let temp = TempDir::new("mission_snooze");
+    let storage = StorageManager::with_root(&temp.0);
+    let until: Timestamp = "2026-12-14T09:00:00Z".parse().expect("valid wake time");
+    let mission = Mission {
+        title: "Snoozed mission".into(),
+        snoozed_until: Some(until),
+        ..Default::default()
+    };
+    storage
+        .save_missions(std::slice::from_ref(&mission))
+        .expect("persist snooze");
+    let loaded = storage.load_missions().expect("reload snooze");
+    assert_eq!(loaded, vec![mission.clone()]);
+    assert_eq!(loaded[0].snoozed_until, Some(until));
+    assert!(loaded[0].is_snoozed_at(Timestamp::from_second(until.as_second() - 1).unwrap()));
+    assert_eq!(mission.duplicated(&[]).snoozed_until, None);
+    assert_eq!(mission.create_next_pass(2, mission.id).snoozed_until, None);
+}
+
+#[test]
+fn snooze_presets_sort_dedupe_and_validate_custom_wake_times() {
+    let morning = utc_zoned(2026, 12, 10, 9, 0);
+    let presets = resolve_snooze_presets(&morning);
+    assert_eq!(presets.last().map(|preset| preset.label.as_str()), Some("Indefinitely"));
+    assert!(is_indefinite_snooze(presets.last().unwrap().snoozed_until));
+    let finite: Vec<_> = presets
+        .iter()
+        .filter(|preset| !is_indefinite_snooze(preset.snoozed_until))
+        .collect();
+    assert!(finite.windows(2).all(|pair| pair[0].snoozed_until <= pair[1].snoozed_until));
+    let wake_minutes: HashSet<_> = finite
+        .iter()
+        .map(|preset| preset.snoozed_until.as_second().div_euclid(60))
+        .collect();
+    assert_eq!(wake_minutes.len(), finite.len());
+    assert!(presets.iter().any(|preset| preset.label == "This evening"));
+
+    let until = resolve_custom_date_time("2026-12-14", "14:30", &morning)
+        .expect("resolve custom date and time");
+    assert_eq!(format_wake_summary(until, &morning), "Mon, Dec 14 at 2:30 PM");
+    assert_eq!(
+        format_snoozed_until_phrase(indefinite_snooze_until(), &morning),
+        "Snoozed indefinitely"
+    );
+    assert!(resolve_custom_date_time("2026-02-30", "10:00", &morning).is_err());
+    let now = morning.timestamp();
+    let after_45 = resolve_custom_duration("45", DurationUnit::Minutes, now)
+        .expect("resolve duration");
+    assert_eq!(after_45.as_second(), now.as_second() + 45 * 60);
+    assert!(resolve_custom_duration("0", DurationUnit::Minutes, now).is_err());
+    assert_eq!(
+        snooze_wake_label(after_45, now),
+        "45m"
+    );
 }
 
 #[test]

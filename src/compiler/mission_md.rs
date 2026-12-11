@@ -11,10 +11,11 @@ pub fn render_mission_markdown(
     active_chips: &[&FocusChip],
 ) -> String {
     let title = nonempty(&mission.title).unwrap_or("Untitled Mission");
-    let mut out = format!("# Mission: {title}\n\n## Context\n\n");
+    let mut out = format!("# Mission: {title}\n\n");
+    let mut context = String::new();
 
     if mission.is_follow_up_pass() {
-        out.push_str(&format!(
+        context.push_str(&format!(
             "Follow-up pass {} of this mission. Preserve completed work and focus on remaining requirements.\n\n",
             mission.effective_pass_number()
         ));
@@ -25,98 +26,109 @@ pub fn render_mission_markdown(
         && repo.is_none()
         && !mission.has_attached_local_repo()
     {
-        out.push_str("Identify the current repository and relevant changes from the workspace before proceeding.\n\n");
+        context.push_str("Identify the current repository and relevant changes from the workspace before proceeding.\n\n");
     }
     if !mission.pr_ref.trim().is_empty() {
-        out.push_str(&format!("- **PR / Change:** {}\n", mission.pr_ref.trim()));
+        context.push_str(&format!("- **PR / Change:** {}\n", mission.pr_ref.trim()));
     }
     if let Some(path) = mission.worktree_path.as_deref() {
-        out.push_str(&format!("- **Worktree:** `{}`\n", path.display()));
+        context.push_str(&format!("- **Worktree:** `{}`\n", path.display()));
         if let Some(repo_path) = mission.attached_repo_path.as_deref() {
-            out.push_str(&format!("- **Main repository:** `{}`\n", repo_path.display()));
+            context.push_str(&format!("- **Main repository:** `{}`\n", repo_path.display()));
         } else if let Some(repo_path) = repo.and_then(|profile| profile.local_path.as_deref()) {
-            out.push_str(&format!("- **Main repository:** `{}`\n", repo_path.display()));
+            context.push_str(&format!("- **Main repository:** `{}`\n", repo_path.display()));
         }
     } else if let Some(path) = mission.effective_working_dir(repo) {
-        out.push_str(&format!("- **Working directory:** `{}`\n", path.display()));
+        context.push_str(&format!("- **Working directory:** `{}`\n", path.display()));
     }
     if !mission.branch.trim().is_empty() {
         if mission.attached_is_detached {
-            out.push_str(&format!(
+            context.push_str(&format!(
                 "- **Detached HEAD:** `{}` (base: `{}`)\n",
                 mission.branch.trim(),
                 branch_base(mission, repo)
             ));
         } else {
-            out.push_str(&format!(
+            context.push_str(&format!(
                 "- **Branch:** `{}` → base `{}`\n",
                 mission.branch.trim(),
                 branch_base(mission, repo)
             ));
         }
     } else if !mission.base_branch.trim().is_empty() {
-        out.push_str(&format!("- **Base branch:** `{}`\n", mission.base_branch.trim()));
+        context.push_str(&format!("- **Base branch:** `{}`\n", mission.base_branch.trim()));
     }
     if !mission.pass_handoff_note.trim().is_empty() {
-        out.push_str(&format!(
+        context.push_str(&format!(
             "\n**Pass handoff:** {}\n",
             substitute_vars(mission.pass_handoff_note.trim(), mission, repo)
         ));
     }
     if !mission.since_ref.trim().is_empty() {
-        out.push_str(&format!(
+        context.push_str(&format!(
             "\nReview the incremental diff since `{}`.\n",
             mission.since_ref.trim()
         ));
     }
     for note in mission.carried_notes.iter().filter(|note| !note.text.trim().is_empty()) {
-        out.push_str(&format!(
+        context.push_str(&format!(
             "\n**Carried context (pass {}):** {}\n",
             note.from_pass,
             substitute_vars(note.text.trim(), mission, repo)
         ));
     }
     if !mission.notes.trim().is_empty() {
-        out.push_str(&format!(
+        context.push_str(&format!(
             "\n{}\n",
             substitute_vars(mission.notes.trim(), mission, repo)
         ));
+    }
+    if !context.trim().is_empty() {
+        out.push_str("## Context\n\n");
+        out.push_str(context.trim());
+        out.push_str("\n\n");
     }
 
     let starting_files: Vec<_> = mission
         .reference_files
         .iter()
-        .map(|file| file.trim())
+        .map(|file| substitute_vars(file.trim(), mission, repo))
+        .map(|file| file.trim().to_string())
         .filter(|file| !file.is_empty())
         .collect();
     if !starting_files.is_empty() {
-        out.push_str("\n## Starting Files & Entrypoints\n\n");
+        out.push_str("## Starting Files & Entrypoints\n\n");
         for file in starting_files {
             out.push_str(&format!("- `{file}`\n"));
         }
         out.push('\n');
     }
 
-    out.push_str("## Goals & Requirements\n\n");
-    for (index, check) in mission
+    let extra_checks: Vec<_> = mission
         .extra_checks
         .iter()
         .filter(|check| !check.trim().is_empty())
-        .enumerate()
-    {
-        out.push_str(&format!(
-            "{}. [ ] {}\n",
-            index + 1,
-            substitute_vars(check.trim(), mission, repo)
-        ));
-    }
+        .collect();
     let active_carried: Vec<_> = mission
         .carried_checks
         .iter()
         .filter(|check| check.disposition.is_active() && !check.text.trim().is_empty())
         .collect();
+    if !extra_checks.is_empty() || !active_carried.is_empty() {
+        out.push_str("## Goals & Requirements\n\n");
+        for (index, check) in extra_checks.iter().enumerate() {
+            out.push_str(&format!(
+                "{}. [ ] {}\n",
+                index + 1,
+                substitute_vars(check.trim(), mission, repo)
+            ));
+        }
+    }
     if !active_carried.is_empty() {
-        out.push_str("\n### From Previous Passes (Already Covered — Keep Intact)\n\n");
+        if !extra_checks.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("### From Previous Passes (Already Covered — Keep Intact)\n\n");
         for check in active_carried {
             let verify_prefix = if check.disposition == CarriedDisposition::VerifyFix {
                 "[Verify Fix] "
@@ -130,9 +142,11 @@ pub fn render_mission_markdown(
             ));
         }
     }
-    out.push('\n');
+    if !extra_checks.is_empty() || !active_carried.is_empty() {
+        out.push('\n');
+    }
 
-    append_list_section(&mut out, "Out of Scope", &mission.non_goals);
+    append_list_section(&mut out, "Out of Scope", &mission.non_goals, mission, repo);
 
     if !active_chips.is_empty() {
         out.push_str("## Focus Areas\n\n");
@@ -151,7 +165,12 @@ pub fn render_mission_markdown(
             || playbook.checklist.iter().any(|item| !item.trim().is_empty())
             || !playbook.output_notes.trim().is_empty())
     {
-        out.push_str(&format!("## Playbook: {}\n\n", playbook.name.trim()));
+        let heading = if playbook.name.trim().is_empty() {
+            "## Playbook".to_string()
+        } else {
+            format!("## Playbook: {}", playbook.name.trim())
+        };
+        out.push_str(&format!("{heading}\n\n"));
         if !playbook.instructions.trim().is_empty() {
             out.push_str(&format!(
                 "{}\n\n",
@@ -229,7 +248,8 @@ pub fn render_mission_markdown(
     if mission.include_report_instructions {
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "When complete, submit a structured report with `shipdeck report --mission {}`. Use `--agent \"Agent\"`, `--verdict`, `--summary`, and one or more `--finding` arguments as appropriate. Include confirmed findings with file and line references; do not claim checks passed unless they were run.\n",
+            "When complete, submit a structured report with `shipdeck report --mission {}`. Allowed verdicts are `approve`, `request_changes`, `comment`, and `blocked`; finding severities are `blocker`, `major`, `minor`, `nit`, and `info`.\n\n```bash\nshipdeck report --mission {} --agent \"Agent\" --verdict request_changes --summary \"Short summary\" --finding \"major|Short title|path/to/file.rs:42|Details\"\n```\n\nInclude confirmed findings with file and line references; do not claim checks passed unless they were run.\n",
+            mission.id,
             mission.id
         ));
     }
@@ -237,13 +257,24 @@ pub fn render_mission_markdown(
     out
 }
 
-fn append_list_section(out: &mut String, heading: &str, values: &[String]) {
-    let values: Vec<_> = values.iter().map(|value| value.trim()).filter(|value| !value.is_empty()).collect();
+fn append_list_section(
+    out: &mut String,
+    heading: &str,
+    values: &[String],
+    mission: &Mission,
+    repo: Option<&RepoProfile>,
+) {
+    let values: Vec<_> = values
+        .iter()
+        .map(|value| substitute_vars(value.trim(), mission, repo))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
     if values.is_empty() {
         return;
     }
     out.push_str(&format!("## {heading}\n\n"));
-    for value in values {
+    for value in &values {
         out.push_str(&format!("- {value}\n"));
     }
     out.push('\n');
@@ -322,31 +353,57 @@ fn append_repo_context(out: &mut String, repo: &RepoProfile, mission: &Mission) 
             repo.environment_constraints.trim()
         ));
     }
+    let commands = [
+        ("test", repo.commands.test.trim()),
+        ("lint", repo.commands.lint.trim()),
+        ("typecheck", repo.commands.typecheck.trim()),
+        ("build", repo.commands.build.trim()),
+    ]
+    .into_iter()
+    .filter(|(_, command)| !command.is_empty())
+    .map(|(name, command)| format!("{name}: `{command}`"))
+    .collect::<Vec<_>>();
     if !repo.verification_notes.trim().is_empty() {
         out.push_str(&format!(
-            "- **Verification:** {}\n",
+            "- **Verification notes:** {}\n",
             repo.verification_notes.trim()
         ));
-    } else {
-        let commands = [
-            ("test", repo.commands.test.trim()),
-            ("lint", repo.commands.lint.trim()),
-            ("typecheck", repo.commands.typecheck.trim()),
-            ("build", repo.commands.build.trim()),
-        ]
-        .into_iter()
-        .filter(|(_, command)| !command.is_empty())
-        .map(|(name, command)| format!("{name}: `{command}`"))
-        .collect::<Vec<_>>();
-        if !commands.is_empty() {
-            out.push_str(&format!("- **Verification:** {}\n", commands.join("; ")));
+    }
+    if !commands.is_empty() {
+        out.push_str(&format!("- **Verification commands:** {}\n", commands.join("; ")));
+    }
+    if repo.verification_notes.trim().is_empty() && commands.is_empty() {
+        if mission.attached_ci_workflows.is_empty() {
+            out.push_str("- **Verification:** Run the repository's relevant checks (tests, lint, typecheck, or build as applicable).\n");
+        } else {
+            out.push_str(&format!(
+                "- **Verification:** Follow the attached CI workflows: {}.\n",
+                mission
+                    .attached_ci_workflows
+                    .iter()
+                    .map(|workflow| format!("`{workflow}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
-    if !repo.conventions.trim().is_empty() {
-        out.push_str("\nApply the repository conventions in the existing instruction files and nearby code; avoid duplicating them here.\n");
-    }
-    if !repo.architecture_notes.trim().is_empty() {
-        out.push_str("\nUse the repository architecture notes as context; inspect relevant source before making assumptions.\n");
+    if repo.has_agents_md {
+        if !repo.conventions.trim().is_empty() || !repo.architecture_notes.trim().is_empty() {
+            out.push_str("\nFollow repository conventions and architecture guidance in the agent instruction files listed above; avoid duplicating that guidance here.\n");
+        }
+    } else {
+        if !repo.conventions.trim().is_empty() {
+            out.push_str(&format!(
+                "\n### Conventions\n\n{}\n",
+                substitute_vars(repo.conventions.trim(), mission, Some(repo))
+            ));
+        }
+        if !repo.architecture_notes.trim().is_empty() {
+            out.push_str(&format!(
+                "\n### Architecture Notes\n\n{}\n",
+                substitute_vars(repo.architecture_notes.trim(), mission, Some(repo))
+            ));
+        }
     }
     out.push('\n');
 }

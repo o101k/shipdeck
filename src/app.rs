@@ -554,7 +554,7 @@ impl ShipDeckApp {
                                             }
                                             self.playbooks_state.selected_playbook_id =
                                                 Some(new_id);
-                                                                                                                                    self.return_wizard_step = Some(step);
+                                            self.return_wizard_step = Some(step);
                                             self.main_view = MainView::Playbooks;
                                             request_focus_slot(&ctx, FOCUS_SLOT_PLAYBOOK_NAME);
                                             self.dirty = true;
@@ -659,7 +659,7 @@ impl ShipDeckApp {
                                         if let Some(playbook_id) = w_actions.edit_playbook {
                                             self.playbooks_state.selected_playbook_id =
                                                 Some(playbook_id);
-                                                                                                                                    self.return_wizard_step = Some(step);
+                                            self.return_wizard_step = Some(step);
                                             self.main_view = MainView::Playbooks;
                                             request_form_entry_focus(&ctx);
                                         }
@@ -708,7 +708,7 @@ impl ShipDeckApp {
                                             }
                                             self.playbooks_state.selected_playbook_id =
                                                 Some(new_id);
-                                                                                                                                    self.main_view = MainView::Playbooks;
+                                            self.main_view = MainView::Playbooks;
                                             request_focus_slot(&ctx, FOCUS_SLOT_PLAYBOOK_NAME);
                                             self.dirty = true;
                                             self.feedback.push_toast(
@@ -1193,7 +1193,7 @@ impl ShipDeckApp {
     }
 
     pub fn create_new_pr_review_with_mode(&mut self, mode: MissionMode, tokens: &ThemeTokens) {
-        let mut mission = Mission {
+        let mission = Mission {
             id: Uuid::new_v4(),
             repo_id: None,
             playbook_id: None,
@@ -1458,7 +1458,7 @@ impl ShipDeckApp {
                         .map(|m| (m.id, default_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
-                                            self.wizard_state.reset_step2_editors();
+                    self.wizard_state.reset_step2_editors();
                     self.return_wizard_step = None;
 
                     if let Some((next_id, next_step)) = next_active {
@@ -1790,7 +1790,7 @@ impl ShipDeckApp {
                 let new_id = playbook.id;
                 self.data.playbooks.push(playbook);
                 self.playbooks_state.selected_playbook_id = Some(new_id);
-                                                self.active_app = ActiveApp::Missions;
+                self.active_app = ActiveApp::Missions;
                 self.main_view = MainView::Playbooks;
                 request_focus_slot(ctx, FOCUS_SLOT_PLAYBOOK_NAME);
                 self.dirty = true;

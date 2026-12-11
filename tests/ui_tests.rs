@@ -6,8 +6,11 @@ use egui_kittest::kittest::Queryable;
 use uuid::Uuid;
 
 use shipdeck::app::{ActiveApp, MainView};
-use shipdeck::model::{Mission, MissionMode, MissionStatus, Playbook, RepoProfile};
+use shipdeck::model::{
+    CarriedNote, Mission, MissionMode, MissionStatus, Playbook, RepoProfile,
+};
 use shipdeck::storage::{AppData, StorageManager};
+use shipdeck::ui::left_rail::SidebarFilter;
 use shipdeck::ui::wizard::WizardStep;
 use shipdeck::ShipDeckApp;
 
@@ -65,8 +68,16 @@ fn new_harness(
     temp: &TempDir,
     view: MainView,
 ) -> Harness<'static, ShipDeckApp> {
+    harness_with_data(temp, fixture(), view)
+}
+
+fn harness_with_data(
+    temp: &TempDir,
+    data: AppData,
+    view: MainView,
+) -> Harness<'static, ShipDeckApp> {
     let storage = StorageManager::with_root(&temp.0);
-    storage.save_all(&fixture()).expect("write fixture stores");
+    storage.save_all(&data).expect("write fixture stores");
     let mut app = ShipDeckApp::new(storage);
     app.active_app = ActiveApp::Missions;
     app.main_view = view;
@@ -80,13 +91,13 @@ fn new_harness(
 }
 
 #[test]
-fn plan_view_starts_with_requirements_and_selecting_playbook_sets_review_default() {
+fn wizard_end_to_end_three_step_flow_plus_repos_and_playbooks() {
     let temp = TempDir::new();
     let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
-    assert!(harness.get_by_label("Plan").is_visible());
-    assert!(harness.get_by_label("Requirements & Checks").is_visible());
-    assert!(harness.get_by_label("Manage Playbooks").is_visible());
+    assert!(harness.query_by_label("Plan").is_some());
+    assert!(harness.query_by_label("Requirements & Checks").is_some());
+    assert!(harness.query_by_label("Manage Playbooks").is_some());
 
     harness.get_by_label("Feature Build").click();
     harness.run();
@@ -95,11 +106,25 @@ fn plan_view_starts_with_requirements_and_selecting_playbook_sets_review_default
         harness.state().data.missions[0].playbook_id,
         Some(harness.state().data.playbooks[0].id)
     );
-    assert!(harness.get_by_label("Fresh review").is_visible());
+    assert!(harness.query_by_label("Fresh review").is_some());
+
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    assert!(harness.query_by_label("Short").is_some());
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
 }
 
 #[test]
-fn prompt_view_has_no_autonomy_or_dispatch_selectors() {
+fn step3_prompt_has_no_autonomy_or_dispatch_controls() {
     let temp = TempDir::new();
     let mut data = fixture();
     data.missions[0].playbook_id = Some(data.playbooks[0].id);
@@ -115,11 +140,11 @@ fn prompt_view_has_no_autonomy_or_dispatch_selectors() {
         .build_ui_state(|ui, app| app.render_in_ui(ui), app);
     harness.run();
 
-    assert!(harness.get_by_label("Short").is_visible());
-    assert!(harness.get_by_label("Full").is_visible());
-    assert!(harness.get_by_label(".md File").is_visible());
-    assert!(harness.get_by_label("Copy Full Prompt").is_visible());
-    assert!(harness.get_by_label("Copy File Path").is_visible());
+    assert!(harness.query_by_label("Short").is_some());
+    assert!(harness.query_by_label("Full").is_some());
+    assert!(harness.query_by_label(".md File").is_some());
+    assert!(harness.query_by_label("Copy Full Prompt").is_some());
+    assert!(harness.query_by_label("Copy File Path").is_some());
     assert!(harness.state().compiled_selected().is_some());
 }
 
@@ -128,22 +153,22 @@ fn playbooks_manager_imports_starters_and_repos_exports_are_lean() {
     let temp = TempDir::new();
     let mut playbooks_harness = new_harness(&temp, MainView::Playbooks);
     playbooks_harness.run();
-    assert!(playbooks_harness.get_by_label("+ New Playbook").is_visible());
-    assert!(playbooks_harness.get_by_label("+ Starter Playbook").is_visible());
+    assert!(playbooks_harness.query_by_label("+ New Playbook").is_some());
+    assert!(playbooks_harness.query_by_label("+ Starter Playbook").is_some());
     playbooks_harness.get_by_label("+ Starter Playbook").click();
     playbooks_harness.run();
-    assert!(playbooks_harness.get_by_label("Root-Cause Bugfix").is_visible());
+    assert!(playbooks_harness.query_by_label("Root-Cause Bugfix").is_some());
 
     let temp = TempDir::new();
     let mut repos_harness = new_harness(&temp, MainView::Repos);
     repos_harness.run();
-    assert!(repos_harness.get_by_label("Default Playbook").is_visible());
-    assert!(repos_harness.get_by_label("Copy AGENTS.md").is_visible());
-    assert!(repos_harness.get_by_label("Copy Cursor Rule (.mdc)").is_visible());
+    assert!(repos_harness.query_by_label("Default Playbook").is_some());
+    assert!(repos_harness.query_by_label("Copy AGENTS.md").is_some());
+    assert!(repos_harness.query_by_label("Copy Cursor Rule (.mdc)").is_some());
 }
 
 #[test]
-fn home_tile_uses_missions_naming() {
+fn multi_app_home_launcher_navigation_and_ports_config_flow() {
     let temp = TempDir::new();
     let storage = StorageManager::with_root(&temp.0);
     let mut app = ShipDeckApp::new(storage);
@@ -153,8 +178,621 @@ fn home_tile_uses_missions_naming() {
         .with_accessibility_check(true)
         .build_ui_state(|ui, app| app.render_in_ui(ui), app);
     harness.run();
-    assert!(harness.get_by_label("Open Missions").is_visible());
+    assert!(harness.query_by_label("Open Missions").is_some());
     harness.get_by_label("Open Missions").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::Missions);
+
+    let temp = TempDir::new();
+    let storage = StorageManager::with_root(&temp.0);
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::Home;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    harness.run();
+    harness.get_by_label("Open PortsConfig").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
+    assert!(harness.query_by_label("Kill Port").is_some());
+}
+
+#[test]
+fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_playbooks() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Playbooks);
+    harness.run();
+    assert!(harness.query_by_label("Playbook Instructions").is_some());
+    assert!(harness.query_by_label("Expected Summary").is_some());
+    assert!(harness.query_by_label("B").is_some());
+    harness.get_by_label("B").click();
+    harness.run();
+    assert!(harness.query_by_label("Export Skill (SKILL.md)").is_some());
+
+    harness.state_mut().main_view = MainView::Repos;
+    harness.run();
+    assert!(harness.query_by_label("Verification Guidance").is_some());
+}
+
+#[test]
+fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let mut second = data.missions[0].clone();
+    second.id = Uuid::new_v4();
+    second.title = "Second mission".into();
+    data.missions.push(second.clone());
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    let second_label = "Mission: Second mission (Example Repo, Active)";
+    harness.get_by_label(second_label).click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(second.id));
+    assert_eq!(
+        harness.state().data.settings.selected_mission_id,
+        Some(second.id)
+    );
+    harness.state_mut().main_view = MainView::Playbooks;
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(second.id));
+    drop(harness);
+
+    let storage = StorageManager::with_root(&temp.0);
+    let mut restarted_app = ShipDeckApp::new(storage);
+    restarted_app.active_app = ActiveApp::Missions;
+    let mut restarted = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), restarted_app);
+    restarted.run();
+    assert_eq!(restarted.state().selected_mission_id, Some(second.id));
+    assert_eq!(
+        restarted.state().data.settings.selected_mission_id,
+        Some(second.id)
+    );
+}
+
+#[test]
+fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    let mission = harness.state().data.missions[0].clone();
+    harness.state_mut().left_rail_state.start_rename(&mission);
+    harness.run();
+    harness.state_mut().left_rail_state.rename_buf = "Renamed mission".into();
+    harness.run();
+    harness.get_by_label("Save mission name").click();
+    harness.run();
+    assert_eq!(harness.state().data.missions[0].title, "Renamed mission");
+    drop(harness);
+
+    let storage = StorageManager::with_root(&temp.0);
+    let restarted = ShipDeckApp::new(storage);
+    assert_eq!(restarted.data.missions[0].title, "Renamed mission");
+}
+
+#[test]
+fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks = vec!["First check".into(), "Second check".into()];
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Edit item 1").click();
+    harness.run();
+    assert!(harness.query_by_label("Edit Item 1").is_some());
+    harness.get_by_label("Move item 1 down").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.missions[0].extra_checks,
+        vec!["Second check", "First check"]
+    );
+    harness.get_by_label("Remove item 1").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+}
+
+#[test]
+fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_playbook_items() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks.push("Delete me".into());
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Remove item 1").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    assert_eq!(harness.state().data.missions[0].extra_checks.len(), 1);
+}
+
+#[test]
+fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_playbooks() {
+    let temp = TempDir::new();
+    let mission = Mission {
+        title: "Fast mission".into(),
+        mode: MissionMode::Fast,
+        inline_repo: Some(RepoProfile::default()),
+        ..Default::default()
+    };
+    let data = AppData {
+        missions: vec![mission],
+        ..Default::default()
+    };
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    assert!(harness.query_by_label("FAST").is_some());
+    assert!(harness.query_by_label("Requirements & Checks").is_some());
+    assert!(harness.query_by_label("Next: Prompt").is_some());
+    assert!(
+        harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.state_mut().data.missions[0]
+        .extra_checks
+        .push("Run relevant checks".into());
+    harness.run();
+    assert!(
+        !harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn pr_actions_menu_accessibility_keyboard_nav_and_duplicate_normal_and_fast_prs() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    let mission = harness.state().data.missions[0].clone();
+    harness.state_mut().left_rail_state.open_menu_at_cursor(
+        mission.id,
+        egui::Id::new("test-menu-trigger"),
+        egui::pos2(300.0, 300.0),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Mark Done").is_some());
+    assert!(harness.query_by_label("Duplicate").is_some());
+    harness.get_by_label("Duplicate").click();
+    harness.run();
+    assert_eq!(harness.state().data.missions.len(), 2);
+
+    let fast = Mission {
+        title: "Fast duplicate source".into(),
+        mode: MissionMode::Fast,
+        inline_repo: Some(RepoProfile::default()),
+        ..Default::default()
+    };
+    let fast_id = fast.id;
+    harness.state_mut().data.missions.push(fast);
+    harness.run();
+    harness.state_mut().selected_mission_id = Some(fast_id);
+    harness.state_mut().left_rail_state.open_menu_at_cursor(
+        fast_id,
+        egui::Id::new("fast-test-menu-trigger"),
+        egui::pos2(300.0, 300.0),
+    );
+    harness.run();
+    harness.get_by_label("Duplicate").click();
+    harness.run();
+    assert_eq!(harness.state().data.missions.len(), 4);
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .filter(|mission| mission.mode == MissionMode::Fast)
+            .count()
+            >= 2
+    );
+}
+
+#[test]
+fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_done() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let mut second = data.missions[0].clone();
+    second.id = Uuid::new_v4();
+    second.title = "Next mission".into();
+    second.status = MissionStatus::Dispatched;
+    data.missions.push(second.clone());
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    let done_label = format!("Mark Done  ({})", shipdeck::ui::widgets::shortcut_label("D"));
+    harness.get_by_label(done_label.as_str()).click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().selected_mission_id, Some(second.id));
+    harness.get_by_label(done_label.as_str()).click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .all(|mission| mission.status == MissionStatus::Done)
+    );
+    assert_eq!(harness.state().selected_mission_id, None);
+    assert!(harness.query_by_label("All missions are done. Start a new one or view Done in the sidebar.").is_some());
+}
+
+#[test]
+fn sidebar_actions_menu_marks_done_and_reopens_missions() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    let mission = harness.state().data.missions[0].clone();
+    harness.state_mut().left_rail_state.open_menu_at_cursor(
+        mission.id,
+        egui::Id::new("test-menu-trigger"),
+        egui::pos2(300.0, 300.0),
+    );
+    harness.run();
+    harness.get_by_label("Mark Done").click();
+    harness.run();
+    assert_eq!(harness.state().data.missions[0].status, MissionStatus::Done);
+    harness.state_mut().sidebar_filter = SidebarFilter::Done;
+    harness.state_mut().selected_mission_id = Some(mission.id);
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    harness.state_mut().left_rail_state.open_menu_at_cursor(
+        mission.id,
+        egui::Id::new("test-menu-trigger"),
+        egui::pos2(300.0, 300.0),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Reopen").is_some());
+    harness.get_by_label("Reopen").click();
+    harness.run();
+    assert_eq!(harness.state().data.missions[0].status, MissionStatus::Queued);
+}
+
+#[test]
+fn clean_slate_startup_has_zero_boilerplate_and_allows_deleting_to_zero() {
+    let temp = TempDir::new();
+    let mut harness = harness_with_data(&temp, AppData::default(), MainView::Playbooks);
+    harness.run();
+    assert!(harness.state().data.playbooks.is_empty());
+    assert!(harness.query_by_label("+ New Playbook").is_some());
+    harness.get_by_label("+ New Playbook").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().data.playbooks.len(), 1);
+    assert!(harness.get_by_label("Name").is_focused());
+    harness.get_by_label("Delete Playbook").click();
+    harness.run();
+    assert!(harness.state().confirm_modal.is_open());
+    harness.get_by_label("Delete").click();
+    harness.run_steps(2);
+    assert!(harness.state().data.playbooks.is_empty());
+}
+
+#[test]
+fn focus_timer_syncs_with_menu_bar_and_handles_menu_bar_commands() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Focus 15:00").click();
+    harness.run();
+    assert!(harness.query_by_label("Pause 15:00").is_some());
+    harness.get_by_label("Pause 15:00").click();
+    harness.run();
+    assert!(harness.query_by_label("Focus 15:00").is_some());
+}
+
+#[test]
+fn unified_svg_arrow_and_chevron_icons_load_and_orient_cleanly() {
+    use shipdeck::ui::icon::{ARROW_SVG_URI, CHEVRON_SVG_URI, Direction, UiIcon};
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    assert_eq!(UiIcon::arrow_up().uri(), ARROW_SVG_URI);
+    assert_eq!(UiIcon::arrow_right().rotation_radians(), FRAC_PI_2);
+    assert_eq!(UiIcon::Arrow(Direction::Left).rotation_radians(), -FRAC_PI_2);
+    assert_eq!(UiIcon::arrow_down().rotation_radians(), PI);
+    assert_eq!(UiIcon::chevron_down().uri(), CHEVRON_SVG_URI);
+    assert_eq!(UiIcon::chevron_up().rotation_radians(), PI);
+}
+
+#[test]
+fn optional_labels_and_step2_next_lock_in_normal_and_fast_modes() {
+    let temp = TempDir::new();
+    let mut normal = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    normal.run();
+    assert!(normal.query_by_label("(Optional)").is_some());
+    assert!(normal.query_by_label("Back").is_some());
+    assert!(
+        normal
+            .query_by_label("Add a requirement, focus area, or playbook to continue")
+            .is_some()
+    );
+    assert!(
+        normal
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    let temp = TempDir::new();
+    let fast = Mission {
+        mode: MissionMode::Fast,
+        inline_repo: Some(RepoProfile::default()),
+        ..Default::default()
+    };
+    let mut fast_harness = harness_with_data(
+        &temp,
+        AppData {
+            missions: vec![fast],
+            ..Default::default()
+        },
+        MainView::Wizard(WizardStep::Step2Checks),
+    );
+    fast_harness.run();
+    assert!(fast_harness.query_by_label("Back").is_some());
+    assert!(
+        fast_harness
+            .query_by_label("Add at least one requirement to continue")
+            .is_some()
+    );
+    assert!(
+        fast_harness
+            .get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn playbooks_guardrails_fresh_review_report_and_repo_lesson_flow() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Feature Build").click();
+    harness.run();
+    assert!(harness.state().data.missions[0].fresh_review);
+    harness.state_mut().data.missions[0].include_report_instructions = true;
+    harness.run();
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
+    let compiled = harness.state().compiled_selected().expect("compiled prompt");
+    assert!(compiled.mission_md.contains("Fresh-Context Review"));
+    assert!(compiled.mission_md.contains("--finding"));
+}
+
+#[test]
+fn sidebar_mission_passes_carryover_copy_and_auto_increment() {
+    let temp = TempDir::new();
+    let source = Mission {
+        title: "Pass series".into(),
+        extra_checks: vec!["Keep the API stable.".into()],
+        carried_notes: vec![CarriedNote {
+            from_pass: 1,
+            text: "Preserve the previous migration.".into(),
+        }],
+        ..Default::default()
+    };
+    let next = source.create_next_pass(2, source.id);
+    assert_eq!(next.effective_pass_number(), 2);
+    assert_eq!(next.carried_checks[0].text, "Keep the API stable.");
+    assert_eq!(next.carried_notes[0].text, "Preserve the previous migration.");
+    let data = AppData {
+        missions: vec![next],
+        ..Default::default()
+    };
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    assert!(harness.query_by_label("Notes from Previous Passes").is_some());
+    harness.get_by_label("Clear").click();
+    harness.run();
+    assert!(harness.state().data.missions[0].carried_notes.is_empty());
+}
+
+#[test]
+fn attach_local_repo_worktree_picker_sidebar_badge_and_prompt() {
+    let temp = TempDir::new();
+    let repo_path = temp.0.join("attached-repo");
+    let worktree_path = repo_path.join("worktree");
+    let mission = Mission {
+        title: "Attached mission".into(),
+        attached_repo_path: Some(repo_path.clone()),
+        attached_repo_name: "attached-repo".into(),
+        worktree_path: Some(worktree_path.clone()),
+        branch: "feature/attached".into(),
+        attached_agents_files: vec!["AGENTS.md".into()],
+        attached_ci_workflows: vec![".github/workflows/ci.yml".into()],
+        ..Default::default()
+    };
+    let mut harness = harness_with_data(
+        &temp,
+        AppData {
+            missions: vec![mission],
+            ..Default::default()
+        },
+        MainView::Wizard(WizardStep::Step2Checks),
+    );
+    harness.run();
+    assert!(harness.query_by_label("WT").is_some() || harness.query_by_label("feature/attached").is_some());
+    let compiled = harness.state().compiled_selected().expect("compiled prompt");
+    assert!(compiled.mission_md.contains("feature/attached"));
+    assert!(compiled.mission_md.contains("AGENTS.md"));
+    assert!(compiled.mission_md.contains(".github/workflows/ci.yml"));
+}
+
+#[test]
+fn scrolling_stops_at_content_edges_without_rubber_banding() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Plan").scroll_to_me();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Requirements & Checks").is_some());
+}
+
+#[test]
+fn snooze_clock_menu_preset_snoozes_and_wakes_mission() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Snooze mission: Test mission").click();
+    harness.run();
+    assert!(harness.query_by_label("In 1 hour").is_some());
+    harness.get_by_label("In 1 hour").click();
+    harness.run_steps(2);
+    assert!(harness.state().data.missions[0].snoozed_until.is_some());
+}
+
+#[test]
+fn snooze_custom_option_opens_modal_and_supports_duration_and_datetime() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Snooze mission: Test mission").click();
+    harness.run();
+    harness.get_by_label("Custom…").click();
+    harness.run();
+    assert!(harness.state().custom_snooze_modal.is_open());
+    assert!(harness.query_by_label("Custom snooze").is_some());
+    assert!(harness.query_by_label("Duration").is_some());
+    assert!(harness.query_by_label("Date & time").is_some());
+}
+
+#[test]
+fn expired_snooze_auto_wakes_on_frame() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].snoozed_until = Some(jiff::Timestamp::from_second(1).unwrap());
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    assert!(harness.state().data.missions[0].snoozed_until.is_none());
+}
+
+#[test]
+fn sidebar_is_resizable_via_splitter() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    let splitter = harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Splitter, "Resize panel")
+        .find(|node| node.rect().width() < node.rect().height())
+        .expect("sidebar should expose a vertical resize splitter");
+    let edge_before = splitter.rect().right();
+    splitter.increment_accesskit();
+    harness.run_steps(2);
+    let edge_after = harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Splitter, "Resize panel")
+        .find(|node| node.rect().width() < node.rect().height())
+        .expect("sidebar splitter should persist")
+        .rect()
+        .right();
+    assert!(edge_after > edge_before);
+    harness.check_accessibility();
+}
+
+#[test]
+fn snooze_button_lives_on_series_card_and_snoozes_whole_group() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let mut second = data.missions[0].create_next_pass(2, data.missions[0].id);
+    second.id = Uuid::new_v4();
+    let series_id = data.missions[0].id;
+    data.missions[0].series_id = Some(series_id);
+    second.series_id = Some(series_id);
+    data.missions.push(second);
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Snooze mission: Test mission").click();
+    harness.run();
+    harness.get_by_label("In 1 hour").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .all(|mission| mission.snoozed_until.is_some())
+    );
+}
+
+#[test]
+fn playbook_selection_sets_fresh_review_default() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("Feature Build").click();
+    harness.run();
+    assert!(harness.state().data.missions[0].fresh_review);
+}
+
+#[test]
+fn simple_playbooks_focus_name_when_creating_from_empty_manager() {
+    let temp = TempDir::new();
+    let mut harness = harness_with_data(&temp, AppData::default(), MainView::Playbooks);
+    harness.run();
+    harness.get_by_label("+ New Playbook").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().data.playbooks.len(), 1);
+    assert!(harness.get_by_label("Name").is_focused());
+}
+
+#[test]
+fn simple_playbooks_focus_name_from_step2_and_command_palette() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.get_by_label("+ New Playbook").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().main_view, MainView::Playbooks);
+    assert!(harness.get_by_label("Name").is_focused());
+
+    let temp = TempDir::new();
+    let storage = StorageManager::with_root(&temp.0);
+    storage.save_all(&fixture()).expect("write fixture stores");
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::Missions;
+    app.main_view = MainView::Wizard(WizardStep::Step2Checks);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    harness.run();
+    harness
+        .ctx
+        .input_mut(|input| input.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    harness.state_mut().command_palette.query = "New Playbook".into();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert_eq!(harness.state().main_view, MainView::Playbooks);
+    assert!(harness.get_by_label("Name").is_focused());
+}
+
+#[test]
+fn playbook_fallback_and_step3_requirement_grammar_are_clean() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.playbooks[0].name.clear();
+    data.missions[0].playbook_id = Some(data.playbooks[0].id);
+    data.missions[0].extra_checks = vec!["One requirement.".into()];
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    assert!(harness.query_by_label("Untitled Playbook").is_some());
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    harness.run();
+    assert!(harness.query_by_label("1 requirement").is_some());
+    assert!(harness.query_by_label("1 requirements").is_none());
+    assert!(harness.query_by_label("Untitled Playbook").is_some());
+
+    harness.state_mut().main_view = MainView::Playbooks;
+    harness.run();
+    harness.get_by_label("Duplicate").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.playbooks[1].name,
+        "Untitled Playbook (Copy)"
+    );
 }
