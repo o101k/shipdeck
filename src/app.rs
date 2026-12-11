@@ -17,6 +17,10 @@ use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_comm
 use crate::ui::confirm_modal::{
     ConfirmDeleteOutcome, ConfirmDeleteState, DeleteTarget, render_confirm_delete_modal,
 };
+use crate::ui::find_in_page::{
+    FindInPageState, PageLayerCapture, begin_frame, find_input_id, finish_frame, paint_index,
+    render_find_bar,
+};
 use crate::ui::home::render_home;
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
@@ -89,6 +93,7 @@ pub struct ShipDeckApp {
     pub playbooks_state: SimplePlaybooksState,
     pub ports_state: PortsConfigState,
     pub command_palette: CommandPaletteState,
+    pub find_in_page: FindInPageState,
     pub confirm_modal: ConfirmDeleteState,
     pub new_pr_modal: NewPrModalState,
     pub custom_snooze_modal: CustomSnoozeModalState,
@@ -198,6 +203,7 @@ impl ShipDeckApp {
             playbooks_state,
             ports_state: PortsConfigState::default(),
             command_palette: CommandPaletteState::default(),
+            find_in_page: FindInPageState::default(),
             confirm_modal: ConfirmDeleteState::default(),
             new_pr_modal: NewPrModalState::default(),
             custom_snooze_modal: CustomSnoozeModalState::default(),
@@ -409,6 +415,17 @@ impl ShipDeckApp {
                 || self.left_rail_state.is_snooze_menu_open(),
         );
 
+        // Find-in-Page per-pass bookkeeping: publish scan intent + registries
+        // before any page panels render, and remember the page signature so
+        // query/page/viewport changes invalidate the match list.
+        let find_page_sig = self.find_page_signature();
+        begin_frame(&ctx, &mut self.find_in_page, find_page_sig, self.dirty);
+
+        // Capture the paint shape ranges of the searchable page regions so
+        // Find-in-Page only ever searches the left rail + central panel —
+        // never the TopBar, the find bar itself, modals, or toasts.
+        let page_layer_id = ui.layer_id();
+
         let prev_active_app = self.active_app;
         let prev_main_view = self.main_view;
 
@@ -423,6 +440,8 @@ impl ShipDeckApp {
             self.data.settings.default_sprint_minutes,
         );
         self.apply_top_bar_actions(top_actions);
+
+        let rail_shape_start = paint_index(&ctx, page_layer_id);
 
         // Wake expired snoozes before the sidebar renders so they reappear immediately.
         self.tick_snoozes(&ctx, &tokens);
@@ -444,6 +463,9 @@ impl ShipDeckApp {
         } else {
             set_focus_region_bounds(&ctx, None, Some(0.0));
         }
+
+        let rail_shape_end = paint_index(&ctx, page_layer_id);
+        let central_shape_start = rail_shape_end;
 
         let view_group_key = match self.active_app {
             ActiveApp::Home => 100u64,
@@ -803,6 +825,8 @@ impl ShipDeckApp {
                 );
             });
 
+        let central_shape_end = paint_index(&ctx, page_layer_id);
+
         if let Some(palette_action) =
             render_command_palette(&ctx, &tokens, &mut self.command_palette, &self.data)
         {
@@ -838,9 +862,84 @@ impl ShipDeckApp {
 
         self.invalidate_step3_compiled_cache(&ctx);
 
+        // Find-in-Page: render the floating bar (Foreground layer, never
+        // searched), then discover/highlight matches in the page layers.
+        render_find_bar(&ctx, &tokens, &mut self.find_in_page);
+        finish_frame(
+            &ctx,
+            &tokens,
+            &mut self.find_in_page,
+            find_page_sig,
+            &PageLayerCapture {
+                layer_id: page_layer_id,
+                central: (central_shape_start, central_shape_end),
+                rail: if self.active_app == ActiveApp::Missions {
+                    Some((rail_shape_start, rail_shape_end))
+                } else {
+                    None
+                },
+            },
+        );
+
         if self.dirty {
+            if self.find_in_page.is_open && !self.find_in_page.query.is_empty() {
+                self.find_in_page.mark_needs_scan();
+                ctx.request_repaint();
+            }
             self.persist_now(&tokens);
         }
+    }
+
+    /// Cheap signature of the currently visible page; Find-in-Page rescans
+    /// whenever this changes.
+    fn find_page_signature(&self) -> u64 {
+        let view = match self.main_view {
+            MainView::Wizard(step) => (step.number() as u64) + 1,
+            MainView::Repos => 100,
+            MainView::Playbooks => 200,
+        };
+        let app = match self.active_app {
+            ActiveApp::Home => 0u64,
+            ActiveApp::Missions => 1,
+            ActiveApp::PortsConfig => 2,
+        };
+        let mission = self
+            .selected_mission_id
+            .map(|id| id.as_u64_pair().0)
+            .unwrap_or(0);
+        let tab = match self.output_tab {
+            OutputTab::OneLiner => 0u64,
+            OutputTab::FullPrompt => 1,
+            OutputTab::MissionMarkdown => 2,
+        };
+        let filter = match self.sidebar_filter {
+            SidebarFilter::Active => 0u64,
+            SidebarFilter::Done => 1,
+            SidebarFilter::All => 2,
+        };
+        let repo = self
+            .repos_state
+            .selected_repo_id
+            .map(|id| id.as_u64_pair().0)
+            .unwrap_or(0);
+        let playbook = self
+            .playbooks_state
+            .selected_playbook_id
+            .map(|id| id.as_u64_pair().0)
+            .unwrap_or(0);
+        let flags = u64::from(self.repos_state.advanced_open)
+            | (u64::from(self.left_rail_state.snoozed_section_expanded) << 1)
+            | (u64::from(self.ports_state.validation_error.is_some()) << 2)
+            | (u64::from(self.ports_state.busy_port.unwrap_or(0)) << 4)
+            | ((self.ports_state.history.len() as u64) << 20);
+        app.rotate_left(3)
+            ^ view.rotate_left(9)
+            ^ mission.rotate_left(21)
+            ^ tab.rotate_left(33)
+            ^ filter.rotate_left(37)
+            ^ repo.rotate_left(41)
+            ^ playbook.rotate_left(49)
+            ^ flags.rotate_left(55)
     }
 
     fn set_selected_mission(&mut self, id: Option<Uuid>) {
@@ -1749,6 +1848,11 @@ impl ShipDeckApp {
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
+            PaletteAction::FindInPage => {
+                self.left_rail_state.close_all_menus();
+                self.find_in_page.open_with_restore(prev_focus);
+                focus_handled = true;
+            }
             PaletteAction::NewPrReview => {
                 self.active_app = ActiveApp::Missions;
                 self.left_rail_state.close_all_menus();
@@ -1977,6 +2081,91 @@ impl ShipDeckApp {
 
         if self.command_palette.is_open {
             return;
+        }
+
+        // Cmd+F / Ctrl+F opens (or re-focuses) the Find-in-Page bar. Handled
+        // before the Missions-only guard below so it works across ALL views
+        // (Home, PortsConfig, and every Missions view).
+        if ctx.input_mut(|i| {
+            !i.modifiers.shift
+                && !i.modifiers.alt
+                && i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+        }) {
+            if self.find_in_page.is_open {
+                self.find_in_page.refocus_input();
+            } else {
+                self.left_rail_state.close_all_menus();
+                let prev_focus = ctx.memory(|m| m.focused());
+                self.find_in_page.open_with_restore(prev_focus);
+            }
+            return;
+        }
+
+        // While the find bar is open, own the Find-in-Page navigation keys.
+        // The bar is non-modal: every other page shortcut still works, and
+        // the page itself stays fully interactive.
+        if self.find_in_page.is_open {
+            let rail_menu_open = self.left_rail_state.is_menu_open()
+                || self.left_rail_state.is_snooze_menu_open();
+            let find_input_focused = ctx.memory(|m| m.has_focus(find_input_id()));
+            let mut close_requested = false;
+            let mut jump_next = false;
+            let mut jump_prev = false;
+            ctx.input_mut(|i| {
+                let no_cmd_or_alt = !i.modifiers.command && !i.modifiers.alt;
+                if !rail_menu_open
+                    && no_cmd_or_alt
+                    && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                {
+                    close_requested = true;
+                } else if !i.modifiers.alt
+                    && i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::G,
+                    )
+                {
+                    jump_prev = true;
+                } else if !i.modifiers.alt
+                    && !i.modifiers.shift
+                    && i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)
+                {
+                    jump_next = true;
+                } else if no_cmd_or_alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3) {
+                    jump_prev = true;
+                } else if no_cmd_or_alt && i.consume_key(egui::Modifiers::NONE, egui::Key::F3) {
+                    jump_next = true;
+                } else if find_input_focused
+                    && no_cmd_or_alt
+                    && i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
+                {
+                    // Consumed before the find bar's TextEdit renders so focus
+                    // STAYS in the find input, exactly like Chrome.
+                    jump_prev = true;
+                } else if find_input_focused
+                    && no_cmd_or_alt
+                    && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                {
+                    jump_next = true;
+                }
+            });
+            if close_requested {
+                self.find_in_page.close();
+                if let Some(prev) = self.find_in_page.take_restore_focus() {
+                    restore_focus_id(ctx, prev);
+                }
+                ctx.request_repaint();
+                return;
+            }
+            if jump_next {
+                self.find_in_page.next_match();
+                ctx.request_repaint();
+                return;
+            }
+            if jump_prev {
+                self.find_in_page.prev_match();
+                ctx.request_repaint();
+                return;
+            }
         }
 
         if self.active_app != ActiveApp::Missions {

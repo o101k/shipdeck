@@ -14,6 +14,7 @@ use crate::snooze::{
 };
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::motion::{
     DURATION_FAST, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_rect, click_pulse,
     entrance_progress, paint_click_ring, paint_left_accent_bar, transition_progress,
@@ -441,10 +442,14 @@ pub fn render_left_rail(
                 egui::vec2(ui.available_width(), list_height),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
-                    ScrollArea::vertical()
-                        .id_salt("left_rail_prs_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                    searchable_scroll_area(
+                        ScrollArea::vertical()
+                            .id_salt("left_rail_prs_scroll")
+                            .auto_shrink([false, false]),
+                        ui,
+                        "left_rail_prs_scroll",
+                        FindAxis::Vertical,
+                        |ui| {
                             with_slide_fade(
                                 ui,
                                 list_transition,
@@ -1523,7 +1528,8 @@ pub fn render_left_rail(
                             }
                                 },
                             );
-                        });
+                        },
+                    );
                 },
             );
 

@@ -7,6 +7,7 @@ use crate::presets::starter_playbooks_catalog;
 use crate::storage::AppData;
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
+use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::icon::UiIcon;
 use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::theme::ThemeTokens;
@@ -178,9 +179,12 @@ pub fn render_simple_playbooks(
                     .color(tokens.text_muted),
             );
         } else {
-            ScrollArea::horizontal()
-                .id_salt("saved_playbook_pills")
-                .show(ui, |ui| {
+            searchable_scroll_area(
+                ScrollArea::horizontal().id_salt("saved_playbook_pills"),
+                ui,
+                "saved_playbook_pills",
+                FindAxis::Horizontal,
+                |ui| {
                     ui.horizontal(|ui| {
                         for playbook in &data.playbooks {
                             let active = state.selected_playbook_id == Some(playbook.id);
@@ -197,7 +201,8 @@ pub fn render_simple_playbooks(
                             }
                         }
                     });
-                });
+                },
+            );
         }
     });
 
@@ -210,10 +215,14 @@ pub fn render_simple_playbooks(
     let playbook = &mut data.playbooks[index];
 
     ui.add_space(10.0);
-    ScrollArea::vertical()
-        .id_salt("simple_playbooks_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    searchable_scroll_area(
+        ScrollArea::vertical()
+            .id_salt("simple_playbooks_scroll")
+            .auto_shrink([false, false]),
+        ui,
+        "simple_playbooks_scroll",
+        FindAxis::Vertical,
+        |ui| {
             section_card(ui, tokens, |ui| {
                 ui.columns(2, |columns| {
                     let name_label = optional_field_label(&mut columns[0], tokens, "Name", 11.5, false);
@@ -420,7 +429,8 @@ pub fn render_simple_playbooks(
                     });
                 });
             });
-        });
+        },
+    );
     actions
 }
 

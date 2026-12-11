@@ -10,6 +10,7 @@ use shipdeck::model::{
     CarriedNote, Mission, MissionMode, MissionStatus, Playbook, RepoProfile,
 };
 use shipdeck::storage::{AppData, StorageManager};
+use shipdeck::ui::find_in_page::MatchRegion;
 use shipdeck::ui::left_rail::SidebarFilter;
 use shipdeck::ui::wizard::WizardStep;
 use shipdeck::ShipDeckApp;
@@ -863,5 +864,212 @@ fn playbook_fallback_and_step3_requirement_grammar_are_clean() {
     assert_eq!(
         harness.state().data.playbooks[1].name,
         "Untitled Playbook (Copy)"
+    );
+}
+
+#[test]
+fn find_in_page_home_bar_counters_navigation_and_escape_close() {
+    let temp = TempDir::new();
+    let storage = StorageManager::with_root(&temp.0);
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::Home;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    harness.run();
+
+    // Cmd+F opens the find bar from the Home view and focuses its input.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    assert!(harness.state().find_in_page.is_open);
+    assert!(harness.query_by_label("Close find bar").is_some());
+    assert!(
+        harness
+            .ctx
+            .memory(|m| m.has_focus(shipdeck::ui::find_in_page::find_input_id()))
+    );
+
+    // Typing a query discovers matches live. Home shows "Missions" and
+    // "Mission briefs, ..." — exactly 2 matches: the TopBar's own "Missions"
+    // app-switcher text and the find bar's own "Mission" text must NOT count.
+    harness.event(egui::Event::Text("Mission".to_owned()));
+    harness.run();
+    assert_eq!(harness.state().find_in_page.match_count(), 2);
+    assert!(harness.query_by_label("1 / 2").is_some());
+
+    // Next/prev buttons cycle with wrap-around.
+    harness.get_by_label("Next match").click();
+    harness.run();
+    assert!(harness.query_by_label("2 / 2").is_some());
+    harness.get_by_label("Next match").click();
+    harness.run();
+    assert!(harness.query_by_label("1 / 2").is_some());
+    harness.get_by_label("Previous match").click();
+    harness.run();
+    assert!(harness.query_by_label("2 / 2").is_some());
+
+    // Re-pressing Cmd+F refocuses the input; Enter / Shift+Enter then step
+    // through matches without ever leaving the find input (Chrome behavior).
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("1 / 2").is_some());
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("2 / 2").is_some());
+    assert!(
+        harness
+            .ctx
+            .memory(|m| m.has_focus(shipdeck::ui::find_in_page::find_input_id()))
+    );
+
+    // Escape closes the bar, clears matches, and restores page interaction.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().find_in_page.is_open);
+    assert_eq!(harness.state().find_in_page.match_count(), 0);
+    assert!(harness.query_by_label("Close find bar").is_none());
+    assert!(harness.query_by_label("1 / 2").is_none());
+}
+
+#[test]
+fn find_in_page_never_matches_top_bar_text_and_works_across_views() {
+    let temp = TempDir::new();
+    let storage = StorageManager::with_root(&temp.0);
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::Home;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    harness.run();
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    // "ShipDeck" only exists in the TopBar brand — it must never match.
+    harness.event(egui::Event::Text("ShipDeck".to_owned()));
+    harness.run();
+    assert_eq!(harness.state().find_in_page.match_count(), 0);
+    assert!(harness.query_by_label("0 / 0").is_some());
+
+    // Switching views rescans the new page with the persistent query.
+    harness.get_by_label("Switch to PortsConfig").click();
+    harness.run();
+    assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
+    assert_eq!(harness.state().find_in_page.match_count(), 0);
+
+    // The PortsConfig page is fully searchable.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    harness.event(egui::Event::Text("Port".to_owned()));
+    harness.run();
+    assert!(harness.state().find_in_page.match_count() >= 3);
+    let count = harness.state().find_in_page.match_count();
+    let counter = format!("1 / {count}");
+    assert!(harness.query_by_label(counter.as_str()).is_some());
+}
+
+#[test]
+fn find_in_page_orders_central_matches_before_left_rail_matches() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    harness.event(egui::Event::Text("Playbook".to_owned()));
+    harness.run();
+
+    let state = harness.state();
+    let matches = &state.find_in_page.matches;
+    let central_count = matches
+        .iter()
+        .filter(|m| m.region == MatchRegion::Central)
+        .count();
+    let rail_count = matches
+        .iter()
+        .filter(|m| m.region == MatchRegion::LeftRail)
+        .count();
+    assert!(central_count >= 3, "central panel matches: {central_count}");
+    assert!(rail_count >= 1, "left rail matches: {rail_count}");
+    // Reading order: every central match comes before every left rail match.
+    let first_rail = matches
+        .iter()
+        .position(|m| m.region == MatchRegion::LeftRail)
+        .expect("at least one left rail match");
+    assert!(matches[..first_rail]
+        .iter()
+        .all(|m| m.region == MatchRegion::Central));
+}
+
+#[test]
+fn find_in_page_discovers_offscreen_match_and_scrolls_to_it() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let mut checks = Vec::new();
+    for i in 0..40 {
+        checks.push(format!("Alpha check {i:02}"));
+    }
+    data.missions[0].extra_checks = checks;
+    let storage = StorageManager::with_root(&temp.0);
+    storage.save_all(&data).expect("write fixture stores");
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::Missions;
+    app.main_view = MainView::Wizard(WizardStep::Step2Checks);
+    // The auto-scroll to the discovered match runs a short animated scroll, so
+    // give the settle loop a slightly larger step budget than the default.
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .with_max_steps(12)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    harness.run();
+
+    // The last check starts far below the scroll viewport.
+    let target = "Alpha check 39";
+    let before = harness.get_by_label(target).rect();
+    assert!(before.top() > 860.0, "precondition: off-screen at {before:?}");
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    harness.event(egui::Event::Text(target.to_owned()));
+    harness.run();
+
+    // The off-screen match was discovered by the full scan...
+    assert_eq!(harness.state().find_in_page.match_count(), 1);
+    assert!(harness.query_by_label("1 / 1").is_some());
+    // ...and the active match was auto-scrolled into view.
+    let after = harness.get_by_label(target).rect();
+    assert!(
+        after.top() < 800.0,
+        "expected the match scrolled into view, got {after:?}"
+    );
+}
+
+#[test]
+fn command_palette_find_in_page_action_opens_the_find_bar() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    harness
+        .ctx
+        .input_mut(|input| input.modifiers = egui::Modifiers::COMMAND);
+    harness.key_press(egui::Key::K);
+    harness.run();
+    assert!(harness.state().command_palette.is_open);
+    harness.state_mut().command_palette.query = "Find in Page".into();
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+
+    assert!(harness.state().find_in_page.is_open);
+    assert!(harness.query_by_label("Close find bar").is_some());
+    assert!(
+        harness
+            .ctx
+            .memory(|m| m.has_focus(shipdeck::ui::find_in_page::find_input_id()))
     );
 }
