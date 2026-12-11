@@ -2313,7 +2313,7 @@ impl eframe::App for ShipDeckApp {
         self.render_in_ui(ui);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.focus_menu_bar.clear();
     }
 }
