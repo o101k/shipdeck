@@ -862,6 +862,7 @@ impl ShipDeckApp {
         let filter = match self.sidebar_filter {
             SidebarFilter::Active => 0u64,
             SidebarFilter::Done => 1,
+            SidebarFilter::All => 2,
         };
         let repo = self
             .repos_state

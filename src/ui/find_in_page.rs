@@ -1098,7 +1098,7 @@ pub fn render_find_bar(ctx: &Context, tokens: &ThemeTokens, state: &mut FindInPa
                                         .color(color),
                                 )
                                 .selectable(false)
-                                .halign(Align::Right),
+                                .halign(Align::RIGHT),
                             );
                         }
 
