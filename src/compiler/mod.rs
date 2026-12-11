@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use uuid::Uuid;
-
-use crate::model::{FocusChip, Mission, OrchestrationTemplate, RepoProfile, SubagentStep};
+use crate::model::{FocusChip, Mission, Playbook, RepoProfile};
 use crate::presets::focus_chips_catalog;
 use crate::storage::mission_writer::{mission_filename, sanitize_slug_segment};
 
@@ -13,8 +11,8 @@ pub mod harness_export;
 pub mod mission_md;
 pub mod one_liner;
 
-pub use agents_md::{AgentsMdOptions, render_agents_md, render_agents_md_with_options};
-pub use harness_export::{render_claude_skill, render_claude_subagents, render_cursor_rule};
+pub use agents_md::render_agents_md;
+pub use harness_export::{render_claude_skill, render_cursor_rule};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMission {
@@ -24,12 +22,11 @@ pub struct CompiledMission {
     pub mission_file_path: PathBuf,
 }
 
-/// Compiles a `Mission` against its optional `RepoProfile`, `OrchestrationTemplate`,
-/// Focus Chip catalog, and target `missions_dir`.
+/// Compiles a mission against its optional repo and playbook context.
 pub fn compile_mission(
     mission: &Mission,
     repo: Option<&RepoProfile>,
-    template: Option<&OrchestrationTemplate>,
+    playbook: Option<&Playbook>,
     chips_catalog: &[FocusChip],
     missions_dir: &Path,
     now: Timestamp,
@@ -51,9 +48,9 @@ pub fn compile_mission(
     let filename = mission_filename(mission, repo, now);
     let mission_file_path = missions_dir.join(filename);
 
-    let mission_md = mission_md::render_mission_markdown(mission, repo, template, &active_chips);
+    let mission_md = mission_md::render_mission_markdown(mission, repo, playbook, &active_chips);
     let one_liner =
-        one_liner::render_one_liner(mission, repo, template, &active_chips, &mission_file_path);
+        one_liner::render_one_liner(mission, repo, playbook, &active_chips, &mission_file_path);
     let full_prompt = full_prompt::render_full_prompt(
         mission,
         repo,
@@ -67,48 +64,6 @@ pub fn compile_mission(
         full_prompt,
         mission_file_path,
     }
-}
-
-/// Resolves a subagent step's effective plain-English `model_name` and `effort`
-/// (layering any per-mission override from `mission` over the template step),
-/// with variable substitution applied.
-pub(crate) fn resolved_step_model_and_effort(
-    mission: &Mission,
-    template_id: Uuid,
-    step: &SubagentStep,
-    repo: Option<&RepoProfile>,
-) -> (Option<String>, Option<String>) {
-    let model = mission
-        .effective_step_model_name(template_id, step)
-        .map(|m| substitute_vars(m, mission, repo))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let effort = mission
-        .effective_step_effort(template_id, step)
-        .map(|e| substitute_vars(e, mission, repo))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    (model, effort)
-}
-
-/// Resolves a template step's default plain-English `model_name` and `effort`
-/// (without per-mission overrides, e.g. for `AGENTS.md` or harness exports).
-pub(crate) fn resolved_step_defaults(
-    step: &SubagentStep,
-    mission: &Mission,
-    repo: Option<&RepoProfile>,
-) -> (Option<String>, Option<String>) {
-    let model = step
-        .model_name_trimmed()
-        .map(|m| substitute_vars(m, mission, repo))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let effort = step
-        .effort_trimmed()
-        .map(|e| substitute_vars(e, mission, repo))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    (model, effort)
 }
 
 /// Substitutes built-in placeholders (`{{REPO_NAME}}`, `{{REPO_SLUG}}`, `{{BRANCH}}`,

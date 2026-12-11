@@ -41,7 +41,7 @@ pub struct RepoProfile {
     #[serde(default)]
     pub commands: RepoCommands,
     pub custom_vars: Vec<RepoVar>,
-    pub default_template_id: Option<Uuid>,
+    pub default_playbook_id: Option<Uuid>,
     pub is_sample: bool,
 }
 
@@ -63,7 +63,7 @@ impl Default for RepoProfile {
             has_agents_md: false,
             commands: RepoCommands::default(),
             custom_vars: Vec::new(),
-            default_template_id: None,
+            default_playbook_id: None,
             is_sample: false,
         }
     }

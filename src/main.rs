@@ -82,9 +82,9 @@ fn main() -> eframe::Result<()> {
     }
 
     let window_title = if cfg!(debug_assertions) {
-        "ShipDeck (Dev) — Agent Squads & Dev Tools"
+        "ShipDeck (Dev) — Missions & Dev Tools"
     } else {
-        "ShipDeck — Agent Squads & Dev Tools"
+        "ShipDeck — Missions & Dev Tools"
     };
 
     let native_options = eframe::NativeOptions {

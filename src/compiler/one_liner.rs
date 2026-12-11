@@ -1,165 +1,119 @@
 use std::path::Path;
 
-use crate::model::{
-    AutonomyLevel, DispatchStyle, FocusChip, Mission, OrchestrationTemplate, RepoProfile,
-};
+use crate::model::{FocusChip, Mission, Playbook, RepoProfile};
 
 use super::substitute_vars;
 
-/// Generates a compact, copy-ready One-Liner prompt referencing the compiled mission `.md` file.
 pub fn render_one_liner(
     mission: &Mission,
     repo: Option<&RepoProfile>,
-    template: Option<&OrchestrationTemplate>,
+    playbook: Option<&Playbook>,
     active_chips: &[&FocusChip],
     mission_file_path: &Path,
 ) -> String {
     let repo_label = repo
-        .and_then(|r| {
-            if !r.name.trim().is_empty() {
-                Some(r.name.trim())
-            } else if !r.slug.trim().is_empty() {
-                Some(r.slug.trim())
-            } else {
-                None
-            }
+        .and_then(|profile| {
+            nonempty(&profile.name).or_else(|| nonempty(&profile.slug))
         })
         .or_else(|| mission.attached_repo_display_name())
         .unwrap_or("target repo");
 
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
-    let base_branch = if !mission.base_branch.trim().is_empty() {
-        Some(mission.base_branch.trim())
-    } else {
-        repo.map(|r| r.default_base_branch.trim())
-            .filter(|s| !s.is_empty())
-    };
-    let title = mission.title.trim();
+    let base = nonempty(&mission.base_branch)
+        .or_else(|| repo.and_then(|profile| nonempty(&profile.default_base_branch)));
     let target_desc = if !pr_ref.is_empty() && !branch.is_empty() {
         format!("{pr_ref} ({branch})")
     } else if !pr_ref.is_empty() {
         pr_ref.to_string()
+    } else if !branch.is_empty() && mission.attached_is_detached {
+        format!("detached HEAD {branch}")
     } else if !branch.is_empty() {
-        if mission.attached_is_detached {
-            format!("detached HEAD {branch}")
-        } else if let Some(base) = base_branch
-            && base != branch
-        {
-            format!("branch {branch} -> {base}")
-        } else {
-            format!("branch {branch}")
+        match base {
+            Some(base) if base != branch => format!("branch {branch} -> {base}"),
+            _ => format!("branch {branch}"),
         }
-    } else if !title.is_empty() {
-        title.to_string()
     } else {
-        "this task".to_string()
+        nonempty(&mission.title).unwrap_or("this task").to_string()
     };
 
-    let auto_detect_hint =
-        if pr_ref.is_empty() && branch.is_empty() && !mission.has_attached_local_repo() {
-            " Auto-detect the active branch, repository context, and any relevant changes from this workspace."
-        } else {
-            ""
-        };
-
-    let squad_name = template.map(|t| t.name.trim()).filter(|s| !s.is_empty());
-
-    let is_follow_up = mission.is_follow_up_pass();
-    let active_carried_count = mission.active_carried_check_count();
-
-    let mut extras = Vec::new();
-    if is_follow_up {
-        extras.push("Follow-up".to_string());
+    let mut tags = Vec::new();
+    if mission.is_follow_up_pass() {
+        tags.push("Follow-up".to_string());
     }
-    if let Some(wt) = &mission.worktree_path {
-        extras.push(format!("Worktree: {}", wt.display()));
-    } else if let Some(local) = &mission.attached_repo_path {
-        extras.push(format!("Repo: {}", local.display()));
+    if let Some(worktree) = &mission.worktree_path {
+        tags.push(format!("Worktree: {}", worktree.display()));
+    } else if let Some(path) = &mission.attached_repo_path {
+        tags.push(format!("Repo: {}", path.display()));
+    }
+    if let Some(playbook) = playbook.filter(|playbook| !playbook.name.trim().is_empty()) {
+        tags.push(format!("Playbook: {}", playbook.name.trim()));
     }
     if mission.plan_before_editing {
-        extras.push("Plan first".to_string());
+        tags.push("Plan first".to_string());
+    }
+    if mission.fresh_review {
+        tags.push("Fresh review".to_string());
     }
     if !active_chips.is_empty() {
-        let chip_names: Vec<&str> = active_chips.iter().map(|c| c.label.as_str()).collect();
-        extras.push(format!("Focus: {}", chip_names.join(", ")));
+        tags.push(format!(
+            "Focus: {}",
+            active_chips
+                .iter()
+                .map(|chip| chip.label.trim_start_matches('+').trim())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
-    if !mission.extra_checks.is_empty() {
-        if is_follow_up || active_carried_count > 0 {
-            extras.push(format!("New: {}", mission.extra_checks.len()));
+    let requirements = mission
+        .extra_checks
+        .iter()
+        .filter(|check| !check.trim().is_empty())
+        .count();
+    if requirements > 0 {
+        if mission.is_follow_up_pass() || mission.active_carried_check_count() > 0 {
+            tags.push(format!("New: {requirements}"));
         } else {
-            extras.push(format!("Requirements: {}", mission.extra_checks.len()));
+            tags.push(format!("Requirements: {requirements}"));
         }
     }
-    if active_carried_count > 0 {
-        extras.push(format!("From previous passes: {active_carried_count}"));
+    let carried = mission.active_carried_check_count();
+    if carried > 0 {
+        tags.push(format!("Carried: {carried}"));
     }
-    if !mission.non_goals.is_empty() {
-        extras.push(format!("Non-goals: {}", mission.non_goals.len()));
-    }
-    if let Some(tpl) = template {
-        let custom_steps = mission.customized_step_count(tpl);
-        if custom_steps > 0 {
-            extras.push(format!("Custom agents: {custom_steps}"));
-        }
+    let non_goals = mission
+        .non_goals
+        .iter()
+        .filter(|goal| !goal.trim().is_empty())
+        .count();
+    if non_goals > 0 {
+        tags.push(format!("Non-goals: {non_goals}"));
     }
 
-    let extras_clause = if extras.is_empty() {
+    let tag_clause = if tags.is_empty() {
         String::new()
     } else {
-        format!(" [{}]", extras.join(" | "))
+        format!(" [{}]", tags.join(" | "))
     };
-
-    let has_active_steps = template.is_some_and(|tpl| {
-        tpl.steps
-            .iter()
-            .any(|s| !mission.disabled_step_ids.contains(&s.id))
-    });
-    let orchestrator_rule = if has_active_steps {
-        " Act as the orchestrator using the model selected in this chat if delegating, following the brief's model policy."
+    let auto_detect_hint = if pr_ref.is_empty()
+        && branch.is_empty()
+        && repo.is_none()
+        && !mission.has_attached_local_repo()
+    {
+        " Auto-detect the repository, branch, and relevant changes from this workspace."
     } else {
         ""
     };
-
-    let style_cue = match mission.dispatch_style {
-        DispatchStyle::Concise => "Keep the response concise and high-signal.",
-        DispatchStyle::StrictVerifier => {
-            "Cite relevant command outputs and file:line references for claims."
-        }
-        DispatchStyle::AutoFixAndVerify => {
-            "Fix safe issues directly and run the relevant verification checks on the finished changes."
-        }
-    };
-
-    let raw = match mission.autonomy {
-        AutonomyLevel::Autonomous => {
-            format!(
-                "Read {} for goals and context on {} in {}.{auto_detect_hint}{extras_clause} Work directly or delegate only where isolated context helps, and verify the finished result.{orchestrator_rule} {style_cue}",
-                mission_file_path.display(),
-                target_desc,
-                repo_label,
-            )
-        }
-        AutonomyLevel::Guided => {
-            let squad_clause = squad_name.map(|n| format!(" ({n})")).unwrap_or_default();
-            format!(
-                "Read {} for {} in {}{squad_clause}.{auto_detect_hint} Follow the goals and repo context; work directly when simpler or delegate where isolated context helps.{extras_clause}{orchestrator_rule} {style_cue}",
-                mission_file_path.display(),
-                target_desc,
-                repo_label,
-            )
-        }
-        AutonomyLevel::Strict => {
-            let plan_label = squad_name.unwrap_or("mission plan");
-            format!(
-                "Read {} and follow the {} for {} in {}.{auto_detect_hint}{extras_clause}{orchestrator_rule} {style_cue}",
-                mission_file_path.display(),
-                plan_label,
-                target_desc,
-                repo_label,
-            )
-        }
-    };
-
+    let raw = format!(
+        "Read {} for {} in {}.{auto_detect_hint}{tag_clause}",
+        mission_file_path.display(),
+        target_desc,
+        repo_label,
+    );
     substitute_vars(&raw, mission, repo)
+}
+
+fn nonempty(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
 }

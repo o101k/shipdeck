@@ -21,7 +21,7 @@ use super::widgets::{
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
     GoToHome,
-    GoToSquadDeck,
+    GoToMissions,
     GoToPortsConfig,
     NewPrReview,
     StartNextPass,
@@ -30,17 +30,16 @@ pub enum PaletteAction {
     CopyFullPrompt,
     MarkMissionDone,
     ToggleTheme,
-    CycleAgentAutonomy,
     ToggleSprint,
     CycleWorkspaceFocus,
     ExportAgentsMd,
     NewRepo,
-    NewTemplate,
+    NewPlaybook,
     GoToRepos,
-    GoToTemplates,
+    GoToPlaybooks,
     SelectMission(Uuid),
     SwitchRepo(Uuid),
-    SwitchTemplate(Uuid),
+    SwitchPlaybook(Uuid),
 }
 
 #[derive(Debug, Clone)]
@@ -238,7 +237,7 @@ pub fn render_command_palette(
             // Search input + clickable ESC button
             ui.horizontal(|ui| {
                 let edit = egui::TextEdit::singleline(&mut state.query)
-                    .hint_text("Search missions, repos, templates, actions...")
+                    .hint_text("Search missions, repos, playbooks, actions...")
                     .desired_width(515.0)
                     .margin(Margin::symmetric(10, 8))
                     .lock_focus(true);
@@ -492,9 +491,9 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "APP",
-            title: "SquadDeck".to_string(),
+            title: "Missions".to_string(),
             subtitle: "Missions".to_string(),
-            action: PaletteAction::GoToSquadDeck,
+            action: PaletteAction::GoToMissions,
         },
         PaletteEntry {
             category: "APP",
@@ -552,12 +551,6 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Cycle Autonomy".to_string(),
-            subtitle: String::new(),
-            action: PaletteAction::CycleAgentAutonomy,
-        },
-        PaletteEntry {
-            category: "ACTION",
             title: "Toggle Theme".to_string(),
             subtitle: String::new(),
             action: PaletteAction::ToggleTheme,
@@ -576,9 +569,9 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "ACTION",
-            title: "New Template".to_string(),
-            subtitle: "Create a reusable squad template".to_string(),
-            action: PaletteAction::NewTemplate,
+            title: "New Playbook".to_string(),
+            subtitle: "Create reusable task guidance".to_string(),
+            action: PaletteAction::NewPlaybook,
         },
         PaletteEntry {
             category: "VIEW",
@@ -588,14 +581,14 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         },
         PaletteEntry {
             category: "VIEW",
-            title: "Templates".to_string(),
-            subtitle: format!("{}", data.templates.len()),
-            action: PaletteAction::GoToTemplates,
+            title: "Playbooks".to_string(),
+            subtitle: format!("{}", data.playbooks.len()),
+            action: PaletteAction::GoToPlaybooks,
         },
     ];
 
     for m in &data.missions {
-        let base_title = m.display_label(&data.templates, "New Mission");
+        let base_title = m.display_label(&data.playbooks, "New Mission");
         let title = if m.is_follow_up_pass() {
             format!("{base_title} (Pass {})", m.effective_pass_number())
         } else {
@@ -632,17 +625,17 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         });
     }
 
-    for t in &data.templates {
-        let name = if t.name.trim().is_empty() {
-            "Untitled Template"
+    for playbook in &data.playbooks {
+        let name = if playbook.name.trim().is_empty() {
+            "Untitled Playbook"
         } else {
-            t.name.trim()
+            playbook.name.trim()
         };
         out.push(PaletteEntry {
-            category: "TEMPLATE",
-            title: format!("Template: {name}"),
-            subtitle: format!("{} agents", t.steps.len()),
-            action: PaletteAction::SwitchTemplate(t.id),
+            category: "PLAYBOOK",
+            title: format!("Playbook: {name}"),
+            subtitle: playbook.category.clone(),
+            action: PaletteAction::SwitchPlaybook(playbook.id),
         });
     }
 

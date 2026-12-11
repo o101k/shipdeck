@@ -3,7 +3,7 @@ use egui::{
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, Widget,
 };
 
-use crate::model::{MissionStatus, StageKind};
+use crate::model::MissionStatus;
 
 use super::icon::UiIcon;
 use super::motion::{
@@ -1979,19 +1979,6 @@ pub fn status_pill(ui: &mut Ui, tokens: &ThemeTokens, status: MissionStatus) {
                 );
             });
         });
-}
-
-pub fn stage_color(tokens: &ThemeTokens, stage: StageKind) -> Color32 {
-    match stage {
-        StageKind::Parallel => tokens.accent_sky,
-        StageKind::Sequential => tokens.accent_amber,
-        StageKind::VerifierLoop => tokens.accent_coral,
-    }
-}
-
-pub fn stage_pill(ui: &mut Ui, tokens: &ThemeTokens, stage: StageKind) {
-    let color = stage_color(tokens, stage);
-    badge_pill(ui, stage.short_badge(), color);
 }
 
 pub fn badge_pill(ui: &mut Ui, text: &str, color: Color32) {

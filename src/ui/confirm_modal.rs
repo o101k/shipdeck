@@ -20,21 +20,12 @@ pub enum DeleteTarget {
         mission_id: Uuid,
         index: usize,
     },
-    LocalSquad {
-        mission_id: Uuid,
-        template_id: Uuid,
+    Playbook {
+        playbook_id: Uuid,
     },
-    LocalSquadStep {
-        mission_id: Uuid,
-        template_id: Uuid,
-        step_id: Uuid,
-    },
-    Template {
-        template_id: Uuid,
-    },
-    TemplateStep {
-        template_id: Uuid,
-        step_id: Uuid,
+    PlaybookCheck {
+        playbook_id: Uuid,
+        index: usize,
     },
     Repo {
         repo_id: Uuid,
