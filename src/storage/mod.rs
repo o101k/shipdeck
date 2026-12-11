@@ -8,9 +8,7 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::model::{
-    AppSettings, Mission, OrchestrationTemplate, RepoProfile, SubagentBlueprint,
-};
+use crate::model::{AppSettings, Mission, Playbook, RepoProfile};
 use crate::presets;
 
 pub mod mission_writer;
@@ -22,17 +20,16 @@ pub const DATA_DIR_ENV_VAR: &str = "SHIPDECK_DATA_DIR";
 /// Legacy environment variable supported as a fallback when `SHIPDECK_DATA_DIR` is unset.
 pub const LEGACY_DATA_DIR_ENV_VAR: &str = "SQUADDECK_DATA_DIR";
 
-const STORE_FILENAMES: [&str; 5] = [
+const STORE_FILENAMES: [&str; 4] = [
     "settings.toml",
     "repos.toml",
-    "templates.toml",
-    "blueprints.toml",
+    "playbooks.toml",
     "missions.toml",
 ];
 
 /// Store filenames from older ShipDeck versions that are no longer read or written,
 /// but should still be cleaned up by `clear_all_data` (`--fresh`).
-const LEGACY_STORE_FILENAMES: [&str; 1] = ["stats.toml"];
+const LEGACY_STORE_FILENAMES: [&str; 3] = ["stats.toml", "blueprints.toml", "templates.toml"];
 
 /// Maximum number of daily TOML snapshot directories retained under `<data_dir>/backups/`.
 pub const MAX_DAILY_BACKUPS: usize = 10;
@@ -165,18 +162,16 @@ fn copy_dir_recursive_missing(src: &Path, dst: &Path) -> Result<(), String> {
 pub struct AppData {
     pub settings: AppSettings,
     pub repos: Vec<RepoProfile>,
-    pub templates: Vec<OrchestrationTemplate>,
-    pub blueprints: Vec<SubagentBlueprint>,
+    pub playbooks: Vec<Playbook>,
     pub missions: Vec<Mission>,
 }
 
-/// Flags indicating which of ShipDeck's 5 TOML stores have unsaved changes.
+/// Flags indicating which of ShipDeck's 4 TOML stores have unsaved changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirtyStores {
     pub settings: bool,
     pub repos: bool,
-    pub templates: bool,
-    pub blueprints: bool,
+    pub playbooks: bool,
     pub missions: bool,
 }
 
@@ -185,8 +180,7 @@ impl DirtyStores {
         Self {
             settings: true,
             repos: true,
-            templates: true,
-            blueprints: true,
+            playbooks: true,
             missions: true,
         }
     }
@@ -195,8 +189,7 @@ impl DirtyStores {
         Self {
             settings: current.settings != previous.settings,
             repos: current.repos != previous.repos,
-            templates: current.templates != previous.templates,
-            blueprints: current.blueprints != previous.blueprints,
+            playbooks: current.playbooks != previous.playbooks,
             missions: current.missions != previous.missions,
         }
     }
@@ -204,8 +197,7 @@ impl DirtyStores {
     pub const fn any(self) -> bool {
         self.settings
             || self.repos
-            || self.templates
-            || self.blueprints
+            || self.playbooks
             || self.missions
     }
 }
@@ -301,24 +293,19 @@ impl StorageManager {
         self.root_dir.join("repos.toml")
     }
 
-    pub fn templates_path(&self) -> PathBuf {
-        self.root_dir.join("templates.toml")
-    }
-
-    pub fn blueprints_path(&self) -> PathBuf {
-        self.root_dir.join("blueprints.toml")
+    pub fn playbooks_path(&self) -> PathBuf {
+        self.root_dir.join("playbooks.toml")
     }
 
     pub fn missions_index_path(&self) -> PathBuf {
         self.root_dir.join("missions.toml")
     }
 
-    fn store_paths(&self) -> [PathBuf; 5] {
+    fn store_paths(&self) -> [PathBuf; 4] {
         [
             self.settings_path(),
             self.repos_path(),
-            self.templates_path(),
-            self.blueprints_path(),
+            self.playbooks_path(),
             self.missions_index_path(),
         ]
     }
@@ -428,10 +415,8 @@ impl StorageManager {
             .unwrap_or_else(|| seed_defaults.settings.clone());
         let repos = load_vec_part(&self.repos_path(), &mut warnings)?
             .unwrap_or_else(|| seed_defaults.repos.clone());
-        let templates = load_vec_part(&self.templates_path(), &mut warnings)?
-            .unwrap_or_else(|| seed_defaults.templates.clone());
-        let blueprints = load_vec_part(&self.blueprints_path(), &mut warnings)?
-            .unwrap_or_else(|| seed_defaults.blueprints.clone());
+        let playbooks = load_vec_part(&self.playbooks_path(), &mut warnings)?
+            .unwrap_or_else(|| seed_defaults.playbooks.clone());
         let missions = load_vec_part(&self.missions_index_path(), &mut warnings)?
             .unwrap_or_default();
 
@@ -439,8 +424,7 @@ impl StorageManager {
             AppData {
                 settings,
                 repos,
-                templates,
-                blueprints,
+                playbooks,
                 missions,
             },
             warnings,
@@ -460,11 +444,8 @@ impl StorageManager {
         if dirty.repos {
             self.save_repos(&data.repos)?;
         }
-        if dirty.templates {
-            self.save_templates(&data.templates)?;
-        }
-        if dirty.blueprints {
-            self.save_blueprints(&data.blueprints)?;
+        if dirty.playbooks {
+            self.save_playbooks(&data.playbooks)?;
         }
         if dirty.missions {
             self.save_missions(&data.missions)?;
@@ -565,14 +546,9 @@ impl StorageManager {
         toml_store::write_toml_atomic(&self.repos_path(), &VecWrap { items: repos })
     }
 
-    /// Atomically writes only `templates.toml`.
-    pub fn save_templates(&self, templates: &[OrchestrationTemplate]) -> Result<(), String> {
-        toml_store::write_toml_atomic(&self.templates_path(), &VecWrap { items: templates })
-    }
-
-    /// Atomically writes only `blueprints.toml`.
-    pub fn save_blueprints(&self, blueprints: &[SubagentBlueprint]) -> Result<(), String> {
-        toml_store::write_toml_atomic(&self.blueprints_path(), &VecWrap { items: blueprints })
+    /// Atomically writes only `playbooks.toml`.
+    pub fn save_playbooks(&self, playbooks: &[Playbook]) -> Result<(), String> {
+        toml_store::write_toml_atomic(&self.playbooks_path(), &VecWrap { items: playbooks })
     }
 
     /// Atomically writes only `missions.toml`.

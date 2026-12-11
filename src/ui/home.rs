@@ -6,14 +6,14 @@ use super::widgets::{
 };
 
 pub struct HomeActions {
-    pub open_squaddeck: bool,
+    pub open_missions: bool,
     pub open_ports_config: bool,
 }
 
 impl HomeActions {
     fn empty() -> Self {
         Self {
-            open_squaddeck: false,
+            open_missions: false,
             open_ports_config: false,
         }
     }
@@ -41,7 +41,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
             // 2-column grid of app tiles
             let mut tile_items: Vec<(egui::Id, bool)> = Vec::with_capacity(2);
             ui.columns(2, |cols| {
-                // Tile 1: SquadDeck
+                // Tile 1: Missions
                 {
                     let ui = &mut cols[0];
                     let resp = interactive_card(
@@ -51,16 +51,16 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
                             .corner_radius(12)
                             .inner_margin(Margin::same(16))
                             .idle_fill(tokens.bg_surface),
-                        "Open SquadDeck",
+                        "Open Missions",
                         |ui| {
                             let (icon_rect, _) =
                                 ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
-                            paint_squaddeck_tile_icon(ui, icon_rect, tokens);
+                            paint_missions_tile_icon(ui, icon_rect, tokens);
 
                             ui.add_space(12.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("SquadDeck")
+                                    RichText::new("Missions")
                                         .size(16.0)
                                         .family(semibold_family())
                                         .color(tokens.text_primary),
@@ -71,7 +71,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
 
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("AI agent squads & playbooks.")
+                                    RichText::new("Mission briefs, playbooks & multi-pass tracking.")
                                         .size(12.5)
                                         .color(tokens.text_secondary),
                                 )
@@ -83,7 +83,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
                     claim_form_entry_focus(ui, &resp);
                     tile_items.push((resp.id, resp.enabled()));
                     if resp.clicked() {
-                        actions.open_squaddeck = true;
+                        actions.open_missions = true;
                     }
                 }
 
@@ -139,7 +139,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
     actions
 }
 
-fn paint_squaddeck_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {
+fn paint_missions_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {
     let painter = ui.painter();
     let radius = CornerRadius::same(10);
     let fill = color_with_alpha(tokens.accent_primary, if tokens.is_dark { 36 } else { 24 });

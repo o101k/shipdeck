@@ -7,7 +7,7 @@ use egui::{
 use jiff::{Timestamp, ZonedDateTime};
 use uuid::Uuid;
 
-use crate::model::{Mission, MissionStatus, OrchestrationTemplate, RepoProfile};
+use crate::model::{Mission, MissionStatus, Playbook, RepoProfile};
 use crate::snooze::{
     SnoozePreset, format_snoozed_until_phrase, is_indefinite_snooze, pick_snooze_preset,
     resolve_snooze_presets, snooze_wake_label,
@@ -253,7 +253,7 @@ pub struct LeftRailActions {
     /// Set when a fixed-time preset lapsed while the menu stayed open.
     pub snooze_preset_expired: bool,
     pub open_repos: bool,
-    pub open_templates: bool,
+    pub open_playbooks: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,12 +262,12 @@ pub fn render_left_rail(
     tokens: &ThemeTokens,
     missions: &[Mission],
     repos: &[RepoProfile],
-    templates: &[OrchestrationTemplate],
+    playbooks: &[Playbook],
     selected_mission_id: Option<Uuid>,
     filter: &mut SidebarFilter,
     state: &mut LeftRailState,
     in_repos_view: bool,
-    in_templates_view: bool,
+    in_playbooks_view: bool,
 ) -> LeftRailActions {
     let mut actions = LeftRailActions {
         new_pr_review: false,
@@ -282,7 +282,7 @@ pub fn render_left_rail(
         request_custom_snooze: None,
         snooze_preset_expired: false,
         open_repos: false,
-        open_templates: false,
+        open_playbooks: false,
     };
 
     if let Some(renaming_id) = state.renaming_mission_id
@@ -306,7 +306,7 @@ pub fn render_left_rail(
     let mut active_menu_anchor: Option<(Uuid, String, egui::Rect, egui::Id)> = None;
     let mut active_snooze_anchor: Option<(Uuid, String, egui::Rect, egui::Id)> = None;
 
-    let panel_resp = Panel::left("squaddeck_left_rail")
+    let panel_resp = Panel::left("missions_left_rail")
         .resizable(true)
         .min_size(220.0)
         .max_size(420.0)
@@ -474,7 +474,7 @@ pub fn render_left_rail(
                                     Vec::new()
                                 };
 
-                            let showing_pr_view = !in_repos_view && !in_templates_view;
+                            let showing_pr_view = !in_repos_view && !in_playbooks_view;
                             let displayed_mission_id =
                                 showing_pr_view.then_some(selected_mission_id).flatten();
 
@@ -496,7 +496,7 @@ pub fn render_left_rail(
                             });
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
-                                    sel_mission.display_label(templates, "New Mission");
+                                    sel_mission.display_label(playbooks, "New Mission");
                                 let is_open_done = sel_mission.status == MissionStatus::Done;
                                 let is_open_snoozed = sel_mission.is_snoozed_at(now);
                                 let open_group = if is_open_snoozed {
@@ -748,7 +748,7 @@ pub fn render_left_rail(
                                         group,
                                         is_first_card,
                                         repos,
-                                        templates,
+                                        playbooks,
                                         displayed_mission_id,
                                         state,
                                         &mut actions,
@@ -760,7 +760,7 @@ pub fn render_left_rail(
                                 }
                                 let mission = group.passes[0];
                                 // Show the PR as selected in the sidebar only when it is actively
-                                // displayed in the central panel (not when viewing Repos / Templates).
+                                // displayed in the central panel (not when viewing Repos / Playbooks).
                                 let is_selected = displayed_mission_id == Some(mission.id);
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
                                 let is_done = mission.status == MissionStatus::Done;
@@ -772,7 +772,7 @@ pub fn render_left_rail(
                                 } else {
                                     tokens.accent_sky
                                 };
-                                let title_text = mission.display_label(templates, "New Mission");
+                                let title_text = mission.display_label(playbooks, "New Mission");
                                 let is_fast = mission.is_fast_mode();
                                 let attached_repo_name = mission.attached_repo_display_name();
                                 let attached_target = mission.attached_target_badge_and_label();
@@ -1528,7 +1528,7 @@ pub fn render_left_rail(
             );
 
             // 3. Pinned bottom navigation buttons in natural top-to-bottom visual & Tab order:
-            // Repos -> Templates
+            // Repos -> Playbooks
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.separator();
@@ -1548,13 +1548,13 @@ pub fn render_left_rail(
                 if nav_button(
                     ui,
                     tokens,
-                    &format!("Templates ({})", templates.len()),
-                    in_templates_view,
+                    &format!("Playbooks ({})", playbooks.len()),
+                    in_playbooks_view,
                 )
                 .clicked()
                 {
                     state.close_menu();
-                    actions.open_templates = true;
+                    actions.open_playbooks = true;
                 }
             });
         });
@@ -1605,7 +1605,7 @@ fn render_mission_series_card(
     group: &SidebarGroup<'_>,
     is_first_card: bool,
     repos: &[RepoProfile],
-    templates: &[OrchestrationTemplate],
+    playbooks: &[Playbook],
     displayed_mission_id: Option<Uuid>,
     state: &mut LeftRailState,
     actions: &mut LeftRailActions,
@@ -1615,7 +1615,7 @@ fn render_mission_series_card(
     let now = Timestamp::now();
     let now_zoned = ZonedDateTime::now();
     let latest = group.latest_pass();
-    let title_text = latest.display_label(templates, "New Mission");
+    let title_text = latest.display_label(playbooks, "New Mission");
     let group_has_selected =
         displayed_mission_id.is_some_and(|sel| group.passes.iter().any(|m| m.id == sel));
     let renaming_in_group = state

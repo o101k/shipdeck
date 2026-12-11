@@ -3,18 +3,15 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod mission;
+pub mod playbook;
 pub mod repo;
-pub mod squad;
 
 pub use mission::{
     AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
-    FocusChip, Mission, MissionMode, ReportFinding, ReportVerdict, TemplateCustomization,
+    FocusChip, Mission, MissionMode, ReportFinding, ReportVerdict,
 };
+pub use playbook::Playbook;
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
-pub use squad::{
-    OrchestrationTemplate, ResolvedHarnessModel, SubagentBlueprint, SubagentStep,
-    format_model_effort_summary, parallel_write_conflict_waves, resolve_model_for_harness,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
@@ -97,202 +94,6 @@ impl MissionStatus {
 }
 
 impl fmt::Display for MissionStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum StageKind {
-    #[default]
-    Parallel,
-    Sequential,
-    VerifierLoop,
-}
-
-impl StageKind {
-    pub fn all() -> &'static [Self] {
-        &[Self::Parallel, Self::Sequential, Self::VerifierLoop]
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Parallel => "Parallel",
-            Self::Sequential => "Sequential",
-            Self::VerifierLoop => "Verifier Loop",
-        }
-    }
-
-    pub fn short_badge(self) -> &'static str {
-        match self {
-            Self::Parallel => "PARALLEL",
-            Self::Sequential => "SEQUENTIAL",
-            Self::VerifierLoop => "VERIFIER LOOP",
-        }
-    }
-}
-
-impl fmt::Display for StageKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum ModelHint {
-    #[default]
-    Balanced,
-    DeepReason,
-    FastScout,
-}
-
-impl ModelHint {
-    pub fn all() -> &'static [Self] {
-        &[Self::Balanced, Self::DeepReason, Self::FastScout]
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Balanced => "Balanced",
-            Self::DeepReason => "Deep Reason",
-            Self::FastScout => "Fast Scout",
-        }
-    }
-
-    pub fn directive_hint(self) -> &'static str {
-        match self {
-            Self::Balanced => "balanced-reasoning",
-            Self::DeepReason => "deep-reasoning",
-            Self::FastScout => "fast-scout",
-        }
-    }
-}
-
-impl fmt::Display for ModelHint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum DispatchStyle {
-    #[default]
-    Concise,
-    StrictVerifier,
-    AutoFixAndVerify,
-}
-
-impl DispatchStyle {
-    pub fn all() -> &'static [Self] {
-        &[Self::Concise, Self::StrictVerifier, Self::AutoFixAndVerify]
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Concise => "Concise",
-            Self::StrictVerifier => "Strict Verifier",
-            Self::AutoFixAndVerify => "Auto-Fix & Verify",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Concise => "Concise, high-signal summary of changes, findings, and check results.",
-            Self::StrictVerifier => "Back findings and completion claims with relevant command outputs and file:line references.",
-            Self::AutoFixAndVerify => "Fix safe issues directly, then run relevant verification checks on finished changes.",
-        }
-    }
-}
-
-impl fmt::Display for DispatchStyle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum AutonomyLevel {
-    Autonomous,
-    #[default]
-    Guided,
-    Strict,
-}
-
-impl AutonomyLevel {
-    pub fn all() -> &'static [Self] {
-        &[Self::Autonomous, Self::Guided, Self::Strict]
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Autonomous => "Autonomous",
-            Self::Guided => "Guided",
-            Self::Strict => "Strict",
-        }
-    }
-
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Autonomous => "Autonomous",
-            Self::Guided => "Guided",
-            Self::Strict => "Strict",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Autonomous => {
-                "Goal-oriented brief with minimal scaffolding; agent works directly or delegates only when helpful."
-            }
-            Self::Guided => {
-                "Default: goals, repo context, and optional squad hints; agent folds simple work into the main loop or delegates by context need."
-            }
-            Self::Strict => {
-                "Ordered waves, explicit edit boundaries, guardrails, and output contract when sequence or separation matters."
-            }
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Autonomous => Self::Guided,
-            Self::Guided => Self::Strict,
-            Self::Strict => Self::Autonomous,
-        }
-    }
-}
-
-impl fmt::Display for AutonomyLevel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum ActiveTab {
-    #[default]
-    Missions,
-    Repos,
-    Squads,
-    Blueprints,
-}
-
-impl ActiveTab {
-    pub fn all() -> &'static [Self] {
-        &[Self::Missions, Self::Repos, Self::Squads, Self::Blueprints]
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Missions => "Missions",
-            Self::Repos => "Repos",
-            Self::Squads => "Squads",
-            Self::Blueprints => "Blueprints",
-        }
-    }
-}
-
-impl fmt::Display for ActiveTab {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.label())
     }

@@ -8,10 +8,7 @@ use uuid::Uuid;
 use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
-use crate::model::{
-    AutonomyLevel, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile,
-    ThemeMode,
-};
+use crate::model::{FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile, ThemeMode};
 use crate::presets::focus_chips_catalog;
 use crate::snooze::{format_wake_summary, is_indefinite_snooze};
 use crate::storage::mission_writer::write_mission_file;
@@ -34,8 +31,8 @@ use crate::ui::ports_config::{PortsConfigState, render_ports_config};
 use crate::ui::simple_repos::{
     FOCUS_SLOT_REPO_NAME, SimpleReposState, make_blank_repo, render_simple_repos,
 };
-use crate::ui::simple_templates::{
-    FOCUS_SLOT_TPL_NAME, SimpleTemplatesState, make_blank_template, render_simple_templates,
+use crate::ui::simple_playbooks::{
+    FOCUS_SLOT_PLAYBOOK_NAME, SimplePlaybooksState, make_blank_playbook, render_simple_playbooks,
 };
 use crate::ui::snooze_modal::{
     CustomSnoozeModalState, CustomSnoozeOutcome, render_custom_snooze_modal,
@@ -54,7 +51,7 @@ use crate::ui::wizard::{
 pub enum ActiveApp {
     #[default]
     Home,
-    SquadDeck,
+    Missions,
     PortsConfig,
 }
 
@@ -62,7 +59,7 @@ pub enum ActiveApp {
 pub enum MainView {
     Wizard(WizardStep),
     Repos,
-    Templates,
+    Playbooks,
 }
 
 impl Default for MainView {
@@ -84,7 +81,7 @@ pub struct ShipDeckApp {
     pub left_rail_state: LeftRailState,
     pub wizard_state: WizardState,
     pub repos_state: SimpleReposState,
-    pub templates_state: SimpleTemplatesState,
+    pub playbooks_state: SimplePlaybooksState,
     pub ports_state: PortsConfigState,
     pub command_palette: CommandPaletteState,
     pub confirm_modal: ConfirmDeleteState,
@@ -161,8 +158,8 @@ impl ShipDeckApp {
         }
 
         let repos_state = SimpleReposState::with_selected(data.repos.first().map(|r| r.id));
-        let templates_state =
-            SimpleTemplatesState::with_selected(data.templates.first().map(|t| t.id));
+        let playbooks_state =
+            SimplePlaybooksState::with_selected(data.playbooks.first().map(|t| t.id));
 
         let known_missions_mtime = file_mtime(&storage.missions_index_path());
 
@@ -192,7 +189,7 @@ impl ShipDeckApp {
             left_rail_state,
             wizard_state: WizardState::default(),
             repos_state,
-            templates_state,
+            playbooks_state,
             ports_state: PortsConfigState::default(),
             command_palette: CommandPaletteState::default(),
             confirm_modal: ConfirmDeleteState::default(),
@@ -272,12 +269,12 @@ impl ShipDeckApp {
         let m_id = self.selected_mission_id?;
         let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
         let repo = mission.resolve_repo(&self.data.repos);
-        let template = mission.resolve_template(&self.data.templates);
+        let playbook = mission.resolve_playbook(&self.data.playbooks);
         let missions_dir = self.storage.missions_dir(&self.data.settings);
         Some(compile_mission(
             mission,
             repo,
-            template,
+            playbook,
             &self.chips_catalog,
             &missions_dir,
             Timestamp::now(),
@@ -381,18 +378,18 @@ impl ShipDeckApp {
         // Wake expired snoozes before the sidebar renders so they reappear immediately.
         self.tick_snoozes(&ctx, &tokens);
 
-        if self.active_app == ActiveApp::SquadDeck {
+        if self.active_app == ActiveApp::Missions {
             let left_actions = render_left_rail(
                 ui,
                 &tokens,
                 &self.data.missions,
                 &self.data.repos,
-                &self.data.templates,
+                &self.data.playbooks,
                 self.selected_mission_id,
                 &mut self.sidebar_filter,
                 &mut self.left_rail_state,
                 self.main_view == MainView::Repos,
-                self.main_view == MainView::Templates,
+                self.main_view == MainView::Playbooks,
             );
             self.apply_left_rail_actions(&ctx, left_actions, &tokens);
         } else {
@@ -402,10 +399,10 @@ impl ShipDeckApp {
         let view_group_key = match self.active_app {
             ActiveApp::Home => 100u64,
             ActiveApp::PortsConfig => 200u64,
-            ActiveApp::SquadDeck => match self.main_view {
+            ActiveApp::Missions => match self.main_view {
                 MainView::Wizard(_) => 0u64,
                 MainView::Repos => 1u64,
-                MainView::Templates => 2u64,
+                MainView::Playbooks => 2u64,
             },
         };
         let view_transition_t = transition_progress(
@@ -417,7 +414,7 @@ impl ShipDeckApp {
 
         let max_col_width = match self.active_app {
             ActiveApp::Home => 820.0,
-            ActiveApp::SquadDeck | ActiveApp::PortsConfig => 760.0,
+            ActiveApp::Missions | ActiveApp::PortsConfig => 760.0,
         };
 
         CentralPanel::default()
@@ -447,8 +444,8 @@ impl ShipDeckApp {
                             match self.active_app {
                                 ActiveApp::Home => {
                                     let h_actions = render_home(ui, &tokens);
-                                    if h_actions.open_squaddeck {
-                                        self.active_app = ActiveApp::SquadDeck;
+                                    if h_actions.open_missions {
+                                        self.active_app = ActiveApp::Missions;
                                         request_form_entry_focus(&ctx);
                                     }
                                     if h_actions.open_ports_config {
@@ -470,7 +467,7 @@ impl ShipDeckApp {
                                         request_form_entry_focus(&ctx);
                                     }
                                 }
-                                ActiveApp::SquadDeck => match self.main_view {
+                                ActiveApp::Missions => match self.main_view {
                                     MainView::Wizard(step) => {
                                         let compiled = if step == WizardStep::Step3Copy {
                                             self.compiled_selected()
@@ -536,15 +533,15 @@ impl ShipDeckApp {
                                             self.main_view = MainView::Repos;
                                             request_form_entry_focus(&ctx);
                                         }
-                                        if w_actions.open_templates {
+                                        if w_actions.open_playbooks {
                                             self.return_wizard_step = Some(step);
-                                            self.main_view = MainView::Templates;
+                                            self.main_view = MainView::Playbooks;
                                             request_form_entry_focus(&ctx);
                                         }
-                                        if w_actions.create_new_template {
-                                            let tpl = make_blank_template();
-                                            let new_id = tpl.id;
-                                            self.data.templates.push(tpl);
+                                        if w_actions.create_new_playbook {
+                                            let playbook = make_blank_playbook();
+                                            let new_id = playbook.id;
+                                            self.data.playbooks.push(playbook);
                                             if let Some(m_id) = self.selected_mission_id
                                                 && let Some(m) = self
                                                     .data
@@ -553,18 +550,16 @@ impl ShipDeckApp {
                                                     .find(|m| m.id == m_id)
                                                 && !m.is_fast_mode()
                                             {
-                                                m.template_id = Some(new_id);
+                                                m.playbook_id = Some(new_id);
                                             }
-                                            self.templates_state.selected_template_id =
+                                            self.playbooks_state.selected_playbook_id =
                                                 Some(new_id);
-                                            self.templates_state.expanded_step_id = None;
-                                            self.templates_state.directive_open = false;
                                             self.return_wizard_step = Some(step);
-                                            self.main_view = MainView::Templates;
-                                            request_focus_slot(&ctx, FOCUS_SLOT_TPL_NAME);
+                                            self.main_view = MainView::Playbooks;
+                                            request_focus_slot(&ctx, FOCUS_SLOT_PLAYBOOK_NAME);
                                             self.dirty = true;
                                             self.feedback.push_toast(
-                                                "Created reusable template",
+                                                "Created playbook",
                                                 tokens.accent_mint,
                                             );
                                         }
@@ -584,11 +579,11 @@ impl ShipDeckApp {
                                         {
                                             let follow_up = source.from_report_findings(
                                                 &report,
-                                                &self.data.templates,
+                                                &self.data.playbooks,
                                             );
                                             let new_id = follow_up.id;
                                             let label = follow_up.display_label(
-                                                &self.data.templates,
+                                                &self.data.playbooks,
                                                 "Fix Mission",
                                             );
                                             self.data.missions.insert(0, follow_up);
@@ -661,75 +656,12 @@ impl ShipDeckApp {
                                                 }
                                             }
                                         }
-                                        if let Some(tpl_id) = w_actions.edit_template {
-                                            self.templates_state.selected_template_id =
-                                                Some(tpl_id);
-                                            self.templates_state.expanded_step_id = None;
-                                            self.templates_state.directive_open = false;
+                                        if let Some(playbook_id) = w_actions.edit_playbook {
+                                            self.playbooks_state.selected_playbook_id =
+                                                Some(playbook_id);
                                             self.return_wizard_step = Some(step);
-                                            self.main_view = MainView::Templates;
+                                            self.main_view = MainView::Playbooks;
                                             request_form_entry_focus(&ctx);
-                                        }
-                                        if let Some(local_id) = w_actions.save_local_as_template
-                                            && let Some(m_id) = self.selected_mission_id
-                                            && let Some(m) = self
-                                                .data
-                                                .missions
-                                                .iter_mut()
-                                                .find(|m| m.id == m_id)
-                                            && let Some(pos) = m
-                                                .local_templates
-                                                .iter()
-                                                .position(|t| t.id == local_id)
-                                        {
-                                            let local_tpl = m.local_templates.remove(pos);
-                                            let mut tpl = crate::model::OrchestrationTemplate {
-                                                id: Uuid::new_v4(),
-                                                name: if local_tpl.name.trim().is_empty() {
-                                                    "Custom Squad Template".to_string()
-                                                } else {
-                                                    local_tpl.name.trim().to_string()
-                                                },
-                                                slug: format!(
-                                                    "custom-tpl-{}",
-                                                    &Uuid::new_v4().to_string()[..5]
-                                                ),
-                                                description: local_tpl.description,
-                                                category: "Custom".to_string(),
-                                                orchestrator_system_directive: local_tpl
-                                                    .orchestrator_system_directive,
-                                                steps: local_tpl.steps,
-                                                final_output_contract: local_tpl
-                                                    .final_output_contract,
-                                                is_sample: false,
-                                            };
-                                            for s in &mut tpl.steps {
-                                                let old_id = s.id;
-                                                let new_step_id = Uuid::new_v4();
-                                                s.id = new_step_id;
-                                                if let Some(d_pos) = m
-                                                    .disabled_step_ids
-                                                    .iter()
-                                                    .position(|id| *id == old_id)
-                                                {
-                                                    m.disabled_step_ids[d_pos] = new_step_id;
-                                                }
-                                            }
-                                            let new_tpl_id = tpl.id;
-                                            let saved_name = tpl.name.clone();
-                                            self.data.templates.push(tpl);
-                                            m.template_id = Some(new_tpl_id);
-                                            self.wizard_state.pr_squad_editor_open = false;
-                                            self.wizard_state.reset_step2_editors();
-                                            self.templates_state.selected_template_id =
-                                                Some(new_tpl_id);
-                                            self.dirty = true;
-                                            self.feedback.push_toast(
-                                                format!(
-                                                    "Saved reusable template: {saved_name}"
-                                                ),
-                                                tokens.accent_mint,
-                                            );
                                         }
                                         if let Some(req) = w_actions.request_delete {
                                             self.confirm_modal.open(req);
@@ -758,31 +690,29 @@ impl ShipDeckApp {
                                             self.return_to_active_pr_wizard();
                                             request_form_entry_focus(&ctx);
                                         }
-                                        if r_actions.open_templates {
-                                            self.main_view = MainView::Templates;
+                                        if r_actions.open_playbooks {
+                                            self.main_view = MainView::Playbooks;
                                             request_form_entry_focus(&ctx);
                                         }
-                                        if let Some(repo_id) = r_actions.create_template_for_repo {
-                                            let tpl = make_blank_template();
-                                            let new_id = tpl.id;
-                                            self.data.templates.push(tpl);
+                                        if let Some(repo_id) = r_actions.create_playbook_for_repo {
+                                            let playbook = make_blank_playbook();
+                                            let new_id = playbook.id;
+                                            self.data.playbooks.push(playbook);
                                             if let Some(r) = self
                                                 .data
                                                 .repos
                                                 .iter_mut()
                                                 .find(|r| r.id == repo_id)
                                             {
-                                                r.default_template_id = Some(new_id);
+                                                r.default_playbook_id = Some(new_id);
                                             }
-                                            self.templates_state.selected_template_id =
+                                            self.playbooks_state.selected_playbook_id =
                                                 Some(new_id);
-                                            self.templates_state.expanded_step_id = None;
-                                            self.templates_state.directive_open = false;
-                                            self.main_view = MainView::Templates;
-                                            request_focus_slot(&ctx, FOCUS_SLOT_TPL_NAME);
+                                            self.main_view = MainView::Playbooks;
+                                            request_focus_slot(&ctx, FOCUS_SLOT_PLAYBOOK_NAME);
                                             self.dirty = true;
                                             self.feedback.push_toast(
-                                                "Template created & linked to repo",
+                                                "Playbook created & linked to repo",
                                                 tokens.accent_mint,
                                             );
                                         }
@@ -790,12 +720,12 @@ impl ShipDeckApp {
                                             self.confirm_modal.open(req);
                                         }
                                     }
-                                    MainView::Templates => {
-                                        let t_actions = render_simple_templates(
+                                    MainView::Playbooks => {
+                                        let t_actions = render_simple_playbooks(
                                             ui,
                                             &tokens,
                                             &mut self.data,
-                                            &mut self.templates_state,
+                                            &mut self.playbooks_state,
                                         );
                                         if t_actions.dirty {
                                             self.dirty = true;
@@ -897,7 +827,7 @@ impl ShipDeckApp {
             && let Some(m_id) = self.selected_mission_id
             && let Some(m) = self.data.missions.iter().find(|m| m.id == m_id)
             && !matches!(m.status, MissionStatus::Dispatched | MissionStatus::Done)
-            && !mission_has_step2_plan(m, &self.data.templates)
+            && !mission_has_step2_plan(m, &self.data.playbooks)
         {
             WizardStep::Step2Checks
         } else {
@@ -952,7 +882,7 @@ impl ShipDeckApp {
                         (Some(pg), Some(nm)) if pg == nm.group_key() => {
                             if cur_step == WizardStep::Step3Copy
                                 && !matches!(nm.status, MissionStatus::Dispatched | MissionStatus::Done)
-                                && !mission_has_step2_plan(nm, &self.data.templates)
+                                && !mission_has_step2_plan(nm, &self.data.playbooks)
                             {
                                 Some(WizardStep::Step2Checks)
                             } else {
@@ -1045,13 +975,13 @@ impl ShipDeckApp {
             }
             self.main_view = MainView::Repos;
         }
-        if actions.open_templates {
+        if actions.open_playbooks {
             self.left_rail_state.cancel_rename();
             self.left_rail_state.close_all_menus();
             if let MainView::Wizard(cur_step) = self.main_view {
                 self.return_wizard_step = Some(cur_step);
             }
-            self.main_view = MainView::Templates;
+            self.main_view = MainView::Playbooks;
         }
     }
 
@@ -1088,9 +1018,7 @@ impl ShipDeckApp {
                         .map(|m| (m.id, default_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
-                    self.wizard_state.customize_subagents_open = false;
-                    self.wizard_state.pr_squad_editor_open = false;
-                    self.wizard_state.reset_step2_editors();
+                                            self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
                         self.set_selected_mission(Some(next_id));
@@ -1139,107 +1067,35 @@ impl ShipDeckApp {
                         .push_toast("Carried item removed", tokens.accent_coral);
                 }
             }
-            DeleteTarget::LocalSquad {
-                mission_id,
-                template_id,
-            } => {
-                let AppData {
-                    missions,
-                    templates,
-                    ..
-                } = &mut self.data;
-                if let Some(m) = missions.iter_mut().find(|m| m.id == mission_id)
-                    && m.remove_local_template(template_id, templates)
-                {
-                    if self.selected_mission_id == Some(mission_id) {
-                        self.wizard_state.reset_step2_editors();
-                        self.wizard_state.pr_squad_editor_open = false;
-                    }
-                    self.dirty = true;
-                    self.feedback
-                        .push_toast("Squad deleted", tokens.accent_coral);
-                }
-            }
-            DeleteTarget::LocalSquadStep {
-                mission_id,
-                template_id,
-                step_id,
-            } => {
-                if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id) {
-                    let removed_name = m.local_template_mut(template_id).and_then(|tpl| {
-                        let pos = tpl.steps.iter().position(|s| s.id == step_id)?;
-                        Some(tpl.steps.remove(pos).name)
-                    });
-                    if let Some(name) = removed_name {
-                        m.disabled_step_ids.retain(|id| *id != step_id);
-                        if self.wizard_state.expanded_local_step_id == Some(step_id) {
-                            self.wizard_state.expanded_local_step_id = None;
-                        }
-                        self.dirty = true;
-                        self.feedback
-                            .push_toast(format!("Removed {name}"), tokens.accent_coral);
-                    }
-                }
-            }
-            DeleteTarget::Template { template_id } => {
-                let deleted_step_ids: Vec<Uuid> = self
-                    .data
-                    .templates
-                    .iter()
-                    .find(|t| t.id == template_id)
-                    .map(|t| t.steps.iter().map(|s| s.id).collect())
-                    .unwrap_or_default();
-                let prev_len = self.data.templates.len();
-                self.data.templates.retain(|t| t.id != template_id);
-                if self.data.templates.len() == prev_len {
+            DeleteTarget::Playbook { playbook_id } => {
+                let prev_len = self.data.playbooks.len();
+                self.data.playbooks.retain(|playbook| playbook.id != playbook_id);
+                if self.data.playbooks.len() == prev_len {
                     return;
                 }
-                for m in &mut self.data.missions {
-                    m.template_customizations.remove(&template_id);
-                    m.disabled_step_ids
-                        .retain(|id| !deleted_step_ids.contains(id));
-                    if m.template_id == Some(template_id) {
-                        m.template_id = None;
+                for mission in &mut self.data.missions {
+                    if mission.playbook_id == Some(playbook_id) {
+                        mission.playbook_id = None;
                     }
                 }
-                for r in &mut self.data.repos {
-                    if r.default_template_id == Some(template_id) {
-                        r.default_template_id = None;
+                for repo in &mut self.data.repos {
+                    if repo.default_playbook_id == Some(playbook_id) {
+                        repo.default_playbook_id = None;
                     }
                 }
-                self.templates_state.selected_template_id =
-                    self.data.templates.first().map(|t| t.id);
-                self.templates_state.expanded_step_id = None;
-                self.templates_state.directive_open = false;
+                self.playbooks_state.selected_playbook_id =
+                    self.data.playbooks.first().map(|playbook| playbook.id);
                 request_form_entry_focus(ctx);
                 self.dirty = true;
-                self.feedback
-                    .push_toast("Template deleted", tokens.accent_coral);
+                self.feedback.push_toast("Playbook deleted", tokens.accent_coral);
             }
-            DeleteTarget::TemplateStep {
-                template_id,
-                step_id,
-            } => {
-                let removed_name = self
-                    .data
-                    .templates
-                    .iter_mut()
-                    .find(|t| t.id == template_id)
-                    .and_then(|tpl| {
-                        let pos = tpl.steps.iter().position(|s| s.id == step_id)?;
-                        Some(tpl.steps.remove(pos).name)
-                    });
-                if let Some(name) = removed_name {
-                    for m in &mut self.data.missions {
-                        m.disabled_step_ids.retain(|id| *id != step_id);
-                        m.clear_step_customization(template_id, step_id);
-                    }
-                    if self.templates_state.expanded_step_id == Some(step_id) {
-                        self.templates_state.expanded_step_id = None;
-                    }
+            DeleteTarget::PlaybookCheck { playbook_id, index } => {
+                if let Some(playbook) = self.data.playbooks.iter_mut().find(|p| p.id == playbook_id)
+                    && index < playbook.checklist.len()
+                {
+                    playbook.checklist.remove(index);
                     self.dirty = true;
-                    self.feedback
-                        .push_toast(format!("Removed {name}"), tokens.accent_coral);
+                    self.feedback.push_toast("Checklist item removed", tokens.accent_coral);
                 }
             }
             DeleteTarget::Repo { repo_id } => {
@@ -1337,13 +1193,11 @@ impl ShipDeckApp {
     }
 
     pub fn create_new_pr_review_with_mode(&mut self, mode: MissionMode, tokens: &ThemeTokens) {
-        let mut mission = Mission {
+        let mission = Mission {
             id: Uuid::new_v4(),
             repo_id: None,
-            template_id: None,
+            playbook_id: None,
             status: MissionStatus::Queued,
-            dispatch_style: self.data.settings.default_dispatch_style,
-            autonomy: self.data.settings.default_autonomy,
             mode,
             created_at: Timestamp::now(),
             inline_repo: if mode.is_fast() {
@@ -1353,9 +1207,6 @@ impl ShipDeckApp {
             },
             ..Default::default()
         };
-        if mode.is_fast() {
-            mission.ensure_fast_local_template_idx();
-        }
         let new_id = mission.id;
         self.data.missions.insert(0, mission);
         self.set_selected_mission(Some(new_id));
@@ -1363,8 +1214,6 @@ impl ShipDeckApp {
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
         self.wizard_state.new_extra_check.clear();
-        self.wizard_state.customize_subagents_open = false;
-        self.wizard_state.pr_squad_editor_open = false;
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
@@ -1408,9 +1257,9 @@ impl ShipDeckApp {
             .max(2);
 
         let latest_snapshot = self.data.missions[latest_idx].clone();
-        let next_mission = latest_snapshot.next_pass(next_pass_num, series_id);
+        let next_mission = latest_snapshot.create_next_pass(next_pass_num, series_id);
         let new_id = next_mission.id;
-        let label = next_mission.display_label(&self.data.templates, "Mission");
+        let label = next_mission.display_label(&self.data.playbooks, "Mission");
 
         self.data.missions.insert(0, next_mission);
         self.set_selected_mission(Some(new_id));
@@ -1419,8 +1268,6 @@ impl ShipDeckApp {
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
         self.wizard_state.new_extra_check.clear();
-        self.wizard_state.customize_subagents_open = false;
-        self.wizard_state.pr_squad_editor_open = false;
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step2Checks);
@@ -1439,7 +1286,7 @@ impl ShipDeckApp {
             .iter()
             .find(|m| m.id == mission_id)?
             .clone();
-        let dup = orig.duplicated(&self.data.templates);
+        let dup = orig.duplicated(&self.data.playbooks);
         let new_id = dup.id;
         let dup_title = dup.title.clone();
         let target_step = default_step_for_mission(&dup);
@@ -1449,8 +1296,6 @@ impl ShipDeckApp {
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
         self.wizard_state.new_extra_check.clear();
-        self.wizard_state.customize_subagents_open = false;
-        self.wizard_state.pr_squad_editor_open = false;
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(target_step);
@@ -1613,8 +1458,6 @@ impl ShipDeckApp {
                         .map(|m| (m.id, default_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
-                    self.wizard_state.customize_subagents_open = false;
-                    self.wizard_state.pr_squad_editor_open = false;
                     self.wizard_state.reset_step2_editors();
                     self.return_wizard_step = None;
 
@@ -1640,7 +1483,7 @@ impl ShipDeckApp {
                 if was_done {
                     self.data.missions[idx].completed_at = None;
                     let label = self.data.missions[idx]
-                        .display_label(&self.data.templates, "Mission");
+                        .display_label(&self.data.playbooks, "Mission");
                     self.feedback
                         .push_toast(format!("Reopened: {label}"), tokens.accent_sky);
                     if is_selected && self.sidebar_filter == SidebarFilter::Done {
@@ -1668,7 +1511,7 @@ impl ShipDeckApp {
             return;
         };
         let group_key = self.data.missions[idx].group_key();
-        let label = self.data.missions[idx].display_label(&self.data.templates, "Mission");
+        let label = self.data.missions[idx].display_label(&self.data.playbooks, "Mission");
 
         for mission in &mut self.data.missions {
             if mission.group_key() == group_key && mission.status != MissionStatus::Done {
@@ -1724,9 +1567,7 @@ impl ShipDeckApp {
                 .map(|m| (m.id, default_step_for_mission(m)));
 
             self.wizard_state.new_extra_check.clear();
-            self.wizard_state.customize_subagents_open = false;
-            self.wizard_state.pr_squad_editor_open = false;
-            self.wizard_state.reset_step2_editors();
+                    self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
             if let Some((next_id, next_step)) = next_active {
@@ -1758,7 +1599,7 @@ impl ShipDeckApp {
             return;
         };
         let group_key = self.data.missions[idx].group_key();
-        let label = self.data.missions[idx].display_label(&self.data.templates, "Mission");
+        let label = self.data.missions[idx].display_label(&self.data.playbooks, "Mission");
 
         for mission in &mut self.data.missions {
             if mission.group_key() == group_key {
@@ -1816,7 +1657,7 @@ impl ShipDeckApp {
                 .iter()
                 .find(|m| m.group_key() == group_key)
             {
-                let label = mission.display_label(&self.data.templates, "Mission");
+                let label = mission.display_label(&self.data.playbooks, "Mission");
                 self.feedback
                     .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
             }
@@ -1842,8 +1683,8 @@ impl ShipDeckApp {
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
-            PaletteAction::GoToSquadDeck => {
-                self.active_app = ActiveApp::SquadDeck;
+            PaletteAction::GoToMissions => {
+                self.active_app = ActiveApp::Missions;
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
@@ -1853,13 +1694,13 @@ impl ShipDeckApp {
                 focus_handled = true;
             }
             PaletteAction::NewPrReview => {
-                self.active_app = ActiveApp::SquadDeck;
+                self.active_app = ActiveApp::Missions;
                 self.left_rail_state.close_all_menus();
                 self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
             }
             PaletteAction::StartNextPass => {
-                self.active_app = ActiveApp::SquadDeck;
+                self.active_app = ActiveApp::Missions;
                 if let Some(m_id) = self.selected_mission_id {
                     self.start_next_pass(m_id, tokens);
                     request_form_entry_focus(ctx);
@@ -1870,7 +1711,7 @@ impl ShipDeckApp {
                 }
             }
             PaletteAction::DuplicateCurrentPr => {
-                self.active_app = ActiveApp::SquadDeck;
+                self.active_app = ActiveApp::Missions;
                 if let Some(m_id) = self.selected_mission_id {
                     self.duplicate_pr_review(m_id, tokens);
                     request_form_entry_focus(ctx);
@@ -1894,25 +1735,6 @@ impl ShipDeckApp {
                 self.data.settings.theme = self.data.settings.theme.toggle();
                 self.dirty = true;
             }
-            PaletteAction::CycleAgentAutonomy => {
-                if let Some(m_id) = self.selected_mission_id
-                    && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
-                {
-                    let next = m.autonomy.next();
-                    m.autonomy = next;
-                    self.dirty = true;
-                    let accent = match next {
-                        AutonomyLevel::Autonomous => tokens.accent_mint,
-                        AutonomyLevel::Guided => tokens.accent_sky,
-                        AutonomyLevel::Strict => tokens.accent_amber,
-                    };
-                    self.feedback
-                        .push_toast(format!("Autonomy: {}", next.label()), accent);
-                } else {
-                    self.feedback
-                        .push_toast("Select a mission first", tokens.accent_amber);
-                }
-            }
             PaletteAction::ToggleSprint => {
                 self.toggle_sprint_with_toast(tokens);
             }
@@ -1928,10 +1750,7 @@ impl ShipDeckApp {
                     .or(self.repos_state.selected_repo_id)
                     .and_then(|rid| self.data.repos.iter().find(|r| r.id == rid));
                 if let Some(repo) = target_repo {
-                    let tpl = repo
-                        .default_template_id
-                        .and_then(|tid| self.data.templates.iter().find(|t| t.id == tid));
-                    let md = crate::compiler::render_agents_md(repo, tpl);
+                    let md = crate::compiler::render_agents_md(repo);
                     self.copy_text_safe(ctx, &md);
                     self.feedback.spawn_burst(
                         ctx.content_rect().center(),
@@ -1956,51 +1775,48 @@ impl ShipDeckApp {
                 self.data.repos.push(repo);
                 self.repos_state.selected_repo_id = Some(new_id);
                 self.repos_state.clear_inline_editors();
-                self.active_app = ActiveApp::SquadDeck;
+                self.active_app = ActiveApp::Missions;
                 self.main_view = MainView::Repos;
                 request_focus_slot(ctx, FOCUS_SLOT_REPO_NAME);
                 self.dirty = true;
                 self.feedback.push_toast("Repo added", tokens.accent_mint);
                 focus_handled = true;
             }
-            PaletteAction::NewTemplate => {
+            PaletteAction::NewPlaybook => {
                 if let MainView::Wizard(cur_step) = self.main_view {
                     self.return_wizard_step = Some(cur_step);
                 }
-                let tpl = make_blank_template();
-                let new_id = tpl.id;
-                self.data.templates.push(tpl);
-                self.templates_state.selected_template_id = Some(new_id);
-                self.templates_state.expanded_step_id = None;
-                self.templates_state.directive_open = false;
-                self.active_app = ActiveApp::SquadDeck;
-                self.main_view = MainView::Templates;
-                request_focus_slot(ctx, FOCUS_SLOT_TPL_NAME);
+                let playbook = make_blank_playbook();
+                let new_id = playbook.id;
+                self.data.playbooks.push(playbook);
+                self.playbooks_state.selected_playbook_id = Some(new_id);
+                self.active_app = ActiveApp::Missions;
+                self.main_view = MainView::Playbooks;
+                request_focus_slot(ctx, FOCUS_SLOT_PLAYBOOK_NAME);
                 self.dirty = true;
-                self.feedback
-                    .push_toast("Template created", tokens.accent_mint);
+                self.feedback.push_toast("Playbook created", tokens.accent_mint);
                 focus_handled = true;
             }
             PaletteAction::GoToRepos => {
                 if let MainView::Wizard(cur_step) = self.main_view {
                     self.return_wizard_step = Some(cur_step);
                 }
-                self.active_app = ActiveApp::SquadDeck;
+                self.active_app = ActiveApp::Missions;
                 self.main_view = MainView::Repos;
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
-            PaletteAction::GoToTemplates => {
+            PaletteAction::GoToPlaybooks => {
                 if let MainView::Wizard(cur_step) = self.main_view {
                     self.return_wizard_step = Some(cur_step);
                 }
-                self.active_app = ActiveApp::SquadDeck;
-                self.main_view = MainView::Templates;
+                self.active_app = ActiveApp::Missions;
+                self.main_view = MainView::Playbooks;
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
             PaletteAction::SelectMission(id) => {
-                self.active_app = ActiveApp::SquadDeck;
+                self.active_app = ActiveApp::Missions;
                 self.return_wizard_step = None;
                 self.set_selected_mission(Some(id));
                 self.sync_sidebar_filter_for_mission(id);
@@ -2016,6 +1832,22 @@ impl ShipDeckApp {
                 focus_handled = true;
             }
             PaletteAction::SwitchRepo(repo_id) => {
+                let default_playbook = self
+                    .data
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == repo_id)
+                    .and_then(|repo| {
+                        repo.default_playbook_id.map(|playbook_id| {
+                            let fresh_review = self
+                                .data
+                                .playbooks
+                                .iter()
+                                .find(|playbook| playbook.id == playbook_id)
+                                .map(|playbook| playbook.fresh_review);
+                            (playbook_id, fresh_review)
+                        })
+                    });
                 if let Some(m_id) = self.selected_mission_id
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
@@ -2024,26 +1856,38 @@ impl ShipDeckApp {
                             .push_toast("Fast missions use inline repo", tokens.accent_amber);
                     } else {
                         m.repo_id = Some(repo_id);
+                        m.playbook_id = default_playbook.map(|(playbook_id, _)| playbook_id);
+                        if let Some((_, Some(fresh_review))) = default_playbook {
+                            m.fresh_review = fresh_review;
+                        }
+                        self.wizard_state.reset_step2_editors();
                         self.dirty = true;
                     }
                 }
                 self.repos_state.selected_repo_id = Some(repo_id);
             }
-            PaletteAction::SwitchTemplate(tpl_id) => {
+            PaletteAction::SwitchPlaybook(playbook_id) => {
                 if let Some(m_id) = self.selected_mission_id
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     if m.is_fast_mode() {
                         self.feedback
-                            .push_toast("Fast missions use inline squad", tokens.accent_amber);
+                            .push_toast("Fast missions use inline repo context", tokens.accent_amber);
                     } else {
-                        m.template_id = Some(tpl_id);
-                        self.wizard_state.pr_squad_editor_open = false;
+                        m.playbook_id = Some(playbook_id);
+                        if let Some(playbook) = self
+                            .data
+                            .playbooks
+                            .iter()
+                            .find(|playbook| playbook.id == playbook_id)
+                        {
+                            m.fresh_review = playbook.fresh_review;
+                        }
                         self.wizard_state.reset_step2_editors();
                         self.dirty = true;
                     }
                 }
-                self.templates_state.selected_template_id = Some(tpl_id);
+                self.playbooks_state.selected_playbook_id = Some(playbook_id);
             }
         }
 
@@ -2079,7 +1923,7 @@ impl ShipDeckApp {
             return;
         }
 
-        if self.active_app != ActiveApp::SquadDeck {
+        if self.active_app != ActiveApp::Missions {
             return;
         }
 
@@ -2122,7 +1966,7 @@ impl ShipDeckApp {
                     .and_then(|m| {
                         step2_lock_reason(
                             m,
-                            &self.data.templates,
+                            &self.data.playbooks,
                             &self.wizard_state.new_extra_check,
                         )
                     });
@@ -2256,7 +2100,7 @@ impl ShipDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || nm.display_label(&self.data.templates, "Mission");
+                let label = || nm.display_label(&self.data.playbooks, "Mission");
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }
@@ -2325,17 +2169,9 @@ impl ShipDeckApp {
                     .push_toast(format!("Save error: {err}"), tokens.accent_coral),
             }
         }
-        if dirty.templates {
-            match self.storage.save_templates(&self.data.templates) {
-                Ok(()) => self.last_persisted.templates = self.data.templates.clone(),
-                Err(err) => self
-                    .feedback
-                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
-            }
-        }
-        if dirty.blueprints {
-            match self.storage.save_blueprints(&self.data.blueprints) {
-                Ok(()) => self.last_persisted.blueprints = self.data.blueprints.clone(),
+        if dirty.playbooks {
+            match self.storage.save_playbooks(&self.data.playbooks) {
+                Ok(()) => self.last_persisted.playbooks = self.data.playbooks.clone(),
                 Err(err) => self
                     .feedback
                     .push_toast(format!("Save error: {err}"), tokens.accent_coral),
@@ -2386,10 +2222,7 @@ pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
             if mission.is_follow_up_pass() || !mission.carried_checks.is_empty() {
                 WizardStep::Step2Checks
             } else if mission.is_fast_mode() {
-                if mission.has_inline_repo_content()
-                    || !mission.extra_checks.is_empty()
-                    || mission.has_local_steps()
-                {
+                if !mission.extra_checks.is_empty() || mission.has_active_carried_checks() {
                     WizardStep::Step2Checks
                 } else {
                     WizardStep::Step1Repo

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use egui::{Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Stroke, Ui};
 use uuid::Uuid;
 
-use crate::compiler::{AgentsMdOptions, render_agents_md_with_options, render_cursor_rule};
+use crate::compiler::{render_agents_md, render_cursor_rule};
 use crate::model::{RepoProfile, RepoVar};
 use crate::repo_inspect::inspect_local_repo;
 use crate::storage::AppData;
@@ -33,7 +33,7 @@ pub fn make_blank_repo() -> RepoProfile {
         name: String::new(),
         slug: format!("new-repo-{}", &id.to_string()[..5]),
         default_base_branch: String::new(),
-        default_template_id: None,
+        default_playbook_id: None,
         ..Default::default()
     }
 }
@@ -42,7 +42,6 @@ pub fn make_blank_repo() -> RepoProfile {
 pub struct SimpleReposState {
     pub selected_repo_id: Option<Uuid>,
     pub advanced_open: bool,
-    pub include_squad_in_agents_md: bool,
     pub new_stack_tag: String,
     pub new_sensitive_path: String,
     pub new_var_key: String,
@@ -81,8 +80,8 @@ pub struct SimpleReposActions {
     pub burst: Option<(Pos2, Vec<Color32>)>,
     pub copy_text: Option<String>,
     pub back_to_pr: bool,
-    pub open_templates: bool,
-    pub create_template_for_repo: Option<Uuid>,
+    pub open_playbooks: bool,
+    pub create_playbook_for_repo: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -94,8 +93,8 @@ impl SimpleReposActions {
             burst: None,
             copy_text: None,
             back_to_pr: false,
-            open_templates: false,
-            create_template_for_repo: None,
+            open_playbooks: false,
+            create_playbook_for_repo: None,
             request_delete: None,
         }
     }
@@ -251,7 +250,7 @@ pub fn render_simple_repos(
     let Some(sel_id) = state.selected_repo_id else {
         return actions;
     };
-    let templates_snapshot = data.templates.clone();
+    let playbooks_snapshot = data.playbooks.clone();
     let Some(repo_idx) = data.repos.iter().position(|r| r.id == sel_id) else {
         return actions;
     };
@@ -280,7 +279,7 @@ pub fn render_simple_repos(
 
                 ui.add_space(10.0);
 
-                // Row 1: Name + Default Template
+                // Row 1: Name + Default Playbook
                 ui.columns(2, |cols| {
                     let name_lbl = cols[0].label(
                         RichText::new("Name")
@@ -308,7 +307,7 @@ pub fn render_simple_repos(
                     cols[1].horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let lbl = ui.label(
-                            RichText::new("Template")
+                            RichText::new("Default Playbook")
                                 .size(12.0)
                                 .strong()
                                 .color(tokens.text_secondary),
@@ -316,12 +315,12 @@ pub fn render_simple_repos(
                         optional_tag(ui, tokens);
                         tpl_lbl_id = Some(lbl.id);
                         right_aligned_horizontal(ui, "repos_tpl_shortcut", |ui| {
-                            if templates_snapshot.is_empty() {
+                            if playbooks_snapshot.is_empty() {
                                 if ui
                                     .add(
                                         StyledButton::new(
                                             tokens,
-                                            "+ New Template",
+                                            "+ New Playbook",
                                             ButtonTone::Ghost,
                                         )
                                         .font_size(11.0)
@@ -329,13 +328,13 @@ pub fn render_simple_repos(
                                     )
                                     .clicked()
                                 {
-                                    actions.create_template_for_repo = Some(sel_id);
+                                    actions.create_playbook_for_repo = Some(sel_id);
                                 }
                             } else if ui
                                 .add(
                                     StyledButton::new(
                                         tokens,
-                                        "Manage Templates",
+                                        "Manage Playbooks",
                                         ButtonTone::Ghost,
                                     )
                                     .font_size(11.0)
@@ -343,41 +342,41 @@ pub fn render_simple_repos(
                                 )
                                 .clicked()
                             {
-                                actions.open_templates = true;
+                                actions.open_playbooks = true;
                             }
                         });
                     });
                     cols[1].add_space(3.0);
                     let tpl_name = repo
-                        .default_template_id
-                        .and_then(|id| templates_snapshot.iter().find(|t| t.id == id))
+                        .default_playbook_id
+                        .and_then(|id| playbooks_snapshot.iter().find(|t| t.id == id))
                         .map(|t| {
                             if t.name.trim().is_empty() {
-                                "Untitled Template"
+                                "Untitled Playbook"
                             } else {
                                 t.name.trim()
                             }
                         })
                         .unwrap_or("None");
-                    let combo_resp = egui::ComboBox::from_id_salt("simple_repo_default_tpl")
+                    let combo_resp = egui::ComboBox::from_id_salt("simple_repo_default_playbook")
                         .selected_text(tpl_name)
                         .width(cols[1].available_width().max(180.0))
                         .show_ui(&mut cols[1], |ui| {
                             if ui
-                                .selectable_value(&mut repo.default_template_id, None, "None")
+                                .selectable_value(&mut repo.default_playbook_id, None, "None")
                                 .changed()
                             {
                                 actions.dirty = true;
                             }
-                            for t in &templates_snapshot {
+                            for t in &playbooks_snapshot {
                                 let label = if t.name.trim().is_empty() {
-                                    "Untitled Template"
+                                    "Untitled Playbook"
                                 } else {
                                     t.name.trim()
                                 };
                                 if ui
                                     .selectable_value(
-                                        &mut repo.default_template_id,
+                                        &mut repo.default_playbook_id,
                                         Some(t.id),
                                         label,
                                     )
@@ -1452,27 +1451,11 @@ pub fn render_simple_repos(
                     ui.add_space(8.0);
 
                     // Copy AGENTS.md, Save AGENTS.md..., Delete Repo
-                    let tpl = repo
-                        .default_template_id
-                        .and_then(|id| templates_snapshot.iter().find(|t| t.id == id));
                     let display_name = if repo.name.trim().is_empty() {
                         "Untitled Repo"
                     } else {
                         repo.name.trim()
                     };
-
-                    let export_opts = AgentsMdOptions {
-                        include_default_squad: state.include_squad_in_agents_md,
-                    };
-                    if tpl.is_some() {
-                        let squad_cb = ui
-                            .checkbox(
-                                &mut state.include_squad_in_agents_md,
-                                "Include default squad in exported AGENTS.md (off = lean evergreen root file)",
-                            );
-                        enhance_checkbox_focus(ui, &squad_cb, tokens);
-                        ui.add_space(6.0);
-                    }
 
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
@@ -1483,7 +1466,7 @@ pub fn render_simple_repos(
                                 .corner_radius(7),
                         );
                         if copy_btn.clicked() {
-                            let md = render_agents_md_with_options(repo, tpl, export_opts);
+                            let md = render_agents_md(repo);
                             actions.copy_text = Some(md);
                             actions.toast = Some((
                                 format!("Copied AGENTS.md for {display_name}"),
@@ -1507,7 +1490,7 @@ pub fn render_simple_repos(
                             )
                             .clicked()
                         {
-                            let md = render_agents_md_with_options(repo, tpl, export_opts);
+                            let md = render_agents_md(repo);
                             let target = if let Some(local) = &repo.local_path
                                 && local.is_dir()
                             {
@@ -1547,11 +1530,7 @@ pub fn render_simple_repos(
                             )
                             .clicked()
                         {
-                            let (rel_path, mdc) = render_cursor_rule(
-                                repo,
-                                tpl,
-                                state.include_squad_in_agents_md,
-                            );
+                            let (rel_path, mdc) = render_cursor_rule(repo);
                             actions.copy_text = Some(mdc);
                             actions.toast = Some((
                                 format!("Copied {rel_path}"),

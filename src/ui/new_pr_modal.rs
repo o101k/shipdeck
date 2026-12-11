@@ -141,7 +141,7 @@ pub fn render_new_pr_modal(
                         tokens,
                         tokens.accent_primary,
                         "Normal Mode",
-                        "Reuse saved repos & templates, or customize per mission.",
+                        "Reuse saved repos & playbooks, with focus chips and full tracking.",
                         target_content_h,
                     );
                     normal_natural_h = natural_h;
@@ -162,7 +162,7 @@ pub fn render_new_pr_modal(
                         tokens,
                         tokens.accent_mint,
                         "Fast Mode",
-                        "One-off mission: type repo context, requirements & agents inline.",
+                        "One-off mission: type repo context and requirements inline.",
                         target_content_h,
                     );
                     fast_natural_h = natural_h;

@@ -95,7 +95,7 @@ pub fn render_top_bar(
                 );
                 ui.add_space(8.0);
 
-                // Gliding segmented App Switcher (Apps | SquadDeck | PortsConfig)
+                // Gliding segmented App Switcher (Apps | Missions | PortsConfig)
                 Frame::new()
                     .fill(tokens.bg_surface)
                     .stroke(Stroke::new(1.0, tokens.border_subtle))
@@ -113,9 +113,9 @@ pub fn render_top_bar(
                             for (label, acc_label, target_app, accent) in [
                                 ("Apps", "Apps", ActiveApp::Home, tokens.accent_primary),
                                 (
-                                    "SquadDeck",
-                                    "Switch to SquadDeck",
-                                    ActiveApp::SquadDeck,
+                                    "Missions",
+                                    "Switch to Missions",
+                                    ActiveApp::Missions,
                                     tokens.accent_primary,
                                 ),
                                 (
