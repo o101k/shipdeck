@@ -6,21 +6,23 @@ description = "Pure-Rust native developer workbench for mission briefs and local
 license = "MIT"
 
 [dependencies]
-eframe = "0.37"
+eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit", "clipboard", "wayland", "x11"] }
 egui = "0.37"
-egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 directories = "6"
 jiff = { version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 rfd = "0.18"
-arboard = "3"
+arboard = { version = "3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSObject", "NSProcessInfo", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSFont", "NSFontDescriptor", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "objc2-core-foundation"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }

@@ -93,6 +93,7 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([1024.0, 680.0])
             .with_icon(build_app_icon()),
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
 
