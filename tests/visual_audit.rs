@@ -149,7 +149,7 @@ fn playbooks_view_and_missions_shell_render_without_agent_builder_widgets() {
 }
 
 #[test]
-fn fast_mode_uses_requirements_and_scope_without_saved_repo_workflow() {
+fn fast_mode_uses_requirements_without_saved_repo_workflow() {
     let temp = TempDir::new();
     let storage = StorageManager::with_root(&temp.0);
     let mut data = app_data();
@@ -167,5 +167,4 @@ fn fast_mode_uses_requirements_and_scope_without_saved_repo_workflow() {
     harness.run();
     assert!(harness.query_by_label("FAST").is_some());
     assert!(harness.query_by_label("Requirements & Checks").is_some());
-    assert!(harness.query_by_label("Scope & Execution").is_some());
 }
