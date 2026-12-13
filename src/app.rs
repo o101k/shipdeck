@@ -15,7 +15,8 @@ use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, DirtyStores, StorageManager};
 use crate::ui::command_palette::{CommandPaletteState, PaletteAction, render_command_palette};
 use crate::ui::confirm_modal::{
-    ConfirmDeleteOutcome, ConfirmDeleteState, DeleteTarget, render_confirm_delete_modal,
+    ConfirmDeleteOutcome, ConfirmDeleteState, DeleteRequest, DeleteTarget,
+    render_confirm_delete_modal,
 };
 use crate::ui::find_in_page::{
     FindInPageState, PageLayerCapture, begin_frame, find_input_id, finish_frame, paint_index,
@@ -1330,6 +1331,45 @@ impl ShipDeckApp {
                     self.feedback.push_toast("Var removed", tokens.accent_coral);
                 }
             }
+            DeleteTarget::WorktreeCleanup {
+                mission_id,
+                main_repo_root,
+                worktree_path,
+                branch,
+            } => {
+                match crate::worktree::force_remove_worktree(&main_repo_root, &worktree_path) {
+                    Ok(()) => {
+                        for mission in &mut self.data.missions {
+                            let matches_removed = mission.id == mission_id
+                                || mission.worktree_path.as_ref().is_some_and(|path| {
+                                    crate::repo_inspect::paths_match(path, &worktree_path)
+                                });
+                            if matches_removed {
+                                mission.worktree_path = None;
+                            }
+                        }
+                        self.wizard_state.invalidate_attached_git_cache();
+                        self.dirty = true;
+                        let label = if branch.trim().is_empty() {
+                            worktree_path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| worktree_path.display().to_string())
+                        } else {
+                            branch
+                        };
+                        self.feedback
+                            .push_toast(format!("Removed worktree {label}"), tokens.accent_mint);
+                    }
+                    Err(err) => {
+                        self.feedback.push_toast(
+                            format!("Worktree cleanup failed: {err}"),
+                            tokens.accent_coral,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1595,6 +1635,7 @@ impl ShipDeckApp {
                         );
                     }
                     self.feedback.push_toast("Done", tokens.accent_mint);
+                    self.open_worktree_cleanup_for_mission(idx);
                 }
 
                 if self.left_rail_state.renaming_mission_id == Some(mission_id) {
@@ -1648,6 +1689,73 @@ impl ShipDeckApp {
             }
         }
         self.dirty = true;
+    }
+
+    /// Opens the "Clean up worktree?" confirmation when a mission with a linked worktree is done.
+    fn open_worktree_cleanup_for_mission(&mut self, idx: usize) {
+        if self.confirm_modal.is_open() {
+            return;
+        }
+        let Some(mission) = self.data.missions.get(idx) else {
+            return;
+        };
+        let mission_id = mission.id;
+        let branch = mission.branch.clone();
+        let (Some(worktree_path), Some(main_repo_root)) = (
+            mission.worktree_path.clone(),
+            mission.attached_repo_path.clone(),
+        ) else {
+            return;
+        };
+        if !main_repo_root.exists()
+            || !worktree_path.exists()
+            || crate::repo_inspect::paths_match(&main_repo_root, &worktree_path)
+        {
+            return;
+        }
+
+        let item_label = if branch.trim().is_empty() {
+            worktree_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| worktree_path.display().to_string())
+        } else {
+            branch.clone()
+        };
+
+        let shared_with_active = self.data.missions.iter().any(|other| {
+            other.id != mission_id
+                && other.status != MissionStatus::Done
+                && other
+                    .worktree_path
+                    .as_ref()
+                    .is_some_and(|path| crate::repo_inspect::paths_match(path, &worktree_path))
+        });
+
+        let mut description = format!(
+            "Confirming force-removes the worktree at {} and discards any uncommitted or untracked changes in it.",
+            worktree_path.display()
+        );
+        if shared_with_active {
+            description.push_str(" Other active missions also target this worktree.");
+        }
+
+        self.confirm_modal.open(
+            DeleteRequest::new(
+                DeleteTarget::WorktreeCleanup {
+                    mission_id,
+                    main_repo_root,
+                    worktree_path,
+                    branch,
+                },
+                "Clean up worktree?",
+                item_label,
+                description,
+            )
+            .with_cancel_label("Keep Worktree")
+            .with_confirm_label("Force Remove"),
+        );
     }
 
     fn snooze_mission(
@@ -2525,7 +2633,7 @@ mod tests {
 
     use uuid::Uuid;
 
-    use super::ShipDeckApp;
+    use super::{MainView, ShipDeckApp, WizardStep};
     use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand};
     use crate::storage::StorageManager;
 
@@ -2605,6 +2713,71 @@ mod tests {
         app.tick_background_focus(&ctx);
         assert!(!app.sprint_running);
         assert_eq!(*last.lock().unwrap(), Some(FocusMenuBarSnapshot::Hidden));
+    }
+
+    #[test]
+    fn done_with_linked_worktree_opens_cleanup_modal() {
+        let tmp = TempDir::new("worktree_cleanup");
+        let storage = StorageManager::with_root(&tmp.0);
+        let mut app = ShipDeckApp::new(storage);
+        let tokens = ThemeTokens::for_mode(ThemeMode::Dark);
+        let ctx = egui::Context::default();
+
+        let main_repo = tmp.0.join("repo");
+        let worktree = tmp.0.join("repo-worktrees").join("feat-cleanup");
+        std::fs::create_dir_all(&main_repo).expect("create main repo dir");
+        std::fs::create_dir_all(&worktree).expect("create worktree dir");
+
+        let mission = Mission {
+            title: "Cleanup".to_string(),
+            attached_repo_path: Some(main_repo.clone()),
+            worktree_path: Some(worktree.clone()),
+            branch: "feat/cleanup".to_string(),
+            ..Mission::default()
+        };
+        let mission_id = mission.id;
+
+        app.data.missions = vec![mission];
+        app.set_selected_mission(Some(mission_id));
+        app.main_view = MainView::Wizard(WizardStep::Step1Repo);
+        app.set_mission_status(&ctx, 0, MissionStatus::Done, &tokens, None);
+
+        assert_eq!(app.data.missions[0].status, MissionStatus::Done);
+        assert!(app.confirm_modal.is_open());
+        let pending = app.confirm_modal.pending().expect("pending confirmation");
+        assert_eq!(pending.cancel_label.as_deref(), Some("Keep Worktree"));
+        assert_eq!(pending.confirm_label.as_deref(), Some("Force Remove"));
+        match &pending.target {
+            DeleteTarget::WorktreeCleanup {
+                mission_id: target_id,
+                worktree_path,
+                branch,
+                ..
+            } => {
+                assert_eq!(*target_id, mission_id);
+                assert_eq!(worktree_path, &worktree);
+                assert_eq!(branch, "feat/cleanup");
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+
+        // A mission targeting the main checkout must never open the cleanup popup.
+        let _ = app.confirm_modal.close();
+        let main_only = Mission {
+            title: "Main checkout".to_string(),
+            attached_repo_path: Some(main_repo),
+            worktree_path: None,
+            branch: "main".to_string(),
+            ..Mission::default()
+        };
+        let main_id = main_only.id;
+
+        app.data.missions = vec![main_only];
+        app.set_selected_mission(Some(main_id));
+        app.set_mission_status(&ctx, 0, MissionStatus::Done, &tokens, None);
+
+        assert_eq!(app.data.missions[0].status, MissionStatus::Done);
+        assert!(!app.confirm_modal.is_open());
     }
 }
 

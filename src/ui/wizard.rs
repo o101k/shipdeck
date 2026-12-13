@@ -14,6 +14,9 @@ use crate::model::{
 use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
 use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
+use crate::worktree::{
+    create_or_sync_origin_worktree, fetch_and_list_origin_branches, sync_worktree_to_origin,
+};
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
 use super::find_in_page::{FindAxis, searchable_scroll_area};
@@ -130,6 +133,11 @@ pub struct WizardState {
     attached_repo_buf_mission: Option<Uuid>,
     attached_git_cache_key: Option<(Uuid, PathBuf)>,
     attached_git_cache: Option<Result<GitWorkspaceInfo, String>>,
+    pub wt_create_open: bool,
+    pub wt_branch_query: String,
+    pub wt_origin_branches: Vec<String>,
+    pub wt_origin_branches_repo: Option<PathBuf>,
+    pub wt_origin_error: Option<String>,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -138,6 +146,12 @@ pub struct WizardState {
 }
 
 impl WizardState {
+    /// Drops the cached git workspace inspection so the next Step 1 render re-scans from disk.
+    pub fn invalidate_attached_git_cache(&mut self) {
+        self.attached_git_cache_key = None;
+        self.attached_git_cache = None;
+    }
+
     pub fn reset_step2_editors(&mut self) {
         self.editing_extra_check_idx = None;
         self.editing_extra_check_buf.clear();
@@ -1309,6 +1323,9 @@ fn render_local_repo_attachment_section(
             .or(mission.worktree_path.as_ref())
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        state.wt_create_open = false;
+        state.wt_branch_query.clear();
+        state.wt_origin_error = None;
     }
 
     let is_attached = mission.has_attached_local_repo();
@@ -1386,6 +1403,9 @@ fn render_local_repo_attachment_section(
                     state.attached_repo_path_buf.clear();
                     state.attached_git_cache_key = None;
                     state.attached_git_cache = None;
+                    state.wt_create_open = false;
+                    state.wt_branch_query.clear();
+                    state.wt_origin_error = None;
                     actions.dirty = true;
                     actions.toast = Some(("Detached local repo".to_string(), tokens.accent_sky));
                 }
@@ -1600,15 +1620,96 @@ fn render_local_repo_attachment_section(
                     } else {
                         "Detected current branch".to_string()
                     };
-                    ui.label(
-                        RichText::new(heading)
-                            .size(11.5)
-                            .strong()
-                            .color(tokens.text_secondary),
-                    );
+                    let selected_idx = info.selected_checkout_index(mission);
+                    let main_root = info.main_repo_root.clone();
+                    let selected_linked = selected_idx
+                        .and_then(|idx| info.worktrees.get(idx))
+                        .filter(|wt| !wt.is_main)
+                        .and_then(|wt| wt.branch.clone().map(|branch| (wt.path.clone(), branch)));
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new(heading)
+                                .size(11.5)
+                                .strong()
+                                .color(tokens.text_secondary),
+                        );
+                        if main_root.is_some() {
+                            right_aligned_horizontal(
+                                ui,
+                                ("wizard_origin_wt_hdr", mission.id),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if let Some((wt_path, branch)) = selected_linked
+                                        && ui
+                                            .add(
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Sync origin",
+                                                    ButtonTone::Ghost,
+                                                )
+                                                .font_size(11.0)
+                                                .corner_radius(7)
+                                                .padding(egui::vec2(8.0, 3.0))
+                                                .accessible_label(
+                                                    "Sync selected worktree to its origin branch",
+                                                ),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Force-reset '{branch}' to origin/{branch}"
+                                            ))
+                                            .clicked()
+                                        && let Some(main_root) = main_root.as_deref()
+                                    {
+                                        sync_origin_worktree_for_mission(
+                                            mission,
+                                            main_root,
+                                            &wt_path,
+                                            &branch,
+                                            state,
+                                            tokens,
+                                            actions,
+                                        );
+                                    }
+                                    let open = state.wt_create_open;
+                                    if ui
+                                        .add(
+                                            StyledButton::new(
+                                                tokens,
+                                                "+ Origin Worktree",
+                                                ButtonTone::SoftAccent(tokens.accent_mint),
+                                            )
+                                            .disclosure_chevron(open)
+                                            .font_size(11.0)
+                                            .corner_radius(7)
+                                            .padding(egui::vec2(8.0, 3.0))
+                                            .accessible_label(
+                                                "Checkout an origin branch as a local worktree",
+                                            ),
+                                        )
+                                        .on_hover_text(
+                                            "Create or reuse a worktree that hard-matches origin",
+                                        )
+                                        .clicked()
+                                    {
+                                        state.wt_create_open = !open;
+                                    }
+                                },
+                            );
+                        }
+                    });
                     ui.add_space(5.0);
 
-                    let selected_idx = info.selected_checkout_index(mission);
+                    if let Some(main_root) = main_root.as_deref()
+                        && state.wt_create_open
+                    {
+                        render_origin_worktree_panel(
+                            ui, tokens, mission, main_root, state, actions,
+                        );
+                        ui.add_space(5.0);
+                    }
+
                     for (idx, wt) in info.worktrees.iter().enumerate() {
                         let is_selected = selected_idx == Some(idx);
                         let badge_label = if wt.is_main { "MAIN" } else { "WORKTREE" };
@@ -1762,6 +1863,292 @@ fn render_local_repo_attachment_section(
                 None => {}
             }
         });
+}
+
+/// Renders the inline "Checkout origin worktree" panel under the detected worktrees heading.
+fn render_origin_worktree_panel(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    main_root: &Path,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    if !state.wt_create_open {
+        return;
+    }
+
+    if state.wt_origin_branches_repo.as_deref() != Some(main_root) {
+        state.wt_origin_branches_repo = Some(main_root.to_path_buf());
+        match fetch_and_list_origin_branches(main_root) {
+            Ok(branches) => {
+                state.wt_origin_branches = branches;
+                state.wt_origin_error = None;
+            }
+            Err(err) => {
+                state.wt_origin_branches.clear();
+                state.wt_origin_error = Some(err);
+            }
+        }
+    }
+
+    let mut fetch_clicked = false;
+    let mut create_clicked = false;
+    let mut selected_branch: Option<String> = None;
+
+    Frame::new()
+        .fill(tokens.bg_surface)
+        .stroke(Stroke::new(
+            1.0,
+            color_with_alpha(tokens.accent_mint, if tokens.is_dark { 110 } else { 90 }),
+        ))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(
+                    "Checkout an origin branch into a local worktree that hard-matches the remote.",
+                )
+                .size(11.0)
+                .color(tokens.text_muted),
+            );
+            ui.add_space(5.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let branch_resp = ui.add(
+                    egui::TextEdit::singleline(&mut state.wt_branch_query)
+                        .id_salt(("wizard_wt_branch_query", mission.id))
+                        .hint_text("origin branch (e.g. feat/my-pr)")
+                        .desired_width((ui.available_width() - 180.0).max(150.0))
+                        .margin(Margin::symmetric(9, 5)),
+                );
+                branch_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::TextInput,
+                        ui.is_enabled(),
+                        "Origin branch to checkout",
+                    )
+                });
+                enhance_standard_focus(ui, &branch_resp, 6, tokens);
+                if branch_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    create_clicked = true;
+                }
+
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Fetch", ButtonTone::Ghost)
+                            .font_size(11.0)
+                            .corner_radius(7)
+                            .padding(egui::vec2(8.0, 3.0))
+                            .accessible_label("Fetch origin branches"),
+                    )
+                    .on_hover_text("git fetch origin --prune")
+                    .clicked()
+                {
+                    fetch_clicked = true;
+                }
+
+                if ui
+                    .add(
+                        StyledButton::new(
+                            tokens,
+                            "Create & Match",
+                            ButtonTone::SoftAccent(tokens.accent_mint),
+                        )
+                        .font_size(11.5)
+                        .strong()
+                        .corner_radius(7)
+                        .padding(egui::vec2(9.0, 3.0))
+                        .accessible_label("Create worktree and match origin"),
+                    )
+                    .on_hover_text("Create (or reuse) the worktree and hard-reset it to origin")
+                    .clicked()
+                {
+                    create_clicked = true;
+                }
+            });
+
+            let matches = origin_branch_matches(&state.wt_origin_branches, &state.wt_branch_query);
+            if !matches.is_empty() {
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                    for branch in matches {
+                        if ui
+                            .add(
+                                StyledButton::new(
+                                    tokens,
+                                    format!("origin/{branch}"),
+                                    ButtonTone::Ghost,
+                                )
+                                .font_size(10.5)
+                                .corner_radius(6)
+                                .padding(egui::vec2(7.0, 2.5))
+                                .accessible_label(format!("Use origin branch {branch}")),
+                            )
+                            .clicked()
+                        {
+                            selected_branch = Some(branch);
+                        }
+                    }
+                });
+            }
+
+            if let Some(err) = &state.wt_origin_error {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(err)
+                            .size(10.5)
+                            .color(tokens.accent_coral),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+
+    if let Some(branch) = selected_branch {
+        state.wt_branch_query = branch;
+    }
+
+    if fetch_clicked {
+        match fetch_and_list_origin_branches(main_root) {
+            Ok(branches) => {
+                state.wt_origin_branches = branches;
+                state.wt_origin_error = None;
+            }
+            Err(err) => {
+                state.wt_origin_branches.clear();
+                state.wt_origin_error = Some(err.clone());
+                actions.toast = Some((err, tokens.accent_coral));
+            }
+        }
+    }
+
+    if create_clicked {
+        create_origin_worktree_for_mission(mission, main_root, state, tokens, actions);
+    }
+}
+
+/// Returns up to 8 `origin/*` branches matching `query` (case-insensitive substring).
+fn origin_branch_matches(branches: &[String], query: &str) -> Vec<String> {
+    let needle = query.trim().to_ascii_lowercase();
+    branches
+        .iter()
+        .filter(|branch| {
+            needle.is_empty()
+                || branch.to_ascii_lowercase().contains(needle.as_str())
+                || format!("origin/{}", branch.to_ascii_lowercase()).contains(needle.as_str())
+        })
+        .take(8)
+        .cloned()
+        .collect()
+}
+
+/// Creates or reuses an `origin`-tracking worktree and points the mission at it.
+fn create_origin_worktree_for_mission(
+    mission: &mut Mission,
+    main_root: &Path,
+    state: &mut WizardState,
+    tokens: &ThemeTokens,
+    actions: &mut WizardActions,
+) {
+    let query = state.wt_branch_query.clone();
+    match create_or_sync_origin_worktree(main_root, &query) {
+        Ok(outcome) => {
+            match inspect_git_workspace(main_root) {
+                Ok(info) => {
+                    let matched_idx = info
+                        .worktrees
+                        .iter()
+                        .position(|wt| paths_match(&wt.path, &outcome.worktree_path));
+                    if let Some(wt) = matched_idx.and_then(|idx| info.worktrees.get(idx)) {
+                        info.apply_checkout_to_mission(mission, wt);
+                    } else {
+                        mission.worktree_path = Some(outcome.worktree_path.clone());
+                        mission.branch = outcome.branch.clone();
+                    }
+                    let key_path = mission
+                        .attached_repo_path
+                        .clone()
+                        .unwrap_or_else(|| main_root.to_path_buf());
+                    state.attached_repo_path_buf = key_path.display().to_string();
+                    state.attached_git_cache_key = Some((mission.id, key_path));
+                    state.attached_git_cache = Some(Ok(info));
+                    state.wt_origin_error = None;
+                }
+                Err(err) => {
+                    state.attached_git_cache_key = None;
+                    state.attached_git_cache = None;
+                    state.wt_origin_error = Some(err);
+                }
+            }
+            state.wt_create_open = false;
+            state.wt_branch_query.clear();
+            actions.dirty = true;
+            let verb = if outcome.reused_existing {
+                "Synced"
+            } else {
+                "Checked out"
+            };
+            let branch_label = outcome.branch;
+            actions.toast = Some((
+                format!("{verb} '{branch_label}' matching origin"),
+                tokens.accent_mint,
+            ));
+        }
+        Err(err) => {
+            state.wt_origin_error = Some(err.clone());
+            actions.toast = Some((err, tokens.accent_coral));
+        }
+    }
+}
+
+/// Force-syncs the selected linked worktree to its `origin` branch and refreshes the caches.
+fn sync_origin_worktree_for_mission(
+    mission: &mut Mission,
+    main_root: &Path,
+    worktree_path: &Path,
+    branch: &str,
+    state: &mut WizardState,
+    tokens: &ThemeTokens,
+    actions: &mut WizardActions,
+) {
+    match sync_worktree_to_origin(main_root, worktree_path, branch) {
+        Ok(()) => {
+            refresh_attached_git_inspection(mission, main_root, state);
+            actions.dirty = true;
+            actions.toast = Some((format!("Synced '{branch}' to origin"), tokens.accent_mint));
+        }
+        Err(err) => {
+            actions.toast = Some((format!("Sync failed: {err}"), tokens.accent_coral));
+        }
+    }
+}
+
+/// Re-inspects `root`, keeping the mission's currently selected checkout when possible.
+fn refresh_attached_git_inspection(mission: &mut Mission, root: &Path, state: &mut WizardState) {
+    match inspect_git_workspace(root) {
+        Ok(info) => {
+            let selected_idx = info.selected_checkout_index(mission);
+            if let Some(wt) = selected_idx.and_then(|idx| info.worktrees.get(idx)) {
+                info.apply_checkout_to_mission(mission, wt);
+            }
+            let key_path = mission
+                .attached_repo_path
+                .clone()
+                .unwrap_or_else(|| root.to_path_buf());
+            state.attached_repo_path_buf = key_path.display().to_string();
+            state.attached_git_cache_key = Some((mission.id, key_path));
+            state.attached_git_cache = Some(Ok(info));
+        }
+        Err(err) => {
+            state.attached_git_cache_key = Some((mission.id, root.to_path_buf()));
+            state.attached_git_cache = Some(Err(err));
+        }
+    }
 }
 
 fn compact_path_display(path: &Path) -> String {
