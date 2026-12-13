@@ -402,6 +402,17 @@ impl ShipDeckApp {
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
             self.feedback.push_toast(msg, col);
         }
+        let (wt_dirty, wt_toasts) = self.wizard_state.poll_worktree_workers(
+            &mut self.data.missions,
+            self.selected_mission_id,
+            &tokens,
+        );
+        if wt_dirty {
+            self.dirty = true;
+        }
+        for (msg, col) in wt_toasts {
+            self.feedback.push_toast(msg, col);
+        }
         self.drain_menu_bar_commands(&ctx, &tokens);
         self.tick_sprint_timer(&ctx, &tokens);
         self.sync_focus_menu_bar();
@@ -413,7 +424,8 @@ impl ShipDeckApp {
                 || self.new_pr_modal.is_open()
                 || self.custom_snooze_modal.is_open()
                 || self.left_rail_state.is_menu_open()
-                || self.left_rail_state.is_snooze_menu_open(),
+                || self.left_rail_state.is_snooze_menu_open()
+                || self.wizard_state.is_wt_menu_open(),
         );
 
         // Find-in-Page per-pass bookkeeping: publish scan intent + registries
@@ -1337,37 +1349,17 @@ impl ShipDeckApp {
                 worktree_path,
                 branch,
             } => {
-                match crate::worktree::force_remove_worktree(&main_repo_root, &worktree_path) {
-                    Ok(()) => {
-                        for mission in &mut self.data.missions {
-                            let matches_removed = mission.id == mission_id
-                                || mission.worktree_path.as_ref().is_some_and(|path| {
-                                    crate::repo_inspect::paths_match(path, &worktree_path)
-                                });
-                            if matches_removed {
-                                mission.worktree_path = None;
-                            }
-                        }
-                        self.wizard_state.invalidate_attached_git_cache();
-                        self.dirty = true;
-                        let label = if branch.trim().is_empty() {
-                            worktree_path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .map(str::to_string)
-                                .unwrap_or_else(|| worktree_path.display().to_string())
-                        } else {
-                            branch
-                        };
-                        self.feedback
-                            .push_toast(format!("Removed worktree {label}"), tokens.accent_mint);
-                    }
-                    Err(err) => {
-                        self.feedback.push_toast(
-                            format!("Worktree cleanup failed: {err}"),
-                            tokens.accent_coral,
-                        );
-                    }
+                if !self.wizard_state.start_force_remove_worktree(
+                    ctx,
+                    mission_id,
+                    main_repo_root,
+                    worktree_path,
+                    branch,
+                ) {
+                    self.feedback.push_toast(
+                        "Another worktree operation is already running.",
+                        tokens.accent_amber,
+                    );
                 }
             }
         }

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{
-    Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, Ui,
+    Color32, CornerRadius, Frame, Margin, Modifiers, Order, Pos2, RichText, ScrollArea, Sense,
+    Shadow, Shape, Stroke, StrokeKind, Ui,
 };
 use uuid::Uuid;
 
@@ -15,7 +16,8 @@ use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
 use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 use crate::worktree::{
-    create_or_sync_origin_worktree, fetch_and_list_origin_branches, sync_worktree_to_origin,
+    WorktreeCheckoutOutcome, create_or_sync_origin_worktree, fetch_and_list_origin_branches,
+    force_remove_worktree, sync_worktree_to_origin,
 };
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -112,6 +114,48 @@ pub fn step2_lock_reason(
     }
 }
 
+struct FetchBranchesResult {
+    main_root: PathBuf,
+    show_error_toast: bool,
+    result: Result<Vec<String>, String>,
+}
+
+enum WorktreeMutationKind {
+    Create {
+        branch_label: String,
+    },
+    Sync {
+        branch_label: String,
+    },
+    Remove {
+        worktree_path: PathBuf,
+        branch_label: String,
+    },
+}
+
+type CreatedWorktreePayload = (WorktreeCheckoutOutcome, Result<GitWorkspaceInfo, String>);
+
+enum WorktreeMutationOutcome {
+    Created {
+        mission_id: Uuid,
+        main_root: PathBuf,
+        outcome: Result<CreatedWorktreePayload, String>,
+    },
+    Synced {
+        mission_id: Uuid,
+        main_root: PathBuf,
+        branch: String,
+        outcome: Result<Result<GitWorkspaceInfo, String>, String>,
+    },
+    Removed {
+        mission_id: Uuid,
+        main_root: PathBuf,
+        worktree_path: PathBuf,
+        branch: String,
+        outcome: Result<Result<GitWorkspaceInfo, String>, String>,
+    },
+}
+
 #[derive(Default)]
 pub struct WizardState {
     pub add_repo_open: bool,
@@ -138,6 +182,13 @@ pub struct WizardState {
     pub wt_origin_branches: Vec<String>,
     pub wt_origin_branches_repo: Option<PathBuf>,
     pub wt_origin_error: Option<String>,
+    wt_fetch_rx: Option<Receiver<FetchBranchesResult>>,
+    wt_fetch_repo: Option<PathBuf>,
+    wt_mutation_rx: Option<Receiver<WorktreeMutationOutcome>>,
+    wt_mutation_kind: Option<WorktreeMutationKind>,
+    pub open_wt_menu_path: Option<PathBuf>,
+    open_wt_menu_anchor: Option<Pos2>,
+    wt_menu_opened_this_frame: bool,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -150,6 +201,416 @@ impl WizardState {
     pub fn invalidate_attached_git_cache(&mut self) {
         self.attached_git_cache_key = None;
         self.attached_git_cache = None;
+    }
+
+    pub fn is_wt_fetching(&self) -> bool {
+        self.wt_fetch_rx.is_some()
+    }
+
+    pub fn is_wt_mutating(&self) -> bool {
+        self.wt_mutation_rx.is_some()
+    }
+
+    pub fn is_wt_menu_open(&self) -> bool {
+        self.open_wt_menu_path.is_some()
+    }
+
+    pub fn close_wt_menu(&mut self) {
+        self.open_wt_menu_path = None;
+        self.open_wt_menu_anchor = None;
+        self.wt_menu_opened_this_frame = false;
+    }
+
+    /// Starts a non-blocking `git fetch origin --prune` + branch list on a background thread.
+    pub fn start_fetch_origin_branches(
+        &mut self,
+        ctx: &egui::Context,
+        main_root: PathBuf,
+        show_error_toast: bool,
+    ) {
+        if self.wt_fetch_rx.is_some()
+            && self
+                .wt_fetch_repo
+                .as_deref()
+                .is_some_and(|active| paths_match(active, &main_root))
+        {
+            return;
+        }
+        self.wt_fetch_repo = Some(main_root.clone());
+        self.wt_origin_branches_repo = Some(main_root.clone());
+        self.wt_origin_error = None;
+
+        let (tx, rx) = mpsc::channel();
+        self.wt_fetch_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = fetch_and_list_origin_branches(&main_root);
+            let _ = tx.send(FetchBranchesResult {
+                main_root,
+                show_error_toast,
+                result,
+            });
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    /// Starts a non-blocking worktree create/reuse + hard-match to `origin/<branch>`.
+    pub fn start_create_origin_worktree(
+        &mut self,
+        ctx: &egui::Context,
+        mission_id: Uuid,
+        main_root: PathBuf,
+        query: String,
+    ) -> bool {
+        if self.wt_mutation_rx.is_some() {
+            return false;
+        }
+        self.wt_origin_error = None;
+        self.wt_mutation_kind = Some(WorktreeMutationKind::Create {
+            branch_label: query.trim().to_string(),
+        });
+
+        let (tx, rx) = mpsc::channel();
+        self.wt_mutation_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = create_or_sync_origin_worktree(&main_root, &query).map(|checkout| {
+                let inspection = inspect_git_workspace(&main_root);
+                (checkout, inspection)
+            });
+            let _ = tx.send(WorktreeMutationOutcome::Created {
+                mission_id,
+                main_root,
+                outcome,
+            });
+            repaint_ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Starts a non-blocking hard sync of an existing linked worktree to `origin/<branch>`.
+    pub fn start_sync_origin_worktree(
+        &mut self,
+        ctx: &egui::Context,
+        mission_id: Uuid,
+        main_root: PathBuf,
+        worktree_path: PathBuf,
+        branch: String,
+    ) -> bool {
+        if self.wt_mutation_rx.is_some() {
+            return false;
+        }
+        self.wt_mutation_kind = Some(WorktreeMutationKind::Sync {
+            branch_label: branch.clone(),
+        });
+
+        let (tx, rx) = mpsc::channel();
+        self.wt_mutation_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = sync_worktree_to_origin(&main_root, &worktree_path, &branch)
+                .map(|()| inspect_git_workspace(&main_root));
+            let _ = tx.send(WorktreeMutationOutcome::Synced {
+                mission_id,
+                main_root,
+                branch,
+                outcome,
+            });
+            repaint_ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Starts a non-blocking force-removal of a linked worktree.
+    pub fn start_force_remove_worktree(
+        &mut self,
+        ctx: &egui::Context,
+        mission_id: Uuid,
+        main_root: PathBuf,
+        worktree_path: PathBuf,
+        branch: String,
+    ) -> bool {
+        if self.wt_mutation_rx.is_some() {
+            return false;
+        }
+        self.close_wt_menu();
+        self.wt_mutation_kind = Some(WorktreeMutationKind::Remove {
+            worktree_path: worktree_path.clone(),
+            branch_label: branch.clone(),
+        });
+
+        let (tx, rx) = mpsc::channel();
+        self.wt_mutation_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = force_remove_worktree(&main_root, &worktree_path)
+                .map(|()| inspect_git_workspace(&main_root));
+            let _ = tx.send(WorktreeMutationOutcome::Removed {
+                mission_id,
+                main_root,
+                worktree_path,
+                branch,
+                outcome,
+            });
+            repaint_ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Polls any in-flight background worktree workers without blocking the UI thread.
+    ///
+    /// Returns `(dirty, toasts)` so the caller can mark persistence dirty and display toasts.
+    pub fn poll_worktree_workers(
+        &mut self,
+        missions: &mut [Mission],
+        selected_mission_id: Option<Uuid>,
+        tokens: &ThemeTokens,
+    ) -> (bool, Vec<(String, Color32)>) {
+        let mut dirty = false;
+        let mut toasts: Vec<(String, Color32)> = Vec::new();
+
+        if let Some(rx) = self.wt_fetch_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.wt_fetch_rx = None;
+                    self.wt_fetch_repo = None;
+                    let still_same_repo = self
+                        .wt_origin_branches_repo
+                        .as_deref()
+                        .is_some_and(|repo| paths_match(repo, &res.main_root));
+                    match res.result {
+                        Ok(branches) => {
+                            if still_same_repo {
+                                self.wt_origin_branches = branches;
+                                self.wt_origin_error = None;
+                            }
+                        }
+                        Err(err) => {
+                            if still_same_repo {
+                                self.wt_origin_branches.clear();
+                                self.wt_origin_error = Some(err.clone());
+                            }
+                            if res.show_error_toast {
+                                toasts.push((err, tokens.accent_coral));
+                            }
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.wt_fetch_rx = None;
+                    self.wt_fetch_repo = None;
+                    let msg = "Origin branch fetch ended unexpectedly.".to_string();
+                    self.wt_origin_error = Some(msg.clone());
+                    toasts.push((msg, tokens.accent_coral));
+                }
+            }
+        }
+
+        if let Some(rx) = self.wt_mutation_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(WorktreeMutationOutcome::Created {
+                    mission_id,
+                    main_root,
+                    outcome,
+                }) => {
+                    self.wt_mutation_rx = None;
+                    self.wt_mutation_kind = None;
+                    match outcome {
+                        Ok((checkout, inspection)) => {
+                            let is_selected = selected_mission_id == Some(mission_id);
+                            if let Some(mission) =
+                                missions.iter_mut().find(|m| m.id == mission_id)
+                            {
+                                match inspection {
+                                    Ok(info) => {
+                                        let matched_idx = info.worktrees.iter().position(|wt| {
+                                            paths_match(&wt.path, &checkout.worktree_path)
+                                        });
+                                        if let Some(wt) =
+                                            matched_idx.and_then(|idx| info.worktrees.get(idx))
+                                        {
+                                            info.apply_checkout_to_mission(mission, wt);
+                                        } else {
+                                            mission.worktree_path =
+                                                Some(checkout.worktree_path.clone());
+                                            mission.branch = checkout.branch.clone();
+                                        }
+                                        if is_selected {
+                                            let key_path = mission
+                                                .attached_repo_path
+                                                .clone()
+                                                .unwrap_or_else(|| main_root.clone());
+                                            self.attached_repo_path_buf =
+                                                key_path.display().to_string();
+                                            self.attached_git_cache_key =
+                                                Some((mission.id, key_path));
+                                            self.attached_git_cache = Some(Ok(info));
+                                            self.wt_origin_error = None;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        mission.worktree_path =
+                                            Some(checkout.worktree_path.clone());
+                                        mission.branch = checkout.branch.clone();
+                                        if is_selected {
+                                            self.invalidate_attached_git_cache();
+                                            self.wt_origin_error = Some(err);
+                                        }
+                                    }
+                                }
+                            } else {
+                                self.invalidate_attached_git_cache();
+                            }
+                            self.wt_create_open = false;
+                            self.wt_branch_query.clear();
+                            dirty = true;
+                            let verb = if checkout.reused_existing {
+                                "Synced"
+                            } else {
+                                "Checked out"
+                            };
+                            toasts.push((
+                                format!("{verb} '{}' matching origin", checkout.branch),
+                                tokens.accent_mint,
+                            ));
+                        }
+                        Err(err) => {
+                            self.wt_origin_error = Some(err.clone());
+                            toasts.push((err, tokens.accent_coral));
+                        }
+                    }
+                }
+                Ok(WorktreeMutationOutcome::Synced {
+                    mission_id,
+                    main_root,
+                    branch,
+                    outcome,
+                }) => {
+                    self.wt_mutation_rx = None;
+                    self.wt_mutation_kind = None;
+                    match outcome {
+                        Ok(inspection) => {
+                            let is_selected = selected_mission_id == Some(mission_id);
+                            if let Some(mission) =
+                                missions.iter_mut().find(|m| m.id == mission_id)
+                            {
+                                match inspection {
+                                    Ok(info) => {
+                                        let selected_idx = info.selected_checkout_index(mission);
+                                        if let Some(wt) =
+                                            selected_idx.and_then(|idx| info.worktrees.get(idx))
+                                        {
+                                            info.apply_checkout_to_mission(mission, wt);
+                                        }
+                                        if is_selected {
+                                            let key_path = mission
+                                                .attached_repo_path
+                                                .clone()
+                                                .unwrap_or_else(|| main_root.clone());
+                                            self.attached_repo_path_buf =
+                                                key_path.display().to_string();
+                                            self.attached_git_cache_key =
+                                                Some((mission.id, key_path));
+                                            self.attached_git_cache = Some(Ok(info));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        if is_selected {
+                                            self.attached_git_cache_key =
+                                                Some((mission.id, main_root));
+                                            self.attached_git_cache = Some(Err(err));
+                                        }
+                                    }
+                                }
+                            } else {
+                                self.invalidate_attached_git_cache();
+                            }
+                            dirty = true;
+                            toasts.push((
+                                format!("Synced '{branch}' to origin"),
+                                tokens.accent_mint,
+                            ));
+                        }
+                        Err(err) => {
+                            toasts.push((format!("Sync failed: {err}"), tokens.accent_coral));
+                        }
+                    }
+                }
+                Ok(WorktreeMutationOutcome::Removed {
+                    mission_id,
+                    main_root,
+                    worktree_path,
+                    branch,
+                    outcome,
+                }) => {
+                    self.wt_mutation_rx = None;
+                    self.wt_mutation_kind = None;
+                    match outcome {
+                        Ok(inspection) => {
+                            for mission in missions.iter_mut() {
+                                let matches_removed = mission.id == mission_id
+                                    || mission
+                                        .worktree_path
+                                        .as_ref()
+                                        .is_some_and(|p| paths_match(p, &worktree_path));
+                                if matches_removed {
+                                    mission.worktree_path = None;
+                                }
+                            }
+                            if let Some(sel_id) = selected_mission_id
+                                && let Some(sel_mission) =
+                                    missions.iter().find(|m| m.id == sel_id)
+                                && sel_mission
+                                    .attached_repo_path
+                                    .as_deref()
+                                    .is_some_and(|p| paths_match(p, &main_root))
+                            {
+                                let key_path = sel_mission
+                                    .attached_repo_path
+                                    .clone()
+                                    .unwrap_or(main_root);
+                                self.attached_git_cache_key = Some((sel_id, key_path));
+                                self.attached_git_cache = Some(inspection);
+                            } else {
+                                self.invalidate_attached_git_cache();
+                            }
+                            dirty = true;
+                            let label = if branch.trim().is_empty() {
+                                worktree_path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| worktree_path.display().to_string())
+                            } else {
+                                branch
+                            };
+                            toasts.push((
+                                format!("Removed worktree {label}"),
+                                tokens.accent_mint,
+                            ));
+                        }
+                        Err(err) => {
+                            toasts.push((
+                                format!("Worktree cleanup failed: {err}"),
+                                tokens.accent_coral,
+                            ));
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.wt_mutation_rx = None;
+                    self.wt_mutation_kind = None;
+                    toasts.push((
+                        "Worktree task ended unexpectedly.".to_string(),
+                        tokens.accent_coral,
+                    ));
+                }
+            }
+        }
+
+        (dirty, toasts)
     }
 
     pub fn reset_step2_editors(&mut self) {
@@ -1326,6 +1787,7 @@ fn render_local_repo_attachment_section(
         state.wt_create_open = false;
         state.wt_branch_query.clear();
         state.wt_origin_error = None;
+        state.close_wt_menu();
     }
 
     let is_attached = mission.has_attached_local_repo();
@@ -1406,6 +1868,7 @@ fn render_local_repo_attachment_section(
                     state.wt_create_open = false;
                     state.wt_branch_query.clear();
                     state.wt_origin_error = None;
+                    state.close_wt_menu();
                     actions.dirty = true;
                     actions.toast = Some(("Detached local repo".to_string(), tokens.accent_sky));
                 }
@@ -1626,6 +2089,34 @@ fn render_local_repo_attachment_section(
                         .and_then(|idx| info.worktrees.get(idx))
                         .filter(|wt| !wt.is_main)
                         .and_then(|wt| wt.branch.clone().map(|branch| (wt.path.clone(), branch)));
+                    let is_mutating = state.is_wt_mutating();
+                    let is_syncing =
+                        matches!(state.wt_mutation_kind, Some(WorktreeMutationKind::Sync { .. }));
+                    let active_status_text = state.wt_mutation_kind.as_ref().map(|kind| match kind {
+                        WorktreeMutationKind::Create { branch_label } => {
+                            if branch_label.is_empty() {
+                                "Creating worktree...".to_string()
+                            } else {
+                                format!("Creating '{branch_label}'...")
+                            }
+                        }
+                        WorktreeMutationKind::Sync { branch_label } => {
+                            format!("Syncing '{branch_label}'...")
+                        }
+                        WorktreeMutationKind::Remove { branch_label, .. } => {
+                            if branch_label.is_empty() {
+                                "Removing worktree...".to_string()
+                            } else {
+                                format!("Removing '{branch_label}'...")
+                            }
+                        }
+                    });
+                    let removing_wt_path = match &state.wt_mutation_kind {
+                        Some(WorktreeMutationKind::Remove { worktree_path, .. }) => {
+                            Some(worktree_path.clone())
+                        }
+                        _ => None,
+                    };
 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1635,18 +2126,36 @@ fn render_local_repo_attachment_section(
                                 .strong()
                                 .color(tokens.text_secondary),
                         );
+                        if let Some(status_text) = &active_status_text {
+                            ui.add(
+                                egui::Spinner::new()
+                                    .size(11.0)
+                                    .color(tokens.accent_mint),
+                            );
+                            ui.label(
+                                RichText::new(status_text)
+                                    .size(10.5)
+                                    .color(tokens.text_muted),
+                            );
+                        }
                         if main_root.is_some() {
                             right_aligned_horizontal(
                                 ui,
                                 ("wizard_origin_wt_hdr", mission.id),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    if let Some((wt_path, branch)) = selected_linked
-                                        && ui
-                                            .add(
+                                    if let Some((wt_path, branch)) = selected_linked {
+                                        let sync_label = if is_syncing {
+                                            "Syncing..."
+                                        } else {
+                                            "Sync origin"
+                                        };
+                                        if ui
+                                            .add_enabled(
+                                                !is_mutating,
                                                 StyledButton::new(
                                                     tokens,
-                                                    "Sync origin",
+                                                    sync_label,
                                                     ButtonTone::Ghost,
                                                 )
                                                 .font_size(11.0)
@@ -1660,17 +2169,16 @@ fn render_local_repo_attachment_section(
                                                 "Force-reset '{branch}' to origin/{branch}"
                                             ))
                                             .clicked()
-                                        && let Some(main_root) = main_root.as_deref()
-                                    {
-                                        sync_origin_worktree_for_mission(
-                                            mission,
-                                            main_root,
-                                            &wt_path,
-                                            &branch,
-                                            state,
-                                            tokens,
-                                            actions,
-                                        );
+                                            && let Some(main_root) = main_root.as_deref()
+                                        {
+                                            state.start_sync_origin_worktree(
+                                                ui.ctx(),
+                                                mission.id,
+                                                main_root.to_path_buf(),
+                                                wt_path,
+                                                branch,
+                                            );
+                                        }
                                     }
                                     let open = state.wt_create_open;
                                     if ui
@@ -1704,14 +2212,18 @@ fn render_local_repo_attachment_section(
                     if let Some(main_root) = main_root.as_deref()
                         && state.wt_create_open
                     {
-                        render_origin_worktree_panel(
-                            ui, tokens, mission, main_root, state, actions,
-                        );
+                        render_origin_worktree_panel(ui, tokens, mission, main_root, state);
                         ui.add_space(5.0);
                     }
 
+                    state.wt_menu_opened_this_frame = false;
+                    let mut open_menu_target: Option<(PathBuf, String, String)> = None;
+
                     for (idx, wt) in info.worktrees.iter().enumerate() {
                         let is_selected = selected_idx == Some(idx);
+                        let is_removing_this = removing_wt_path
+                            .as_deref()
+                            .is_some_and(|p| paths_match(p, &wt.path));
                         let badge_label = if wt.is_main { "MAIN" } else { "WORKTREE" };
                         let badge_col = if wt.is_main {
                             tokens.accent_primary
@@ -1724,79 +2236,94 @@ fn render_local_repo_attachment_section(
                             "Select target {badge_label}: {branch_text} ({})",
                             wt.path.display()
                         );
+                        let can_manage_wt = !wt.is_main && main_root.is_some();
 
-                        let card_resp = interactive_card(
-                            ui,
-                            tokens,
-                            InteractiveCardStyle::new(badge_col)
-                                .selected(is_selected)
-                                .corner_radius(8)
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .idle_fill(tokens.bg_surface)
-                                .selected_stroke_width(1.5),
-                            &acc_label,
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    Frame::new()
-                                        .fill(color_with_alpha(badge_col, 34))
-                                        .stroke(Stroke::new(1.0, color_with_alpha(badge_col, 120)))
-                                        .corner_radius(CornerRadius::same(5))
-                                        .inner_margin(Margin::symmetric(6, 2))
-                                        .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(badge_label)
-                                                        .size(10.0)
-                                                        .strong()
-                                                        .color(badge_col),
-                                                )
-                                                .selectable(false),
-                                            );
-                                        });
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&branch_text)
-                                                .size(12.0)
-                                                .strong()
-                                                .monospace()
-                                                .color(tokens.text_primary),
-                                        )
-                                        .selectable(false),
-                                    );
-                                    if is_selected {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new("Active target")
-                                                            .size(10.5)
-                                                            .strong()
-                                                            .color(badge_col),
-                                                    )
-                                                    .selectable(false),
-                                                );
-                                            },
+                        let mut card_clicked = false;
+                        if can_manage_wt {
+                            let row_w = ui.available_width();
+                            let menu_btn_w = 28.0;
+                            let card_w = (row_w - menu_btn_w - 6.0).max(140.0);
+                            let menu_is_open = state
+                                .open_wt_menu_path
+                                .as_deref()
+                                .is_some_and(|open_p| paths_match(open_p, &wt.path));
+
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(card_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        let card_resp = render_worktree_target_card(
+                                            ui,
+                                            tokens,
+                                            badge_label,
+                                            badge_col,
+                                            &branch_text,
+                                            &short_path,
+                                            &acc_label,
+                                            &wt.path,
+                                            is_selected,
+                                            is_removing_this,
                                         );
-                                    }
-                                });
-                                ui.add_space(2.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&short_path)
-                                            .size(10.5)
-                                            .monospace()
-                                            .color(tokens.text_muted),
-                                    )
-                                    .truncate()
-                                    .selectable(false),
+                                        card_clicked = card_resp.clicked();
+                                    },
                                 );
-                            },
-                        )
-                        .on_hover_text(wt.path.display().to_string());
 
-                        if card_resp.clicked() && !is_selected {
+                                let menu_resp = ui
+                                    .add_enabled(
+                                        !is_removing_this,
+                                        StyledButton::new(tokens, "...", ButtonTone::Ghost)
+                                            .font_size(12.0)
+                                            .strong()
+                                            .selected(menu_is_open)
+                                            .corner_radius(7)
+                                            .min_size(egui::vec2(menu_btn_w, 28.0))
+                                            .accessible_label(format!(
+                                                "Worktree actions for {branch_text}"
+                                            )),
+                                    )
+                                    .on_hover_text("Worktree actions");
+                                if menu_resp.clicked() {
+                                    if menu_is_open {
+                                        state.close_wt_menu();
+                                    } else {
+                                        state.open_wt_menu_path = Some(wt.path.clone());
+                                        state.open_wt_menu_anchor =
+                                            Some(menu_resp.rect.right_bottom());
+                                        state.wt_menu_opened_this_frame = true;
+                                    }
+                                }
+                            });
+
+                            if state
+                                .open_wt_menu_path
+                                .as_deref()
+                                .is_some_and(|open_p| paths_match(open_p, &wt.path))
+                            {
+                                open_menu_target = Some((
+                                    wt.path.clone(),
+                                    wt.branch.clone().unwrap_or_default(),
+                                    branch_text.clone(),
+                                ));
+                            }
+                        } else {
+                            let card_resp = render_worktree_target_card(
+                                ui,
+                                tokens,
+                                badge_label,
+                                badge_col,
+                                &branch_text,
+                                &short_path,
+                                &acc_label,
+                                &wt.path,
+                                is_selected,
+                                is_removing_this,
+                            );
+                            card_clicked = card_resp.clicked();
+                        }
+
+                        if card_clicked && !is_selected && !is_removing_this {
                             info.apply_checkout_to_mission(mission, wt);
                             actions.dirty = true;
                             let kind = if wt.is_main {
@@ -1812,6 +2339,24 @@ fn render_local_repo_attachment_section(
                         if idx + 1 < info.worktrees.len() {
                             ui.add_space(5.0);
                         }
+                    }
+
+                    if let (Some(main_root), Some((wt_path, raw_branch, branch_label))) =
+                        (main_root.as_deref(), open_menu_target)
+                    {
+                        render_worktree_actions_menu(
+                            ui.ctx(),
+                            tokens,
+                            mission.id,
+                            main_root,
+                            &wt_path,
+                            &raw_branch,
+                            &branch_label,
+                            state,
+                            actions,
+                        );
+                    } else if state.is_wt_menu_open() {
+                        state.close_wt_menu();
                     }
 
                     // Optional base branch override for diffs/reviews
@@ -1865,6 +2410,209 @@ fn render_local_repo_attachment_section(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_worktree_target_card(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    badge_label: &str,
+    badge_col: Color32,
+    branch_text: &str,
+    short_path: &str,
+    acc_label: &str,
+    full_path: &Path,
+    is_selected: bool,
+    is_removing: bool,
+) -> egui::Response {
+    interactive_card(
+        ui,
+        tokens,
+        InteractiveCardStyle::new(badge_col)
+            .selected(is_selected)
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(10, 7))
+            .idle_fill(tokens.bg_surface)
+            .selected_stroke_width(1.5),
+        acc_label,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                Frame::new()
+                    .fill(color_with_alpha(badge_col, 34))
+                    .stroke(Stroke::new(1.0, color_with_alpha(badge_col, 120)))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(badge_label)
+                                    .size(10.0)
+                                    .strong()
+                                    .color(badge_col),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(branch_text)
+                            .size(12.0)
+                            .strong()
+                            .monospace()
+                            .color(tokens.text_primary),
+                    )
+                    .selectable(false),
+                );
+                if is_removing {
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Removing...")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(tokens.accent_coral),
+                                )
+                                .selectable(false),
+                            );
+                            ui.add(
+                                egui::Spinner::new()
+                                    .size(11.0)
+                                    .color(tokens.accent_coral),
+                            );
+                        },
+                    );
+                } else if is_selected {
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Active target")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(badge_col),
+                                )
+                                .selectable(false),
+                            );
+                        },
+                    );
+                }
+            });
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(short_path)
+                        .size(10.5)
+                        .monospace()
+                        .color(tokens.text_muted),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        },
+    )
+    .on_hover_text(full_path.display().to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_worktree_actions_menu(
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+    mission_id: Uuid,
+    main_root: &Path,
+    wt_path: &Path,
+    raw_branch: &str,
+    branch_label: &str,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape)) {
+        state.close_wt_menu();
+        return;
+    }
+
+    let menu_width = 164.0;
+    let screen = ctx.content_rect();
+    let anchor = state.open_wt_menu_anchor.unwrap_or_else(|| screen.center());
+    let x = (anchor.x - menu_width).clamp(screen.left() + 8.0, screen.right() - menu_width - 8.0);
+    let y = (anchor.y + 4.0).clamp(screen.top() + 8.0, screen.bottom() - 60.0);
+
+    let is_mutating = state.is_wt_mutating();
+    let mut delete_clicked = false;
+    let shadow_alpha = if tokens.is_dark { 140 } else { 50 };
+
+    let area_resp = egui::Area::new(egui::Id::unique("wizard_worktree_actions_menu"))
+        .kind(egui::UiKind::Menu)
+        .order(Order::Foreground)
+        .fixed_pos(Pos2::new(x, y))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::same(5))
+                .shadow(Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: color_with_alpha(Color32::BLACK, shadow_alpha),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(menu_width - 10.0);
+                    let resp = ui.add_enabled(
+                        !is_mutating,
+                        StyledButton::new(tokens, "Delete worktree", ButtonTone::Ghost)
+                            .font_size(12.0)
+                            .text_color(tokens.accent_coral)
+                            .corner_radius(6)
+                            .min_size(egui::vec2(menu_width - 10.0, 28.0))
+                            .accessible_label(format!("Delete worktree {branch_label}")),
+                    );
+                    if resp.clicked() {
+                        delete_clicked = true;
+                    }
+                });
+        });
+
+    if delete_clicked {
+        state.close_wt_menu();
+        let item_label = if raw_branch.trim().is_empty() {
+            wt_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| wt_path.display().to_string())
+        } else {
+            raw_branch.to_string()
+        };
+        let description = format!(
+            "Confirming force-removes the worktree at {} and discards any uncommitted or untracked changes in it.",
+            wt_path.display()
+        );
+        actions.request_delete = Some(
+            DeleteRequest::new(
+                DeleteTarget::WorktreeCleanup {
+                    mission_id,
+                    main_repo_root: main_root.to_path_buf(),
+                    worktree_path: wt_path.to_path_buf(),
+                    branch: raw_branch.to_string(),
+                },
+                "Delete worktree?",
+                item_label,
+                description,
+            )
+            .with_cancel_label("Keep Worktree")
+            .with_confirm_label("Force Remove"),
+        );
+        return;
+    }
+
+    if !state.wt_menu_opened_this_frame && area_resp.response.clicked_elsewhere() {
+        state.close_wt_menu();
+    }
+}
+
 /// Renders the inline "Checkout origin worktree" panel under the detected worktrees heading.
 fn render_origin_worktree_panel(
     ui: &mut Ui,
@@ -1872,25 +2620,22 @@ fn render_origin_worktree_panel(
     mission: &mut Mission,
     main_root: &Path,
     state: &mut WizardState,
-    actions: &mut WizardActions,
 ) {
     if !state.wt_create_open {
         return;
     }
 
     if state.wt_origin_branches_repo.as_deref() != Some(main_root) {
-        state.wt_origin_branches_repo = Some(main_root.to_path_buf());
-        match fetch_and_list_origin_branches(main_root) {
-            Ok(branches) => {
-                state.wt_origin_branches = branches;
-                state.wt_origin_error = None;
-            }
-            Err(err) => {
-                state.wt_origin_branches.clear();
-                state.wt_origin_error = Some(err);
-            }
-        }
+        state.wt_origin_branches.clear();
+        state.start_fetch_origin_branches(ui.ctx(), main_root.to_path_buf(), false);
     }
+
+    let is_fetching = state.is_wt_fetching();
+    let is_mutating = state.is_wt_mutating();
+    let is_creating = matches!(
+        state.wt_mutation_kind,
+        Some(WorktreeMutationKind::Create { .. })
+    );
 
     let mut fetch_clicked = false;
     let mut create_clicked = false;
@@ -1917,11 +2662,12 @@ fn render_origin_worktree_panel(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let branch_resp = ui.add(
+                let branch_resp = ui.add_enabled(
+                    !is_mutating,
                     egui::TextEdit::singleline(&mut state.wt_branch_query)
                         .id_salt(("wizard_wt_branch_query", mission.id))
                         .hint_text("origin branch (e.g. feat/my-pr)")
-                        .desired_width((ui.available_width() - 180.0).max(150.0))
+                        .desired_width((ui.available_width() - 196.0).max(140.0))
                         .margin(Margin::symmetric(9, 5)),
                 );
                 branch_resp.widget_info(|| {
@@ -1932,13 +2678,18 @@ fn render_origin_worktree_panel(
                     )
                 });
                 enhance_standard_focus(ui, &branch_resp, 6, tokens);
-                if branch_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if !is_mutating
+                    && branch_resp.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
                     create_clicked = true;
                 }
 
+                let fetch_label = if is_fetching { "Fetching..." } else { "Fetch" };
                 if ui
-                    .add(
-                        StyledButton::new(tokens, "Fetch", ButtonTone::Ghost)
+                    .add_enabled(
+                        !is_fetching,
+                        StyledButton::new(tokens, fetch_label, ButtonTone::Ghost)
                             .font_size(11.0)
                             .corner_radius(7)
                             .padding(egui::vec2(8.0, 3.0))
@@ -1950,11 +2701,17 @@ fn render_origin_worktree_panel(
                     fetch_clicked = true;
                 }
 
+                let create_label = if is_creating {
+                    "Creating..."
+                } else {
+                    "Create & Match"
+                };
                 if ui
-                    .add(
+                    .add_enabled(
+                        !is_mutating,
                         StyledButton::new(
                             tokens,
-                            "Create & Match",
+                            create_label,
                             ButtonTone::SoftAccent(tokens.accent_mint),
                         )
                         .font_size(11.5)
@@ -1970,6 +2727,19 @@ fn render_origin_worktree_panel(
                 }
             });
 
+            if is_fetching {
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(egui::Spinner::new().size(12.0).color(tokens.accent_sky));
+                    ui.label(
+                        RichText::new("Fetching origin branches in background...")
+                            .size(10.5)
+                            .color(tokens.text_muted),
+                    );
+                });
+            }
+
             let matches = origin_branch_matches(&state.wt_origin_branches, &state.wt_branch_query);
             if !matches.is_empty() {
                 ui.add_space(5.0);
@@ -1977,7 +2747,8 @@ fn render_origin_worktree_panel(
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
                     for branch in matches {
                         if ui
-                            .add(
+                            .add_enabled(
+                                !is_mutating,
                                 StyledButton::new(
                                     tokens,
                                     format!("origin/{branch}"),
@@ -2014,21 +2785,12 @@ fn render_origin_worktree_panel(
     }
 
     if fetch_clicked {
-        match fetch_and_list_origin_branches(main_root) {
-            Ok(branches) => {
-                state.wt_origin_branches = branches;
-                state.wt_origin_error = None;
-            }
-            Err(err) => {
-                state.wt_origin_branches.clear();
-                state.wt_origin_error = Some(err.clone());
-                actions.toast = Some((err, tokens.accent_coral));
-            }
-        }
+        state.start_fetch_origin_branches(ui.ctx(), main_root.to_path_buf(), true);
     }
 
     if create_clicked {
-        create_origin_worktree_for_mission(mission, main_root, state, tokens, actions);
+        let query = state.wt_branch_query.clone();
+        state.start_create_origin_worktree(ui.ctx(), mission.id, main_root.to_path_buf(), query);
     }
 }
 
@@ -2045,110 +2807,6 @@ fn origin_branch_matches(branches: &[String], query: &str) -> Vec<String> {
         .take(8)
         .cloned()
         .collect()
-}
-
-/// Creates or reuses an `origin`-tracking worktree and points the mission at it.
-fn create_origin_worktree_for_mission(
-    mission: &mut Mission,
-    main_root: &Path,
-    state: &mut WizardState,
-    tokens: &ThemeTokens,
-    actions: &mut WizardActions,
-) {
-    let query = state.wt_branch_query.clone();
-    match create_or_sync_origin_worktree(main_root, &query) {
-        Ok(outcome) => {
-            match inspect_git_workspace(main_root) {
-                Ok(info) => {
-                    let matched_idx = info
-                        .worktrees
-                        .iter()
-                        .position(|wt| paths_match(&wt.path, &outcome.worktree_path));
-                    if let Some(wt) = matched_idx.and_then(|idx| info.worktrees.get(idx)) {
-                        info.apply_checkout_to_mission(mission, wt);
-                    } else {
-                        mission.worktree_path = Some(outcome.worktree_path.clone());
-                        mission.branch = outcome.branch.clone();
-                    }
-                    let key_path = mission
-                        .attached_repo_path
-                        .clone()
-                        .unwrap_or_else(|| main_root.to_path_buf());
-                    state.attached_repo_path_buf = key_path.display().to_string();
-                    state.attached_git_cache_key = Some((mission.id, key_path));
-                    state.attached_git_cache = Some(Ok(info));
-                    state.wt_origin_error = None;
-                }
-                Err(err) => {
-                    state.attached_git_cache_key = None;
-                    state.attached_git_cache = None;
-                    state.wt_origin_error = Some(err);
-                }
-            }
-            state.wt_create_open = false;
-            state.wt_branch_query.clear();
-            actions.dirty = true;
-            let verb = if outcome.reused_existing {
-                "Synced"
-            } else {
-                "Checked out"
-            };
-            let branch_label = outcome.branch;
-            actions.toast = Some((
-                format!("{verb} '{branch_label}' matching origin"),
-                tokens.accent_mint,
-            ));
-        }
-        Err(err) => {
-            state.wt_origin_error = Some(err.clone());
-            actions.toast = Some((err, tokens.accent_coral));
-        }
-    }
-}
-
-/// Force-syncs the selected linked worktree to its `origin` branch and refreshes the caches.
-fn sync_origin_worktree_for_mission(
-    mission: &mut Mission,
-    main_root: &Path,
-    worktree_path: &Path,
-    branch: &str,
-    state: &mut WizardState,
-    tokens: &ThemeTokens,
-    actions: &mut WizardActions,
-) {
-    match sync_worktree_to_origin(main_root, worktree_path, branch) {
-        Ok(()) => {
-            refresh_attached_git_inspection(mission, main_root, state);
-            actions.dirty = true;
-            actions.toast = Some((format!("Synced '{branch}' to origin"), tokens.accent_mint));
-        }
-        Err(err) => {
-            actions.toast = Some((format!("Sync failed: {err}"), tokens.accent_coral));
-        }
-    }
-}
-
-/// Re-inspects `root`, keeping the mission's currently selected checkout when possible.
-fn refresh_attached_git_inspection(mission: &mut Mission, root: &Path, state: &mut WizardState) {
-    match inspect_git_workspace(root) {
-        Ok(info) => {
-            let selected_idx = info.selected_checkout_index(mission);
-            if let Some(wt) = selected_idx.and_then(|idx| info.worktrees.get(idx)) {
-                info.apply_checkout_to_mission(mission, wt);
-            }
-            let key_path = mission
-                .attached_repo_path
-                .clone()
-                .unwrap_or_else(|| root.to_path_buf());
-            state.attached_repo_path_buf = key_path.display().to_string();
-            state.attached_git_cache_key = Some((mission.id, key_path));
-            state.attached_git_cache = Some(Ok(info));
-        }
-        Err(err) => {
-            state.attached_git_cache_key = Some((mission.id, root.to_path_buf()));
-            state.attached_git_cache = Some(Err(err));
-        }
-    }
 }
 
 fn compact_path_display(path: &Path) -> String {
