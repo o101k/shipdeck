@@ -10,7 +10,11 @@ use uuid::Uuid;
 use crate::compiler::CompiledMission;
 use crate::model::{
     AgentReport, CarriedDisposition, FindingSeverity, FocusChip, Mission, MissionStatus,
-    OutputTab, Playbook, RepoProfile, ReportVerdict,
+    OpenTarget, OpenTargetKind, OutputTab, Playbook, RepoProfile, ReportVerdict,
+};
+use crate::open_in::{
+    LaunchOutcome, WorktreeLaunchContext, is_open_target_available, launch_open_target,
+    parse_args_template, shell_cd_command,
 };
 use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
 use crate::report_cli::parse_finding_spec;
@@ -189,6 +193,16 @@ pub struct WizardState {
     pub open_wt_menu_path: Option<PathBuf>,
     open_wt_menu_anchor: Option<Pos2>,
     wt_menu_opened_this_frame: bool,
+    pub open_in_menu_open: bool,
+    open_in_menu_anchor: Option<Pos2>,
+    open_in_menu_opened_this_frame: bool,
+    open_in_manage_open: bool,
+    open_in_draft_label: String,
+    open_in_draft_program: String,
+    open_in_draft_args: String,
+    open_in_availability: Vec<(String, bool)>,
+    open_in_rx: Option<Receiver<Result<LaunchOutcome, String>>>,
+    open_in_busy_label: Option<String>,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
@@ -219,6 +233,64 @@ impl WizardState {
         self.open_wt_menu_path = None;
         self.open_wt_menu_anchor = None;
         self.wt_menu_opened_this_frame = false;
+    }
+
+    pub fn is_open_in_launching(&self) -> bool {
+        self.open_in_rx.is_some()
+    }
+
+    pub fn is_open_in_menu_open(&self) -> bool {
+        self.open_in_menu_open
+    }
+
+    pub fn close_open_in_menu(&mut self) {
+        self.open_in_menu_open = false;
+        self.open_in_menu_anchor = None;
+        self.open_in_menu_opened_this_frame = false;
+        self.open_in_manage_open = false;
+    }
+
+    fn refresh_open_in_availability(&mut self, targets: &[OpenTarget]) {
+        self.open_in_availability = targets
+            .iter()
+            .map(|t| (t.id.clone(), is_open_target_available(t)))
+            .collect();
+    }
+
+    fn is_target_cached_available(&self, target: &OpenTarget) -> bool {
+        self.open_in_availability
+            .iter()
+            .find(|(id, _)| id == &target.id)
+            .map(|(_, avail)| *avail)
+            .unwrap_or(false)
+    }
+
+    /// Launches the given `OpenTarget` against `launch_ctx` on a background thread.
+    pub fn start_open_worktree_in(
+        &mut self,
+        ctx: &egui::Context,
+        target: OpenTarget,
+        launch_ctx: WorktreeLaunchContext,
+    ) -> bool {
+        if self.open_in_rx.is_some() {
+            return false;
+        }
+        let label = if target.label.trim().is_empty() {
+            "app".to_string()
+        } else {
+            target.label.trim().to_string()
+        };
+        self.open_in_busy_label = Some(label);
+
+        let (tx, rx) = mpsc::channel();
+        self.open_in_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = launch_open_target(&target, &launch_ctx);
+            let _ = tx.send(outcome);
+            repaint_ctx.request_repaint();
+        });
+        true
     }
 
     /// Starts a non-blocking `git fetch origin --prune` + branch list on a background thread.
@@ -610,6 +682,32 @@ impl WizardState {
             }
         }
 
+        if let Some(rx) = &self.open_in_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.open_in_rx = None;
+                    self.open_in_busy_label = None;
+                    match result {
+                        Ok(outcome) => {
+                            toasts.push((outcome.message, tokens.accent_mint));
+                        }
+                        Err(err) => {
+                            toasts.push((err, tokens.accent_coral));
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.open_in_rx = None;
+                    self.open_in_busy_label = None;
+                    toasts.push((
+                        "Launcher task ended unexpectedly.".to_string(),
+                        tokens.accent_coral,
+                    ));
+                }
+            }
+        }
+
         (dirty, toasts)
     }
 
@@ -797,13 +895,37 @@ pub fn render_wizard(
         .map(|(badge, label)| format!("{badge}: {label}"));
     let active_pr_status = data.missions[m_idx].status;
     let active_pr_pass = data.missions[m_idx].effective_pass_number();
+    let cached_git_info = data.missions[m_idx]
+        .attached_repo_path
+        .as_deref()
+        .and_then(|attached_path| {
+            let matches_cache = state
+                .attached_git_cache_key
+                .as_ref()
+                .is_some_and(|(cached_id, cached_path)| {
+                    *cached_id == mission_id && paths_match(cached_path, attached_path)
+                });
+            if matches_cache {
+                state.attached_git_cache.as_ref().and_then(|res| res.as_ref().ok())
+            } else {
+                None
+            }
+        });
+    let launch_ctx = WorktreeLaunchContext::from_mission_with_git(
+        &data.missions[m_idx],
+        &data.repos,
+        &data.playbooks,
+        cached_git_info,
+    );
     let step3_lock_reason = step2_lock_reason(
         &data.missions[m_idx],
         &data.playbooks,
         &state.new_extra_check,
     );
 
-    // 3-step clickable stepper bar + active PR indicator on the right
+    state.open_in_menu_opened_this_frame = false;
+
+    // 3-step clickable stepper bar + active PR indicator + Open In quick action on the right
     render_stepper_bar(
         ui,
         tokens,
@@ -815,8 +937,27 @@ pub fn render_wizard(
         active_pr_status,
         active_pr_pass,
         step3_lock_reason,
+        launch_ctx.as_ref(),
+        state,
         &mut actions,
     );
+    if state.open_in_menu_open {
+        if let Some(ref ctx) = launch_ctx {
+            if state.open_in_menu_opened_this_frame {
+                state.refresh_open_in_availability(&data.settings.open_targets);
+            }
+            render_open_in_menu(
+                ui.ctx(),
+                tokens,
+                &mut data.settings.open_targets,
+                ctx,
+                state,
+                &mut actions,
+            );
+        } else {
+            state.close_open_in_menu();
+        }
+    }
     ui.add_space(14.0);
 
     let prev_step = state.last_rendered_step;
@@ -903,6 +1044,8 @@ fn render_stepper_bar(
     status: MissionStatus,
     pass_number: u16,
     step3_lock_reason: Option<&str>,
+    launch_ctx: Option<&WorktreeLaunchContext>,
+    state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
     let steps = WizardStep::all();
@@ -1059,83 +1202,512 @@ fn render_stepper_bar(
                 }
                 handle_horizontal_group_arrows(ui, &stepper_items);
 
-                // Compact right-aligned active PR pill on the same row (adds zero vertical height)
+                // Right-aligned Open In quick action (when a worktree/repo is selected) + active PR pill
                 let rem_w = ui.available_width();
-                if rem_w >= 88.0 {
-                    let pill_accent = if is_fast_mode {
-                        tokens.accent_mint
-                    } else {
-                        tokens.accent_primary
-                    };
-                    let mode_tag = if is_fast_mode { " (Fast)" } else { "" };
-                    let pass_tag = if pass_number > 1 {
-                        format!(" · Pass {pass_number}")
-                    } else {
-                        String::new()
-                    };
-                    let repo_fallback = if is_fast_mode { "Fast" } else { "No repo" };
-                    let tooltip = match attached_target {
-                        Some(target) => format!(
-                            "{pr_title}{mode_tag}{pass_tag} · {} · {target}",
-                            repo_name.unwrap_or(repo_fallback)
-                        ),
-                        None => format!(
-                            "{pr_title}{mode_tag}{pass_tag} · {}",
-                            repo_name.unwrap_or(repo_fallback)
-                        ),
-                    };
+                let show_open_in = launch_ctx.is_some() && rem_w >= 86.0;
+                let pill_rem_w = if show_open_in { rem_w - 98.0 } else { rem_w };
+
+                if show_open_in || pill_rem_w >= 88.0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let pill_resp = Frame::new()
-                            .fill(blend_color(
-                                tokens.bg_surface_elevated,
-                                pill_accent,
-                                if tokens.is_dark { 0.16 } else { 0.10 },
-                            ))
-                            .stroke(Stroke::new(
-                                1.0,
-                                color_with_alpha(
-                                    pill_accent,
-                                    if tokens.is_dark { 130 } else { 110 },
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        if let Some(lctx) = launch_ctx.filter(|_| show_open_in) {
+                            let is_launching = state.is_open_in_launching();
+                            let btn_label = if is_launching {
+                                "Opening…"
+                            } else if state.open_in_menu_open {
+                                "Open in ▴"
+                            } else {
+                                "Open in ▾"
+                            };
+                            let btn_tone = if state.open_in_menu_open {
+                                ButtonTone::Primary
+                            } else {
+                                ButtonTone::Secondary
+                            };
+                            let hover_text = if let Some(busy) = state.open_in_busy_label.as_deref()
+                            {
+                                format!("Opening '{}' in {busy}…", lctx.worktree_label())
+                            } else {
+                                format!(
+                                    "Open '{}' in T3 Code, Herdr, or a custom app",
+                                    lctx.worktree_label()
+                                )
+                            };
+                            let open_resp = ui
+                                .add_enabled(
+                                    !is_launching,
+                                    StyledButton::new(tokens, btn_label, btn_tone)
+                                        .font_size(11.5)
+                                        .strong()
+                                        .corner_radius(14)
+                                        .min_size(egui::vec2(84.0, 26.0))
+                                        .accessible_label(format!(
+                                            "Open {} in external app",
+                                            lctx.worktree_label()
+                                        )),
+                                )
+                                .on_hover_text(hover_text);
+                            if open_resp.clicked() {
+                                if state.open_in_menu_open {
+                                    state.close_open_in_menu();
+                                } else {
+                                    state.close_wt_menu();
+                                    state.open_in_menu_open = true;
+                                    state.open_in_menu_anchor = Some(open_resp.rect.right_bottom());
+                                    state.open_in_menu_opened_this_frame = true;
+                                }
+                            }
+                        }
+
+                        if pill_rem_w >= 88.0 {
+                            let pill_accent = if is_fast_mode {
+                                tokens.accent_mint
+                            } else {
+                                tokens.accent_primary
+                            };
+                            let mode_tag = if is_fast_mode { " (Fast)" } else { "" };
+                            let pass_tag = if pass_number > 1 {
+                                format!(" · Pass {pass_number}")
+                            } else {
+                                String::new()
+                            };
+                            let repo_fallback = if is_fast_mode { "Fast" } else { "No repo" };
+                            let tooltip = match attached_target {
+                                Some(target) => format!(
+                                    "{pr_title}{mode_tag}{pass_tag} · {} · {target}",
+                                    repo_name.unwrap_or(repo_fallback)
                                 ),
-                            ))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::symmetric(9, 4))
-                            .show(ui, |ui| {
-                                let max_text_w = (rem_w - 38.0).clamp(48.0, 230.0);
-                                ui.set_max_width(max_text_w + 18.0);
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let (dot_rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(7.0, 12.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(dot_rect.center(), 3.2, s_color);
-                                        if pass_number > 1 {
-                                            badge_pill(
-                                                ui,
-                                                &format!("P{pass_number}"),
-                                                tokens.accent_primary,
+                                None => format!(
+                                    "{pr_title}{mode_tag}{pass_tag} · {}",
+                                    repo_name.unwrap_or(repo_fallback)
+                                ),
+                            };
+                            let pill_resp = Frame::new()
+                                .fill(blend_color(
+                                    tokens.bg_surface_elevated,
+                                    pill_accent,
+                                    if tokens.is_dark { 0.16 } else { 0.10 },
+                                ))
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    color_with_alpha(
+                                        pill_accent,
+                                        if tokens.is_dark { 130 } else { 110 },
+                                    ),
+                                ))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(Margin::symmetric(9, 4))
+                                .show(ui, |ui| {
+                                    let max_text_w = (pill_rem_w - 38.0).clamp(48.0, 220.0);
+                                    ui.set_max_width(max_text_w + 18.0);
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let (dot_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(7.0, 12.0),
+                                                Sense::hover(),
                                             );
-                                        }
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(pr_title)
-                                                    .size(11.5)
-                                                    .family(super::theme::semibold_family())
-                                                    .color(tokens.text_primary),
-                                            )
-                                            .truncate(),
-                                        );
-                                    },
-                                );
-                            });
-                        pill_resp.response.on_hover_text(tooltip);
+                                            ui.painter()
+                                                .circle_filled(dot_rect.center(), 3.2, s_color);
+                                            if pass_number > 1 {
+                                                badge_pill(
+                                                    ui,
+                                                    &format!("P{pass_number}"),
+                                                    tokens.accent_primary,
+                                                );
+                                            }
+                                            let pill_text = launch_ctx
+                                                .map(WorktreeLaunchContext::worktree_label)
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or_else(|| pr_title.to_string());
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&pill_text)
+                                                        .size(11.5)
+                                                        .family(super::theme::semibold_family())
+                                                        .color(tokens.text_primary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                });
+                            pill_resp.response.on_hover_text(tooltip);
+                        }
                     });
                 }
             });
         });
+}
+
+fn render_open_in_menu(
+    ctx: &egui::Context,
+    tokens: &ThemeTokens,
+    open_targets: &mut Vec<OpenTarget>,
+    launch_ctx: &WorktreeLaunchContext,
+    state: &mut WizardState,
+    actions: &mut WizardActions,
+) {
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape)) {
+        state.close_open_in_menu();
+        return;
+    }
+
+    let menu_width = if state.open_in_manage_open { 324.0 } else { 276.0 };
+    let screen = ctx.content_rect();
+    let anchor = state
+        .open_in_menu_anchor
+        .unwrap_or_else(|| screen.center());
+    let x = (anchor.x - menu_width).clamp(screen.left() + 8.0, screen.right() - menu_width - 8.0);
+    let y = (anchor.y + 6.0).clamp(screen.top() + 8.0, screen.bottom() - 120.0);
+
+    let shadow_alpha = if tokens.is_dark { 150 } else { 55 };
+    let is_launching = state.is_open_in_launching();
+    let mut chosen_target: Option<OpenTarget> = None;
+    let mut copy_cd_clicked = false;
+
+    let area_resp = egui::Area::new(egui::Id::unique("wizard_open_in_menu"))
+        .kind(egui::UiKind::Menu)
+        .order(Order::Foreground)
+        .fixed_pos(Pos2::new(x, y))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(8))
+                .shadow(Shadow {
+                    offset: [0, 10],
+                    blur: 24,
+                    spread: 0,
+                    color: color_with_alpha(Color32::BLACK, shadow_alpha),
+                })
+                .show(ui, |ui| {
+                    let inner_w = menu_width - 16.0;
+                    ui.set_width(inner_w);
+
+                    // Header: reserve right side for Configure/Done first so long branch names
+                    // truncate cleanly instead of overlapping the button.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(inner_w, 24.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let cfg_label = if state.open_in_manage_open {
+                                "Done"
+                            } else {
+                                "Configure"
+                            };
+                            if ui
+                                .add(
+                                    StyledButton::new(tokens, cfg_label, ButtonTone::Ghost)
+                                        .font_size(11.0)
+                                        .corner_radius(6)
+                                        .min_size(egui::vec2(58.0, 22.0)),
+                                )
+                                .clicked()
+                            {
+                                state.open_in_manage_open = !state.open_in_manage_open;
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new("Open in")
+                                                .size(11.5)
+                                                .family(super::theme::semibold_family())
+                                                .color(tokens.text_secondary),
+                                        )
+                                        .selectable(false),
+                                    );
+                                },
+                            );
+                        },
+                    );
+
+                    ui.add_space(6.0);
+                    let (sep_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(inner_w, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [sep_rect.left_center(), sep_rect.right_center()],
+                        Stroke::new(1.0, tokens.border_subtle),
+                    );
+                    ui.add_space(6.0);
+
+                    if !state.open_in_manage_open {
+                        let available_targets: Vec<OpenTarget> = open_targets
+                            .iter()
+                            .filter(|t| t.enabled && state.is_target_cached_available(t))
+                            .cloned()
+                            .collect();
+
+                        if available_targets.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "No installed launchers detected. Click Configure to inspect or add one.",
+                                )
+                                .size(11.5)
+                                .color(tokens.text_muted),
+                            );
+                        } else {
+                            for (idx, target) in available_targets.iter().enumerate() {
+                                let accent = match target.kind {
+                                    OpenTargetKind::T3Code => tokens.accent_primary,
+                                    OpenTargetKind::Herdr => tokens.accent_mint,
+                                    OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,
+                                };
+                                let subtitle = target.subtitle();
+                                let row_resp = ui
+                                    .add_enabled_ui(!is_launching, |ui| {
+                                        interactive_card_labelled_by(
+                                            ui,
+                                            tokens,
+                                            InteractiveCardStyle::new(accent)
+                                                .corner_radius(7)
+                                                .inner_margin(Margin::symmetric(8, 6))
+                                                .idle_fill(Color32::TRANSPARENT)
+                                                .idle_border(Color32::TRANSPARENT),
+                                            |ui| {
+                                                let lbl_id = ui
+                                                    .add(
+                                                        egui::Label::new(
+                                                            RichText::new(&target.label)
+                                                                .size(12.5)
+                                                                .family(
+                                                                    super::theme::semibold_family(),
+                                                                )
+                                                                .color(tokens.text_primary),
+                                                        )
+                                                        .selectable(false),
+                                                    )
+                                                    .id;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&subtitle)
+                                                            .size(10.5)
+                                                            .color(tokens.text_muted),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false),
+                                                );
+                                                lbl_id
+                                            },
+                                        )
+                                    })
+                                    .inner;
+                                if row_resp.clicked() {
+                                    chosen_target = Some(target.clone());
+                                }
+                                if idx + 1 < available_targets.len() {
+                                    ui.add_space(2.0);
+                                }
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        let (sep2_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(inner_w, 1.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [sep2_rect.left_center(), sep2_rect.right_center()],
+                            Stroke::new(1.0, tokens.border_subtle),
+                        );
+                        ui.add_space(5.0);
+
+                        if ui
+                            .add(
+                                StyledButton::new(tokens, "Copy cd command", ButtonTone::Ghost)
+                                    .font_size(11.5)
+                                    .corner_radius(6)
+                                    .min_size(egui::vec2(inner_w, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            copy_cd_clicked = true;
+                        }
+                    } else {
+                        // Inline launcher target configurator
+                        let mut remove_idx: Option<usize> = None;
+                        let target_count = open_targets.len();
+                        for (idx, target) in open_targets.iter_mut().enumerate() {
+                            let is_installed = state.is_target_cached_available(target);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let cb = ui.checkbox(&mut target.enabled, "");
+                                enhance_checkbox_focus(ui, &cb, tokens);
+                                if cb.changed() {
+                                    actions.dirty = true;
+                                }
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        ui.label(
+                                            RichText::new(&target.label)
+                                                .size(12.0)
+                                                .family(super::theme::semibold_family())
+                                                .color(tokens.text_primary),
+                                        );
+                                        if !is_installed {
+                                            badge_pill(ui, "Not found", tokens.accent_amber);
+                                        }
+                                    });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(target.subtitle())
+                                                .size(10.0)
+                                                .color(tokens.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                if !target.is_builtin() {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                        .font_size(12.0)
+                                                        .text_color(tokens.accent_coral)
+                                                        .corner_radius(5)
+                                                        .min_size(egui::vec2(22.0, 22.0))
+                                                        .accessible_label(format!(
+                                                            "Remove launcher {}",
+                                                            target.label
+                                                        )),
+                                                )
+                                                .clicked()
+                                            {
+                                                remove_idx = Some(idx);
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                            if idx + 1 < target_count {
+                                ui.add_space(4.0);
+                            }
+                        }
+                        if let Some(idx) = remove_idx {
+                            open_targets.remove(idx);
+                            state.refresh_open_in_availability(open_targets);
+                            actions.dirty = true;
+                        }
+
+                        ui.add_space(8.0);
+                        let (sep3_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(inner_w, 1.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [sep3_rect.left_center(), sep3_rect.right_center()],
+                            Stroke::new(1.0, tokens.border_subtle),
+                        );
+                        ui.add_space(6.0);
+
+                        ui.label(
+                            RichText::new("Add custom launcher")
+                                .size(11.5)
+                                .family(super::theme::semibold_family())
+                                .color(tokens.text_secondary),
+                        );
+                        ui.add_space(4.0);
+
+                        let lbl_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.open_in_draft_label)
+                                .id_salt("open_in_draft_label")
+                                .hint_text("Label (e.g. Cursor, VS Code, Ghostty)")
+                                .desired_width(inner_w)
+                                .margin(Margin::symmetric(8, 4)),
+                        );
+                        enhance_standard_focus(ui, &lbl_resp, 5, tokens);
+                        ui.add_space(4.0);
+
+                        let prog_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.open_in_draft_program)
+                                .id_salt("open_in_draft_program")
+                                .hint_text("Command (e.g. cursor, code, zed)")
+                                .desired_width(inner_w)
+                                .margin(Margin::symmetric(8, 4)),
+                        );
+                        enhance_standard_focus(ui, &prog_resp, 5, tokens);
+                        ui.add_space(4.0);
+
+                        let args_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.open_in_draft_args)
+                                .id_salt("open_in_draft_args")
+                                .hint_text("Args (optional, default: {{worktree_path}})")
+                                .desired_width(inner_w)
+                                .margin(Margin::symmetric(8, 4)),
+                        );
+                        enhance_standard_focus(ui, &args_resp, 5, tokens);
+                        ui.add_space(4.0);
+
+                        ui.label(
+                            RichText::new(
+                                "Placeholders: {{worktree_path}}, {{repo_root}}, {{branch}}",
+                            )
+                            .size(10.0)
+                            .color(tokens.text_muted),
+                        );
+                        ui.add_space(6.0);
+
+                        let can_add = !state.open_in_draft_label.trim().is_empty()
+                            && !state.open_in_draft_program.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                can_add,
+                                StyledButton::new(tokens, "+ Add launcher", ButtonTone::Primary)
+                                    .font_size(11.5)
+                                    .strong()
+                                    .corner_radius(7)
+                                    .min_size(egui::vec2(inner_w, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            let label = state.open_in_draft_label.trim().to_string();
+                            let program = state.open_in_draft_program.trim().to_string();
+                            let args = parse_args_template(&state.open_in_draft_args);
+                            let id = format!("custom-{}", Uuid::new_v4().simple());
+                            open_targets.push(OpenTarget {
+                                id,
+                                label,
+                                kind: OpenTargetKind::CustomCommand { program, args },
+                                enabled: true,
+                            });
+                            state.refresh_open_in_availability(open_targets);
+                            state.open_in_draft_label.clear();
+                            state.open_in_draft_program.clear();
+                            state.open_in_draft_args.clear();
+                            actions.dirty = true;
+                        }
+                    }
+                });
+        });
+
+    if let Some(target) = chosen_target {
+        state.close_open_in_menu();
+        if !state.start_open_worktree_in(ctx, target, launch_ctx.clone()) {
+            actions.toast = Some((
+                "Another launcher is already running.".to_string(),
+                tokens.accent_amber,
+            ));
+        }
+        return;
+    }
+
+    if copy_cd_clicked {
+        state.close_open_in_menu();
+        actions.copy_text = Some(shell_cd_command(&launch_ctx.target_path));
+        actions.toast = Some(("Copied cd command".to_string(), tokens.accent_sky));
+        return;
+    }
+
+    if !state.open_in_menu_opened_this_frame && area_resp.response.clicked_elsewhere() {
+        state.close_open_in_menu();
+    }
 }
 
 fn render_step1_repo(

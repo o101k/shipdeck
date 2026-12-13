@@ -8,7 +8,8 @@ pub mod repo;
 
 pub use mission::{
     AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
-    FocusChip, Mission, MissionMode, ReportFinding, ReportVerdict,
+    FocusChip, Mission, MissionMode, OpenTarget, OpenTargetKind, ReportFinding, ReportVerdict,
+    default_open_targets,
 };
 pub use playbook::Playbook;
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
