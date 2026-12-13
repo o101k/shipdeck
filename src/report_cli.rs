@@ -61,14 +61,20 @@ pub fn parse_inbox_report_toml(raw: &str) -> Result<(String, AgentReport), Strin
                 )
             })?
         };
+        let (file, line) = match (f.file, f.line) {
+            (Some(raw_file), None) => parse_file_and_line(&raw_file),
+            (raw_file, line) => (
+                raw_file
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                line,
+            ),
+        };
         findings.push(ReportFinding {
             severity,
             title: f.title.trim().to_string(),
-            file: f
-                .file
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            line: f.line,
+            file,
+            line,
             details: f.details.trim().to_string(),
         });
     }

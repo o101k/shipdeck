@@ -21,7 +21,7 @@ Use the sidebar to switch between **Repos** and **Playbooks**. Repository export
 
 - **High-signal mission compiler** — Prioritizes task context, requirements, focus, repository guidance, and verification. It avoids role routing, model policy, waves, and orchestration filler.
 - **Multi-pass tracking** — Carry requirements and notes forward, mark fixes for explicit verification, and keep related passes grouped.
-- **Structured agent reports** — Record findings in ShipDeck or submit them with `shipdeck report --mission <id> ...`.
+- **Structured agent reports** — Record findings in ShipDeck, drop a TOML file into `report-inbox`, or submit them with `shipdeck report --mission <id> ...`.
 - **Keyboard-first navigation** — Open the fuzzy Command Palette with `Cmd+K` / `Ctrl+K`.
 - **Storage safety** — Atomic TOML writes, daily backups, dirty-store saves, a mission lock, and report-inbox ingestion.
 

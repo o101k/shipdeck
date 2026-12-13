@@ -333,12 +333,14 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
         text: "The previous pass added redaction.".into(),
     });
     let chips = focus_chips_catalog();
+    let inbox_dir = std::env::temp_dir().join("shipdeck-test-report-inbox");
     let compiled = compile_mission(
         &mission,
         Some(&repo),
         Some(&playbook),
         &chips,
         &std::env::temp_dir(),
+        &inbox_dir,
         Timestamp::now(),
     );
 
@@ -353,10 +355,15 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
     assert!(compiled.mission_md.contains("## Execution Notes"));
     assert!(compiled.mission_md.contains("Plan First"));
     assert!(compiled.mission_md.contains("Fresh-Context Review"));
-    assert!(compiled.mission_md.contains("shipdeck report --mission"));
-    assert!(compiled.mission_md.contains("--finding \"major|Short title|path/to/file.rs:42|Details\""));
-    assert!(compiled.mission_md.contains("approve`, `request_changes`, `comment`, and `blocked"));
-    assert!(compiled.mission_md.contains("`blocker`, `major`, `minor`, `nit`, and `info`"));
+    let short_id: String = mission.id.to_string().chars().take(8).collect();
+    let expected_report_path = inbox_dir.join(format!("report-{short_id}.toml"));
+    assert!(compiled.mission_md.contains(&expected_report_path.display().to_string()));
+    assert!(compiled.mission_md.contains("No CLI tool is required"));
+    assert!(!compiled.mission_md.contains("shipdeck report --mission"));
+    assert!(compiled.mission_md.contains(&format!("mission_id = \"{}\"", mission.id)));
+    assert!(compiled.mission_md.contains("approve | request_changes | comment | blocked"));
+    assert!(compiled.mission_md.contains("blocker | major | minor | nit | info"));
+    assert!(compiled.mission_md.contains("[[findings]]"));
     for removed in [
         ["Squad", "Deck"].concat(),
         ["Orchestrator & Model", " Policy"].concat(),
@@ -393,6 +400,7 @@ fn mission_compiler_omits_execution_notes_when_no_knob_is_active() {
         None,
         None,
         &[],
+        &std::env::temp_dir(),
         &std::env::temp_dir(),
         Timestamp::now(),
     );
@@ -495,7 +503,7 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     fs::write(
         &inbox,
         format!(
-            "mission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"request_changes\"\nsummary = \"One confirmed defect\"\n",
+            "mission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"request_changes\"\nsummary = \"One confirmed defect\"\n\n[[findings]]\nseverity = \"major\"\ntitle = \"Inline line number\"\nfile = \"src/input.rs:42\"\ndetails = \"Parsed from file:line.\"\n",
             mission.id
         ),
     )
@@ -503,6 +511,48 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
     assert!(!inbox.exists());
     assert_eq!(missions[0].reports.len(), 1);
+    assert_eq!(
+        missions[0].reports[0].findings[0].file.as_deref(),
+        Some("src/input.rs")
+    );
+    assert_eq!(missions[0].reports[0].findings[0].line, Some(42));
+
+    // Verify that the compiled report-back TOML template is directly ingestible.
+    let template_mission = Mission {
+        title: "Template ingestion".into(),
+        include_report_instructions: true,
+        ..Default::default()
+    };
+    let compiled = compile_mission(
+        &template_mission,
+        None,
+        None,
+        &[],
+        &temp.0.join("missions"),
+        &storage.report_inbox_dir(),
+        Timestamp::now(),
+    );
+    let toml_start = compiled
+        .mission_md
+        .find("```toml\n")
+        .expect("toml fence start")
+        + "```toml\n".len();
+    let toml_end = compiled.mission_md[toml_start..]
+        .find("\n```")
+        .expect("toml fence end");
+    let template_toml = &compiled.mission_md[toml_start..toml_start + toml_end];
+    let short_id: String = template_mission.id.to_string().chars().take(8).collect();
+    let template_path = storage
+        .report_inbox_dir()
+        .join(format!("report-{short_id}.toml"));
+    fs::write(&template_path, template_toml).expect("write compiled template toml");
+    let mut template_missions = vec![template_mission];
+    assert_eq!(storage.ingest_report_inbox(&mut template_missions), 1);
+    assert!(!template_path.exists());
+    assert_eq!(template_missions[0].reports.len(), 1);
+    assert_eq!(template_missions[0].reports[0].verdict, ReportVerdict::Approve);
+    assert_eq!(template_missions[0].reports[0].findings.len(), 1);
+    assert_eq!(template_missions[0].reports[0].findings[0].line, Some(42));
 
     let report = AgentReport {
         agent: "Agent".into(),
@@ -576,6 +626,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         Some(&playbook),
         &[],
         &std::env::temp_dir(),
+        &std::env::temp_dir(),
         Timestamp::now(),
     );
 
@@ -598,6 +649,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         Some(&playbook),
         &[],
         &std::env::temp_dir(),
+        &std::env::temp_dir(),
         Timestamp::now(),
     );
     assert!(with_agents.mission_md.contains("AGENTS.md"));
@@ -616,6 +668,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         None,
         &[],
         &std::env::temp_dir(),
+        &std::env::temp_dir(),
         Timestamp::now(),
     );
     assert!(!empty.mission_md.contains("## Context"));
@@ -630,6 +683,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         None,
         &[],
         &std::env::temp_dir(),
+        &std::env::temp_dir(),
         Timestamp::now(),
     );
     assert!(fallback.mission_md.contains(".github/workflows/ci.yml"));
@@ -639,6 +693,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         Some(&repo),
         None,
         &[],
+        &std::env::temp_dir(),
         &std::env::temp_dir(),
         Timestamp::now(),
     );
@@ -738,6 +793,7 @@ fn general_work_mission_compiles_without_pr_review_assumptions() {
         None,
         &[],
         &std::env::temp_dir(),
+        &std::env::temp_dir(),
         Timestamp::now(),
     );
     assert!(compiled.mission_md.contains("## Context"));
@@ -757,6 +813,7 @@ fn general_work_mission_compiles_without_pr_review_assumptions() {
         Some(&repo),
         None,
         &[],
+        &std::env::temp_dir(),
         &std::env::temp_dir(),
         Timestamp::now(),
     );
@@ -831,6 +888,7 @@ fn local_repo_worktree_detection_prompt_compilation_and_toml_compat() {
         None,
         None,
         &[],
+        &std::env::temp_dir(),
         &std::env::temp_dir(),
         Timestamp::now(),
     );
