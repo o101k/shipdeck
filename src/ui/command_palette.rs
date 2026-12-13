@@ -41,6 +41,7 @@ pub enum PaletteAction {
     SelectMission(Uuid),
     SwitchRepo(Uuid),
     SwitchPlaybook(Uuid),
+    OpenWorktreeIn(String),
 }
 
 #[derive(Debug, Clone)]
@@ -593,6 +594,20 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
             action: PaletteAction::GoToPlaybooks,
         },
     ];
+
+    if let Some(selected_id) = data.settings.selected_mission_id
+        && let Some(mission) = data.missions.iter().find(|m| m.id == selected_id)
+        && (mission.worktree_path.is_some() || mission.attached_repo_path.is_some())
+    {
+        for target in data.settings.open_targets.iter().filter(|t| t.enabled) {
+            out.push(PaletteEntry {
+                category: "OPEN",
+                title: format!("Open Worktree in {}", target.label),
+                subtitle: target.subtitle(),
+                action: PaletteAction::OpenWorktreeIn(target.id.clone()),
+            });
+        }
+    }
 
     for m in &data.missions {
         let base_title = m.display_label(&data.playbooks, "New Mission");

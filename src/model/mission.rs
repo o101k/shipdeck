@@ -685,6 +685,88 @@ impl Default for AgentReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OpenTargetKind {
+    /// Opens the target checkout as a new empty thread in the running T3 Code desktop app (`t3 app <path>`).
+    T3Code,
+    /// Opens the target checkout inside its parent repository space in the Herdr desktop app
+    /// (creating the parent space first if it is not open yet).
+    Herdr,
+    /// Runs a user-configured command template with `{{worktree_path}}`, `{{repo_root}}`,
+    /// `{{branch}}`, `{{title}}`, and `{{repo_name}}` placeholders.
+    CustomCommand {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenTarget {
+    pub id: String,
+    pub label: String,
+    pub kind: OpenTargetKind,
+    pub enabled: bool,
+}
+
+impl Default for OpenTarget {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            kind: OpenTargetKind::CustomCommand {
+                program: String::new(),
+                args: Vec::new(),
+            },
+            enabled: true,
+        }
+    }
+}
+
+impl OpenTarget {
+    pub fn subtitle(&self) -> String {
+        match &self.kind {
+            OpenTargetKind::T3Code => "New thread in T3 Code app".to_string(),
+            OpenTargetKind::Herdr => "Worktree in Herdr repo space".to_string(),
+            OpenTargetKind::CustomCommand { program, args } => {
+                let prog = program.trim();
+                if args.is_empty() {
+                    if prog.is_empty() {
+                        "Custom command".to_string()
+                    } else {
+                        format!("{prog} {{{{worktree_path}}}}")
+                    }
+                } else {
+                    format!("{prog} {}", args.join(" "))
+                }
+            }
+        }
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        matches!(self.kind, OpenTargetKind::T3Code | OpenTargetKind::Herdr)
+    }
+}
+
+pub fn default_open_targets() -> Vec<OpenTarget> {
+    vec![
+        OpenTarget {
+            id: "t3code".to_string(),
+            label: "T3 Code".to_string(),
+            kind: OpenTargetKind::T3Code,
+            enabled: true,
+        },
+        OpenTarget {
+            id: "herdr".to_string(),
+            label: "Herdr".to_string(),
+            kind: OpenTargetKind::Herdr,
+            enabled: true,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub theme: ThemeMode,
@@ -694,6 +776,8 @@ pub struct AppSettings {
     pub hide_done_in_queue: bool,
     pub missions_dir_override: Option<PathBuf>,
     pub selected_mission_id: Option<Uuid>,
+    #[serde(default = "default_open_targets")]
+    pub open_targets: Vec<OpenTarget>,
 }
 
 impl Default for AppSettings {
@@ -706,6 +790,7 @@ impl Default for AppSettings {
             hide_done_in_queue: false,
             missions_dir_override: None,
             selected_mission_id: None,
+            open_targets: default_open_targets(),
         }
     }
 }

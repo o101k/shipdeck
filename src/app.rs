@@ -9,6 +9,7 @@ use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
 use crate::model::{FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile, ThemeMode};
+use crate::open_in::WorktreeLaunchContext;
 use crate::presets::focus_chips_catalog;
 use crate::snooze::{format_wake_summary, is_indefinite_snooze};
 use crate::storage::mission_writer::write_mission_file;
@@ -425,7 +426,8 @@ impl ShipDeckApp {
                 || self.custom_snooze_modal.is_open()
                 || self.left_rail_state.is_menu_open()
                 || self.left_rail_state.is_snooze_menu_open()
-                || self.wizard_state.is_wt_menu_open(),
+                || self.wizard_state.is_wt_menu_open()
+                || self.wizard_state.is_open_in_menu_open(),
         );
 
         // Find-in-Page per-pass bookkeeping: publish scan intent + registries
@@ -2148,6 +2150,48 @@ impl ShipDeckApp {
                     }
                 }
                 self.playbooks_state.selected_playbook_id = Some(playbook_id);
+            }
+            PaletteAction::OpenWorktreeIn(target_id) => {
+                let target = self
+                    .data
+                    .settings
+                    .open_targets
+                    .iter()
+                    .find(|t| t.id == target_id && t.enabled)
+                    .cloned();
+                let launch_ctx = self.selected_mission_id.and_then(|m_id| {
+                    let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
+                    WorktreeLaunchContext::from_mission(
+                        mission,
+                        &self.data.repos,
+                        &self.data.playbooks,
+                    )
+                });
+                match (target, launch_ctx) {
+                    (Some(target), Some(launch_ctx)) => {
+                        if !self
+                            .wizard_state
+                            .start_open_worktree_in(ctx, target, launch_ctx)
+                        {
+                            self.feedback.push_toast(
+                                "Another launcher is already running.",
+                                tokens.accent_amber,
+                            );
+                        }
+                    }
+                    (_, None) => {
+                        self.feedback.push_toast(
+                            "Select a worktree or repo on the active mission first.",
+                            tokens.accent_amber,
+                        );
+                    }
+                    (None, _) => {
+                        self.feedback.push_toast(
+                            "That launcher is no longer enabled.",
+                            tokens.accent_amber,
+                        );
+                    }
+                }
             }
         }
 

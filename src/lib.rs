@@ -4,6 +4,7 @@ pub mod compiler;
 pub mod fuzzy;
 pub mod menu_bar;
 pub mod model;
+pub mod open_in;
 pub mod ports;
 pub mod presets;
 pub mod repo_inspect;
