@@ -1,7 +1,7 @@
 //! Generic "Open worktree in…" launchers.
 //!
 //! Supports built-in integrations for the **T3 Code** desktop app (`t3 app <path>`) and
-//! **Herdr** desktop app (`herdr workspace` / `herdr worktree open`), plus arbitrary
+//! **Herdr** desktop app (`herdr-app ls` / `herdr-app do space.new`), plus arbitrary
 //! user-configured command templates with `{{worktree_path}}`, `{{repo_root}}`,
 //! `{{branch}}`, `{{title}}`, and `{{repo_name}}` placeholders.
 
@@ -78,11 +78,9 @@ impl WorktreeLaunchContext {
         })
     }
 
-    /// Short label describing the active checkout (branch name, falling back to folder name).
+    /// Short name of the target worktree (directory name on disk), falling back to branch or title.
     pub fn worktree_label(&self) -> String {
-        if !self.branch.is_empty() {
-            self.branch.clone()
-        } else if let Some(name) = self
+        if let Some(name) = self
             .target_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -90,6 +88,8 @@ impl WorktreeLaunchContext {
             .filter(|s| !s.is_empty())
         {
             name.to_string()
+        } else if !self.branch.is_empty() {
+            self.branch.clone()
         } else {
             self.mission_title.clone()
         }
@@ -110,7 +110,7 @@ pub struct LaunchOutcome {
 pub fn is_open_target_available(target: &OpenTarget) -> bool {
     match &target.kind {
         OpenTargetKind::T3Code => resolve_cli_binary("t3").is_some(),
-        OpenTargetKind::Herdr => resolve_cli_binary("herdr").is_some(),
+        OpenTargetKind::Herdr => resolve_herdr_app_binary().is_some(),
         OpenTargetKind::CustomCommand { program, .. } => {
             let trimmed = program.trim();
             if trimmed.is_empty() {
@@ -277,111 +277,135 @@ fn launch_t3_code(label: &str, ctx: &WorktreeLaunchContext) -> Result<LaunchOutc
 }
 
 fn launch_herdr(label: &str, ctx: &WorktreeLaunchContext) -> Result<LaunchOutcome, String> {
-    let bin = resolve_cli_binary("herdr").ok_or_else(|| {
-        "Could not find the 'herdr' CLI on PATH (or ~/.local/bin). Install Herdr CLI to control the Herdr app."
+    let bin = resolve_herdr_app_binary().ok_or_else(|| {
+        "Could not find the Herdr desktop app ('herdr-app' or /Applications/Herdr.app). Install the Herdr app first."
             .to_string()
     })?;
 
-    let list_output = run_cli_command(&bin, &[OsStr::new("workspace"), OsStr::new("list")])
-        .map_err(|err| {
-            format!(
-                "Could not reach the Herdr app (is Herdr running?): {err}"
-            )
-        })?;
+    let list_output = run_cli_command(&bin, &[OsStr::new("ls")]).map_err(|err| {
+        format!("Could not reach the Herdr desktop app (is Herdr running?): {err}")
+    })?;
 
-    let space_exists = herdr_workspace_list_contains_path(&list_output, &ctx.main_repo_root);
+    let parent_space_exists = herdr_workspace_list_contains_path(&list_output, &ctx.main_repo_root);
+    let target_space_exists = herdr_workspace_list_contains_path(&list_output, &ctx.target_path);
     let wt_label = ctx.worktree_label();
 
     if ctx.is_linked_worktree {
-        if !space_exists {
-            create_herdr_space(&bin, &ctx.main_repo_root, &ctx.repo_name, false)?;
+        // Ensure the parent repository space exists so Herdr nests the worktree under it.
+        if !parent_space_exists {
+            create_herdr_app_space(&bin, &ctx.main_repo_root, None, false)?;
         }
 
-        let open_res = open_herdr_worktree(&bin, &ctx.main_repo_root, &ctx.target_path, &wt_label);
-        if let Err(first_err) = open_res {
-            if space_exists {
-                // Retry once after ensuring the parent space exists in case the list output
-                // format didn't match the canonical path cleanly.
-                let _ = create_herdr_space(&bin, &ctx.main_repo_root, &ctx.repo_name, false);
-                open_herdr_worktree(&bin, &ctx.main_repo_root, &ctx.target_path, &wt_label)
-                    .map_err(|_| format!("Herdr failed to open worktree '{wt_label}': {first_err}"))?;
-            } else {
-                return Err(format!(
-                    "Herdr failed to open worktree '{wt_label}': {first_err}"
-                ));
-            }
+        if !target_space_exists {
+            create_herdr_app_space(&bin, &ctx.target_path, Some(&wt_label), true)?;
         }
 
         focus_herdr_desktop_app_best_effort();
 
-        let created_note = if space_exists {
-            ""
-        } else {
+        let note = if !parent_space_exists {
             " (opened repo space)"
+        } else if target_space_exists {
+            " (already open)"
+        } else {
+            ""
         };
         Ok(LaunchOutcome {
             target_label: label.to_string(),
-            message: format!("Opened worktree '{wt_label}' in {label}{created_note}"),
+            message: format!("Opened worktree '{wt_label}' in {label}{note}"),
         })
     } else {
-        if !space_exists {
-            create_herdr_space(&bin, &ctx.main_repo_root, &ctx.repo_name, true)?;
-        } else {
-            // Re-focus or open the main checkout space.
-            let _ = create_herdr_space(&bin, &ctx.main_repo_root, &ctx.repo_name, true);
+        if !parent_space_exists {
+            create_herdr_app_space(&bin, &ctx.main_repo_root, None, true)?;
         }
         focus_herdr_desktop_app_best_effort();
+        let note = if parent_space_exists {
+            " (already open)"
+        } else {
+            ""
+        };
         Ok(LaunchOutcome {
             target_label: label.to_string(),
-            message: format!("Opened space '{}' in {label}", ctx.worktree_label()),
+            message: format!("Opened space '{wt_label}' in {label}{note}"),
         })
     }
 }
 
-fn create_herdr_space(
-    bin: &Path,
-    main_repo_root: &Path,
-    repo_name: &str,
-    focus: bool,
-) -> Result<(), String> {
-    let mut args: Vec<&OsStr> = vec![
-        OsStr::new("workspace"),
-        OsStr::new("create"),
-        OsStr::new("--cwd"),
-        main_repo_root.as_os_str(),
-    ];
-    if !repo_name.trim().is_empty() {
-        args.push(OsStr::new("--label"));
-        args.push(OsStr::new(repo_name.trim()));
+/// Formats the JSON payload for `herdr-app do space.new <json>`.
+pub fn format_herdr_space_new_json(folder: &Path, name: Option<&str>, focus: bool) -> String {
+    let mut parts = vec![format!(
+        "\"folder\":\"{}\"",
+        json_escape(&folder.display().to_string())
+    )];
+    if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("\"name\":\"{}\"", json_escape(n)));
     }
-    args.push(if focus {
-        OsStr::new("--focus")
-    } else {
-        OsStr::new("--no-focus")
-    });
-    run_cli_command(bin, &args).map(|_| ())
+    parts.push(format!("\"focus\":{focus}"));
+    format!("{{{}}}", parts.join(","))
 }
 
-fn open_herdr_worktree(
-    bin: &Path,
-    main_repo_root: &Path,
-    worktree_path: &Path,
-    label: &str,
-) -> Result<(), String> {
-    let mut args: Vec<&OsStr> = vec![
-        OsStr::new("worktree"),
-        OsStr::new("open"),
-        OsStr::new("--cwd"),
-        main_repo_root.as_os_str(),
-        OsStr::new("--path"),
-        worktree_path.as_os_str(),
-    ];
-    if !label.trim().is_empty() {
-        args.push(OsStr::new("--label"));
-        args.push(OsStr::new(label.trim()));
+fn json_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
     }
-    args.push(OsStr::new("--focus"));
-    run_cli_command(bin, &args).map(|_| ())
+    out
+}
+
+fn create_herdr_app_space(
+    bin: &Path,
+    folder: &Path,
+    name: Option<&str>,
+    focus: bool,
+) -> Result<(), String> {
+    let payload = format_herdr_space_new_json(folder, name, focus);
+    run_cli_command(
+        bin,
+        &[
+            OsStr::new("do"),
+            OsStr::new("space.new"),
+            OsStr::new(&payload),
+        ],
+    )
+    .map(|_| ())
+    .map_err(|err| format!("Herdr failed to open space for {}: {err}", folder.display()))
+}
+
+/// Resolves the Herdr **desktop app** binary (`herdr-app` or macOS `Herdr.app`),
+/// intentionally distinct from the `herdr` TUI binary.
+pub fn resolve_herdr_app_binary() -> Option<PathBuf> {
+    if let Some(bin) = resolve_cli_binary("herdr-app") {
+        return Some(bin);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut macos_candidates = vec![
+            PathBuf::from("/Applications/Herdr.app/Contents/MacOS/Herdr"),
+            PathBuf::from("/Applications/Herdr.app/Contents/MacOS/herdr-app"),
+        ];
+        if let Some(base_dirs) = directories::BaseDirs::new() {
+            let home = base_dirs.home_dir();
+            macos_candidates.push(home.join("Applications/Herdr.app/Contents/MacOS/Herdr"));
+            macos_candidates.push(home.join("Applications/Herdr.app/Contents/MacOS/herdr-app"));
+        }
+        for candidate in macos_candidates {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
 }
 
 fn focus_herdr_desktop_app_best_effort() {
@@ -656,7 +680,7 @@ mod tests {
             PathBuf::from("/work/shipdeck-worktrees/feat-x")
         );
         assert_eq!(wt_ctx.main_repo_root, PathBuf::from("/work/shipdeck"));
-        assert_eq!(wt_ctx.worktree_label(), "feat/x");
+        assert_eq!(wt_ctx.worktree_label(), "feat-x");
     }
 
     #[test]
@@ -793,5 +817,21 @@ mod tests {
         assert!(is_open_target_available(&present));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn format_herdr_space_new_json_escapes_paths_and_optional_name() {
+        let payload = format_herdr_space_new_json(
+            Path::new("/Users/me/code/my \"repo\""),
+            Some("feat/open-in"),
+            true,
+        );
+        assert_eq!(
+            payload,
+            r#"{"folder":"/Users/me/code/my \"repo\"","name":"feat/open-in","focus":true}"#
+        );
+
+        let unnamed = format_herdr_space_new_json(Path::new("/work/shipdeck"), None, false);
+        assert_eq!(unnamed, r#"{"folder":"/work/shipdeck","focus":false}"#);
     }
 }

@@ -1401,17 +1401,16 @@ fn render_open_in_menu(
                                         ("MAIN", tokens.accent_sky)
                                     };
                                     badge_pill(ui, kind_badge, kind_col);
-                                    let branch_label = launch_ctx.worktree_label();
+                                    let wt_name = launch_ctx.worktree_label();
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&branch_label)
+                                            RichText::new(&wt_name)
                                                 .size(11.5)
                                                 .family(super::theme::semibold_family())
                                                 .color(tokens.text_primary),
                                         )
                                         .truncate(),
-                                    )
-                                    .on_hover_text(branch_label);
+                                    );
                                 },
                             );
                         },
