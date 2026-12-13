@@ -42,6 +42,12 @@ pub enum DeleteTarget {
         repo_id: Uuid,
         index: usize,
     },
+    WorktreeCleanup {
+        mission_id: Uuid,
+        main_repo_root: std::path::PathBuf,
+        worktree_path: std::path::PathBuf,
+        branch: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +58,8 @@ pub struct DeleteRequest {
     pub description: String,
     pub restore_focus: Option<egui::Id>,
     pub restore_focus_slot: Option<&'static str>,
+    pub cancel_label: Option<String>,
+    pub confirm_label: Option<String>,
 }
 
 impl DeleteRequest {
@@ -68,6 +76,8 @@ impl DeleteRequest {
             description: description.into(),
             restore_focus: None,
             restore_focus_slot: None,
+            cancel_label: None,
+            confirm_label: None,
         }
     }
 
@@ -78,6 +88,18 @@ impl DeleteRequest {
 
     pub fn with_restore_focus_slot(mut self, slot: &'static str) -> Self {
         self.restore_focus_slot = Some(slot);
+        self
+    }
+
+    /// Overrides the safe-default button label; `"Cancel"` when unset.
+    pub fn with_cancel_label(mut self, label: impl Into<String>) -> Self {
+        self.cancel_label = Some(label.into());
+        self
+    }
+
+    /// Overrides the destructive button label; `"Delete"` when unset.
+    pub fn with_confirm_label(mut self, label: impl Into<String>) -> Self {
+        self.confirm_label = Some(label.into());
         self
     }
 }
@@ -127,6 +149,8 @@ pub fn render_confirm_delete_modal(
     state: &mut ConfirmDeleteState,
 ) -> Option<ConfirmDeleteOutcome> {
     let req = state.pending.clone()?;
+    let cancel_label = req.cancel_label.as_deref().unwrap_or("Cancel");
+    let confirm_label = req.confirm_label.as_deref().unwrap_or("Delete");
 
     let esc_pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape));
     if esc_pressed {
@@ -234,7 +258,7 @@ pub fn render_confirm_delete_modal(
                     ui.spacing_mut().item_spacing.x = 8.0;
 
                     let cancel_resp = ui.add(
-                        StyledButton::new(tokens, "Cancel", ButtonTone::Secondary)
+                        StyledButton::new(tokens, cancel_label, ButtonTone::Secondary)
                             .font_size(12.5)
                             .corner_radius(8)
                             .min_size(egui::vec2(84.0, 30.0)),
@@ -251,7 +275,7 @@ pub fn render_confirm_delete_modal(
                     let confirm_resp = ui.add(
                         StyledButton::new(
                             tokens,
-                            "Delete",
+                            confirm_label,
                             ButtonTone::SolidAccent(tokens.accent_coral),
                         )
                         .font_size(12.5)
@@ -321,5 +345,63 @@ pub fn summarize_item_preview(raw: &str, max_chars: usize) -> String {
         format!("{head}…")
     } else {
         head
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_request_labels_default_and_custom() {
+        let req = DeleteRequest::new(
+            DeleteTarget::Mission {
+                mission_id: Uuid::new_v4(),
+            },
+            "Delete mission?",
+            "Mission title",
+            "This cannot be undone.",
+        );
+        assert_eq!(req.cancel_label, None);
+        assert_eq!(req.confirm_label, None);
+
+        let req = req
+            .with_cancel_label("Keep Worktree")
+            .with_confirm_label("Force Remove");
+        assert_eq!(req.cancel_label.as_deref(), Some("Keep Worktree"));
+        assert_eq!(req.confirm_label.as_deref(), Some("Force Remove"));
+        assert_eq!(req.title, "Delete mission?");
+        assert_eq!(req.item_label, "Mission title");
+    }
+
+    #[test]
+    fn worktree_cleanup_target_keeps_paths_and_branch() {
+        let req = DeleteRequest::new(
+            DeleteTarget::WorktreeCleanup {
+                mission_id: Uuid::new_v4(),
+                main_repo_root: std::path::PathBuf::from("/tmp/repo"),
+                worktree_path: std::path::PathBuf::from("/tmp/repo-worktrees/feat-x"),
+                branch: "feat/x".to_string(),
+            },
+            "Clean up worktree?",
+            "feat/x",
+            "Force-removes the worktree.",
+        );
+        match req.target {
+            DeleteTarget::WorktreeCleanup {
+                main_repo_root,
+                worktree_path,
+                branch,
+                ..
+            } => {
+                assert_eq!(main_repo_root, std::path::PathBuf::from("/tmp/repo"));
+                assert_eq!(
+                    worktree_path,
+                    std::path::PathBuf::from("/tmp/repo-worktrees/feat-x")
+                );
+                assert_eq!(branch, "feat/x");
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
     }
 }
