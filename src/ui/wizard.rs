@@ -1334,7 +1334,7 @@ fn render_open_in_menu(
         return;
     }
 
-    let menu_width = if state.open_in_manage_open { 316.0 } else { 256.0 };
+    let menu_width = if state.open_in_manage_open { 324.0 } else { 276.0 };
     let screen = ctx.content_rect();
     let anchor = state
         .open_in_menu_anchor
@@ -1367,25 +1367,13 @@ fn render_open_in_menu(
                     let inner_w = menu_width - 16.0;
                     ui.set_width(inner_w);
 
-                    // Header: target checkout badge + Configure toggle
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (kind_badge, kind_col) = if launch_ctx.is_linked_worktree {
-                            ("WT", tokens.accent_mint)
-                        } else {
-                            ("MAIN", tokens.accent_sky)
-                        };
-                        badge_pill(ui, kind_badge, kind_col);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(launch_ctx.worktree_label())
-                                    .size(11.5)
-                                    .family(super::theme::semibold_family())
-                                    .color(tokens.text_primary),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Header: reserve right side for Configure/Done first so long branch names
+                    // truncate cleanly instead of overlapping the button.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(inner_w, 24.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             let cfg_label = if state.open_in_manage_open {
                                 "Done"
                             } else {
@@ -1396,14 +1384,38 @@ fn render_open_in_menu(
                                     StyledButton::new(tokens, cfg_label, ButtonTone::Ghost)
                                         .font_size(11.0)
                                         .corner_radius(6)
-                                        .min_size(egui::vec2(52.0, 22.0)),
+                                        .min_size(egui::vec2(58.0, 22.0)),
                                 )
                                 .clicked()
                             {
                                 state.open_in_manage_open = !state.open_in_manage_open;
                             }
-                        });
-                    });
+
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (kind_badge, kind_col) = if launch_ctx.is_linked_worktree {
+                                        ("WT", tokens.accent_mint)
+                                    } else {
+                                        ("MAIN", tokens.accent_sky)
+                                    };
+                                    badge_pill(ui, kind_badge, kind_col);
+                                    let branch_label = launch_ctx.worktree_label();
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&branch_label)
+                                                .size(11.5)
+                                                .family(super::theme::semibold_family())
+                                                .color(tokens.text_primary),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(branch_label);
+                                },
+                            );
+                        },
+                    );
 
                     ui.add_space(6.0);
                     let (sep_rect, _) =
