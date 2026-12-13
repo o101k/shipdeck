@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::model::{Mission, OpenTarget, OpenTargetKind, Playbook, RepoProfile};
-use crate::repo_inspect::paths_match;
+use crate::repo_inspect::{GitWorkspaceInfo, paths_match};
 
 /// Resolved checkout context for launching an external app on a mission's workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,18 @@ impl WorktreeLaunchContext {
         repos: &[RepoProfile],
         playbooks: &[Playbook],
     ) -> Option<Self> {
+        Self::from_mission_with_git(mission, repos, playbooks, None)
+    }
+
+    /// Builds a launch context using live `GitWorkspaceInfo` when available so the displayed
+    /// branch always reflects the selected worktree branch (or the main repo's current checkout
+    /// branch) rather than a stale `mission.branch` field.
+    pub fn from_mission_with_git(
+        mission: &Mission,
+        repos: &[RepoProfile],
+        playbooks: &[Playbook],
+        git_info: Option<&GitWorkspaceInfo>,
+    ) -> Option<Self> {
         let (target_path, main_repo_root, is_linked_worktree) = match (
             mission.worktree_path.as_ref(),
             mission.attached_repo_path.as_ref(),
@@ -45,6 +57,15 @@ impl WorktreeLaunchContext {
             (None, Some(root)) => (root.clone(), root.clone(), false),
             (None, None) => return None,
         };
+
+        let live_branch = git_info
+            .and_then(|info| {
+                let idx = info.selected_checkout_index(mission)?;
+                info.worktrees.get(idx).map(|wt| wt.branch_label())
+            })
+            .filter(|b| !b.trim().is_empty());
+
+        let branch = live_branch.unwrap_or_else(|| mission.branch.trim().to_string());
 
         let repo_name = mission
             .attached_repo_display_name()
@@ -72,15 +93,18 @@ impl WorktreeLaunchContext {
             target_path,
             main_repo_root,
             repo_name,
-            branch: mission.branch.trim().to_string(),
+            branch,
             mission_title,
             is_linked_worktree,
         })
     }
 
-    /// Short name of the target worktree (directory name on disk), falling back to branch or title.
+    /// Selected worktree branch name, or the main repo's current checkout branch
+    /// (falling back to the checkout directory name only for non-git folders).
     pub fn worktree_label(&self) -> String {
-        if let Some(name) = self
+        if !self.branch.is_empty() {
+            self.branch.clone()
+        } else if let Some(name) = self
             .target_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -88,8 +112,6 @@ impl WorktreeLaunchContext {
             .filter(|s| !s.is_empty())
         {
             name.to_string()
-        } else if !self.branch.is_empty() {
-            self.branch.clone()
         } else {
             self.mission_title.clone()
         }
@@ -680,7 +702,7 @@ mod tests {
             PathBuf::from("/work/shipdeck-worktrees/feat-x")
         );
         assert_eq!(wt_ctx.main_repo_root, PathBuf::from("/work/shipdeck"));
-        assert_eq!(wt_ctx.worktree_label(), "feat-x");
+        assert_eq!(wt_ctx.worktree_label(), "feat/x");
     }
 
     #[test]

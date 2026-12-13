@@ -895,10 +895,27 @@ pub fn render_wizard(
         .map(|(badge, label)| format!("{badge}: {label}"));
     let active_pr_status = data.missions[m_idx].status;
     let active_pr_pass = data.missions[m_idx].effective_pass_number();
-    let launch_ctx = WorktreeLaunchContext::from_mission(
+    let cached_git_info = data.missions[m_idx]
+        .attached_repo_path
+        .as_deref()
+        .and_then(|attached_path| {
+            let matches_cache = state
+                .attached_git_cache_key
+                .as_ref()
+                .is_some_and(|(cached_id, cached_path)| {
+                    *cached_id == mission_id && paths_match(cached_path, attached_path)
+                });
+            if matches_cache {
+                state.attached_git_cache.as_ref().and_then(|res| res.as_ref().ok())
+            } else {
+                None
+            }
+        });
+    let launch_ctx = WorktreeLaunchContext::from_mission_with_git(
         &data.missions[m_idx],
         &data.repos,
         &data.playbooks,
+        cached_git_info,
     );
     let step3_lock_reason = step2_lock_reason(
         &data.missions[m_idx],
