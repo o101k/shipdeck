@@ -628,7 +628,9 @@ fn playbooks_guardrails_fresh_review_report_and_repo_lesson_flow() {
     harness.run();
     let compiled = harness.state().compiled_selected().expect("compiled prompt");
     assert!(compiled.mission_md.contains("Fresh-Context Review"));
-    assert!(compiled.mission_md.contains("--finding"));
+    assert!(compiled.mission_md.contains("report-inbox"));
+    assert!(compiled.mission_md.contains("[[findings]]"));
+    assert!(!compiled.mission_md.contains("shipdeck report --mission"));
 }
 
 #[test]

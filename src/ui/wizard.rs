@@ -4399,10 +4399,10 @@ fn render_step3_copy(
                 let report_cb = ui
                     .checkbox(
                         &mut mission.include_report_instructions,
-                        "Include report-back CLI",
+                        "Include report-back",
                     )
                     .on_hover_text(
-                        "Adds a `shipdeck report` command so the agent can send structured verdicts, findings, or task/environment blockers back to ShipDeck.",
+                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with structured verdicts, findings, or blockers.",
                     );
                 enhance_checkbox_focus(ui, &report_cb, tokens);
                 if report_cb.changed() {

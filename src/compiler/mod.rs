@@ -29,6 +29,7 @@ pub fn compile_mission(
     playbook: Option<&Playbook>,
     chips_catalog: &[FocusChip],
     missions_dir: &Path,
+    report_inbox_dir: &Path,
     now: Timestamp,
 ) -> CompiledMission {
     let fallback_catalog;
@@ -48,7 +49,13 @@ pub fn compile_mission(
     let filename = mission_filename(mission, repo, now);
     let mission_file_path = missions_dir.join(filename);
 
-    let mission_md = mission_md::render_mission_markdown(mission, repo, playbook, &active_chips);
+    let mission_md = mission_md::render_mission_markdown(
+        mission,
+        repo,
+        playbook,
+        &active_chips,
+        report_inbox_dir,
+    );
     let one_liner =
         one_liner::render_one_liner(mission, repo, playbook, &active_chips, &mission_file_path);
     let full_prompt = full_prompt::render_full_prompt(

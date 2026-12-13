@@ -285,12 +285,14 @@ impl ShipDeckApp {
         let repo = mission.resolve_repo(&self.data.repos);
         let playbook = mission.resolve_playbook(&self.data.playbooks);
         let missions_dir = self.storage.missions_dir(&self.data.settings);
+        let report_inbox_dir = self.storage.report_inbox_dir();
         Some(compile_mission(
             mission,
             repo,
             playbook,
             &self.chips_catalog,
             &missions_dir,
+            &report_inbox_dir,
             Timestamp::now(),
         ))
     }
