@@ -1318,9 +1318,13 @@ fn render_stepper_bar(
                                                     tokens.accent_primary,
                                                 );
                                             }
+                                            let pill_text = launch_ctx
+                                                .map(WorktreeLaunchContext::worktree_label)
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or_else(|| pr_title.to_string());
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(pr_title)
+                                                    RichText::new(&pill_text)
                                                         .size(11.5)
                                                         .family(super::theme::semibold_family())
                                                         .color(tokens.text_primary),
@@ -1411,22 +1415,14 @@ fn render_open_in_menu(
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let (kind_badge, kind_col) = if launch_ctx.is_linked_worktree {
-                                        ("WT", tokens.accent_mint)
-                                    } else {
-                                        ("MAIN", tokens.accent_sky)
-                                    };
-                                    badge_pill(ui, kind_badge, kind_col);
-                                    let wt_name = launch_ctx.worktree_label();
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&wt_name)
+                                            RichText::new("Open in")
                                                 .size(11.5)
                                                 .family(super::theme::semibold_family())
-                                                .color(tokens.text_primary),
+                                                .color(tokens.text_secondary),
                                         )
-                                        .truncate(),
+                                        .selectable(false),
                                     );
                                 },
                             );
