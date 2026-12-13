@@ -1486,6 +1486,7 @@ fn render_open_in_menu(
                     } else {
                         // Inline launcher target configurator
                         let mut remove_idx: Option<usize> = None;
+                        let target_count = open_targets.len();
                         for (idx, target) in open_targets.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1535,7 +1536,7 @@ fn render_open_in_menu(
                                     );
                                 }
                             });
-                            if idx + 1 < open_targets.len() {
+                            if idx + 1 < target_count {
                                 ui.add_space(4.0);
                             }
                         }
