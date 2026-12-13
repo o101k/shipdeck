@@ -13,8 +13,8 @@ use crate::model::{
     OpenTarget, OpenTargetKind, OutputTab, Playbook, RepoProfile, ReportVerdict,
 };
 use crate::open_in::{
-    LaunchOutcome, WorktreeLaunchContext, launch_open_target, parse_args_template,
-    shell_cd_command,
+    LaunchOutcome, WorktreeLaunchContext, is_open_target_available, launch_open_target,
+    parse_args_template, shell_cd_command,
 };
 use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
 use crate::report_cli::parse_finding_spec;
@@ -200,6 +200,7 @@ pub struct WizardState {
     open_in_draft_label: String,
     open_in_draft_program: String,
     open_in_draft_args: String,
+    open_in_availability: Vec<(String, bool)>,
     open_in_rx: Option<Receiver<Result<LaunchOutcome, String>>>,
     open_in_busy_label: Option<String>,
     last_rendered_step: Option<WizardStep>,
@@ -247,6 +248,21 @@ impl WizardState {
         self.open_in_menu_anchor = None;
         self.open_in_menu_opened_this_frame = false;
         self.open_in_manage_open = false;
+    }
+
+    fn refresh_open_in_availability(&mut self, targets: &[OpenTarget]) {
+        self.open_in_availability = targets
+            .iter()
+            .map(|t| (t.id.clone(), is_open_target_available(t)))
+            .collect();
+    }
+
+    fn is_target_cached_available(&self, target: &OpenTarget) -> bool {
+        self.open_in_availability
+            .iter()
+            .find(|(id, _)| id == &target.id)
+            .map(|(_, avail)| *avail)
+            .unwrap_or(false)
     }
 
     /// Launches the given `OpenTarget` against `launch_ctx` on a background thread.
@@ -910,6 +926,9 @@ pub fn render_wizard(
     );
     if state.open_in_menu_open {
         if let Some(ref ctx) = launch_ctx {
+            if state.open_in_menu_opened_this_frame {
+                state.refresh_open_in_availability(&data.settings.open_targets);
+            }
             render_open_in_menu(
                 ui.ctx(),
                 tokens,
@@ -1396,20 +1415,22 @@ fn render_open_in_menu(
                     ui.add_space(6.0);
 
                     if !state.open_in_manage_open {
-                        let enabled_targets: Vec<OpenTarget> = open_targets
+                        let available_targets: Vec<OpenTarget> = open_targets
                             .iter()
-                            .filter(|t| t.enabled)
+                            .filter(|t| t.enabled && state.is_target_cached_available(t))
                             .cloned()
                             .collect();
 
-                        if enabled_targets.is_empty() {
+                        if available_targets.is_empty() {
                             ui.label(
-                                RichText::new("No launchers enabled. Click Configure to add one.")
-                                    .size(11.5)
-                                    .color(tokens.text_muted),
+                                RichText::new(
+                                    "No installed launchers detected. Click Configure to inspect or add one.",
+                                )
+                                .size(11.5)
+                                .color(tokens.text_muted),
                             );
                         } else {
-                            for (idx, target) in enabled_targets.iter().enumerate() {
+                            for (idx, target) in available_targets.iter().enumerate() {
                                 let accent = match target.kind {
                                     OpenTargetKind::T3Code => tokens.accent_primary,
                                     OpenTargetKind::Herdr => tokens.accent_mint,
@@ -1457,7 +1478,7 @@ fn render_open_in_menu(
                                 if row_resp.clicked() {
                                     chosen_target = Some(target.clone());
                                 }
-                                if idx + 1 < enabled_targets.len() {
+                                if idx + 1 < available_targets.len() {
                                     ui.add_space(2.0);
                                 }
                             }
@@ -1488,6 +1509,7 @@ fn render_open_in_menu(
                         let mut remove_idx: Option<usize> = None;
                         let target_count = open_targets.len();
                         for (idx, target) in open_targets.iter_mut().enumerate() {
+                            let is_installed = state.is_target_cached_available(target);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let cb = ui.checkbox(&mut target.enabled, "");
@@ -1497,12 +1519,18 @@ fn render_open_in_menu(
                                 }
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.label(
-                                        RichText::new(&target.label)
-                                            .size(12.0)
-                                            .family(super::theme::semibold_family())
-                                            .color(tokens.text_primary),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        ui.label(
+                                            RichText::new(&target.label)
+                                                .size(12.0)
+                                                .family(super::theme::semibold_family())
+                                                .color(tokens.text_primary),
+                                        );
+                                        if !is_installed {
+                                            badge_pill(ui, "Not found", tokens.accent_amber);
+                                        }
+                                    });
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(target.subtitle())
@@ -1542,6 +1570,7 @@ fn render_open_in_menu(
                         }
                         if let Some(idx) = remove_idx {
                             open_targets.remove(idx);
+                            state.refresh_open_in_availability(open_targets);
                             actions.dirty = true;
                         }
 
@@ -1624,6 +1653,7 @@ fn render_open_in_menu(
                                 kind: OpenTargetKind::CustomCommand { program, args },
                                 enabled: true,
                             });
+                            state.refresh_open_in_availability(open_targets);
                             state.open_in_draft_label.clear();
                             state.open_in_draft_program.clear();
                             state.open_in_draft_args.clear();

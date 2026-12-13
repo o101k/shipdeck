@@ -103,6 +103,27 @@ pub struct LaunchOutcome {
     pub message: String,
 }
 
+/// Returns `true` when the backing CLI/binary for `target` is installed on this machine.
+///
+/// For `CustomCommand` targets whose program contains a `{{...}}` template placeholder,
+/// returns `true` since the executable path is only known at launch time.
+pub fn is_open_target_available(target: &OpenTarget) -> bool {
+    match &target.kind {
+        OpenTargetKind::T3Code => resolve_cli_binary("t3").is_some(),
+        OpenTargetKind::Herdr => resolve_cli_binary("herdr").is_some(),
+        OpenTargetKind::CustomCommand { program, .. } => {
+            let trimmed = program.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if trimmed.contains("{{") {
+                return true;
+            }
+            resolve_cli_binary(trimmed).is_some()
+        }
+    }
+}
+
 /// Runs the selected `OpenTarget` against `ctx`.
 ///
 /// Intended to be invoked on a background thread so UI frames stay responsive.
@@ -724,5 +745,53 @@ mod tests {
         let serialized = toml::to_string(&updated).expect("serialize settings");
         let reloaded: AppSettings = toml::from_str(&serialized).expect("reload settings");
         assert_eq!(reloaded.open_targets, updated.open_targets);
+    }
+
+    #[test]
+    fn is_open_target_available_checks_binary_existence() {
+        use crate::model::{OpenTarget, OpenTargetKind};
+
+        let missing = OpenTarget {
+            id: "missing".to_string(),
+            label: "Missing".to_string(),
+            kind: OpenTargetKind::CustomCommand {
+                program: "shipdeck-nonexistent-binary-9f8e7d6c".to_string(),
+                args: Vec::new(),
+            },
+            enabled: true,
+        };
+        assert!(!is_open_target_available(&missing));
+
+        let templated = OpenTarget {
+            id: "templated".to_string(),
+            label: "Templated".to_string(),
+            kind: OpenTargetKind::CustomCommand {
+                program: "{{repo_root}}/scripts/open.sh".to_string(),
+                args: Vec::new(),
+            },
+            enabled: true,
+        };
+        assert!(is_open_target_available(&templated));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "shipdeck-open-in-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let fake_bin = temp_dir.join("fake-editor");
+        std::fs::write(&fake_bin, "#!/bin/sh\n").expect("write fake bin");
+
+        let present = OpenTarget {
+            id: "present".to_string(),
+            label: "Fake Editor".to_string(),
+            kind: OpenTargetKind::CustomCommand {
+                program: fake_bin.display().to_string(),
+                args: Vec::new(),
+            },
+            enabled: true,
+        };
+        assert!(is_open_target_available(&present));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

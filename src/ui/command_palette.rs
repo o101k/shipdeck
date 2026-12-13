@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::fuzzy::fuzzy_match;
 use crate::model::MissionStatus;
+use crate::open_in::is_open_target_available;
 use crate::storage::AppData;
 
 use super::motion::{
@@ -61,6 +62,8 @@ pub struct CommandPaletteState {
     open_generation: u64,
     last_query_for_anim: String,
     restore_focus_id: Option<egui::Id>,
+    available_open_targets_gen: u64,
+    available_open_target_ids: Vec<String>,
 }
 
 impl CommandPaletteState {
@@ -100,7 +103,18 @@ pub fn render_command_palette(
         return None;
     }
 
-    let entries = build_entries(data);
+    if state.available_open_targets_gen != state.open_generation {
+        state.available_open_target_ids = data
+            .settings
+            .open_targets
+            .iter()
+            .filter(|t| t.enabled && is_open_target_available(t))
+            .map(|t| t.id.clone())
+            .collect();
+        state.available_open_targets_gen = state.open_generation;
+    }
+
+    let entries = build_entries(data, &state.available_open_target_ids);
     let mut matched: Vec<(PaletteEntry, Vec<usize>, i32)> = entries
         .into_iter()
         .filter_map(|entry| {
@@ -483,7 +497,7 @@ fn highlighted_layout_job(
     job
 }
 
-fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
+fn build_entries(data: &AppData, available_open_target_ids: &[String]) -> Vec<PaletteEntry> {
     let mut out = vec![
         PaletteEntry {
             category: "APP",
@@ -599,7 +613,12 @@ fn build_entries(data: &AppData) -> Vec<PaletteEntry> {
         && let Some(mission) = data.missions.iter().find(|m| m.id == selected_id)
         && (mission.worktree_path.is_some() || mission.attached_repo_path.is_some())
     {
-        for target in data.settings.open_targets.iter().filter(|t| t.enabled) {
+        for target in data
+            .settings
+            .open_targets
+            .iter()
+            .filter(|t| t.enabled && available_open_target_ids.contains(&t.id))
+        {
             out.push(PaletteEntry {
                 category: "OPEN",
                 title: format!("Open Worktree in {}", target.label),
