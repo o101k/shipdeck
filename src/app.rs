@@ -2717,6 +2717,10 @@ mod tests {
 
     #[test]
     fn done_with_linked_worktree_opens_cleanup_modal() {
+        use crate::model::{Mission, MissionStatus, ThemeMode};
+        use crate::ui::confirm_modal::DeleteTarget;
+        use crate::ui::theme::ThemeTokens;
+
         let tmp = TempDir::new("worktree_cleanup");
         let storage = StorageManager::with_root(&tmp.0);
         let mut app = ShipDeckApp::new(storage);
