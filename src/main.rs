@@ -41,6 +41,14 @@ fn main() -> eframe::Result<()> {
                 }
                 process::exit(0);
             }
+            "-V" | "--version" => {
+                println!("{}", shipdeck::updater::format_version_string());
+                process::exit(0);
+            }
+            "--build-info" => {
+                print!("{}", shipdeck::updater::format_build_info_toml());
+                process::exit(0);
+            }
             "-h" | "--help" => {
                 print_gui_usage();
                 process::exit(0);
@@ -170,6 +178,7 @@ fn print_gui_usage() {
          Options:\n\
          \x20 -d, --data-dir <PATH>   Override ShipDeck data directory\n\
          {fresh_line}\
+         \x20 -V, --version           Show ShipDeck version and commit\n\
          \x20 -h, --help              Show this help message\n\
          \n\
          Environment:\n\

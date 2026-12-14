@@ -5,6 +5,7 @@ use egui::{
 
 use crate::app::ActiveApp;
 use crate::model::ThemeMode;
+use crate::updater::UpdateCandidate;
 
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_color, anim_f32,
@@ -23,6 +24,7 @@ pub struct TopBarActions {
     pub toggle_sprint: bool,
     pub cycle_sprint_duration: bool,
     pub reset_sprint: bool,
+    pub apply_update: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -35,6 +37,7 @@ pub fn render_top_bar(
     sprint_running: bool,
     sprint_session_active: bool,
     sprint_minutes: u16,
+    available_update: Option<&UpdateCandidate>,
 ) -> TopBarActions {
     let mut actions = TopBarActions {
         switch_app: None,
@@ -42,6 +45,7 @@ pub fn render_top_bar(
         toggle_sprint: false,
         cycle_sprint_duration: false,
         reset_sprint: false,
+        apply_update: false,
     };
 
     let panel_resp = Panel::top("shipdeck_top_bar")
@@ -188,9 +192,54 @@ pub fn render_top_bar(
                     });
 
                 // Right cluster in natural left-to-right visual & Tab order:
-                // 1. Focus Sprint Timer -> 2. Theme Toggle
+                // 0. Update Ready (when detected) -> 1. Focus Sprint Timer -> 2. Theme Toggle
                 right_aligned_horizontal(ui, "top_bar_right_cluster", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
+
+                    if let Some(update) = available_update {
+                        let accent = tokens.accent_mint;
+                        Frame::new()
+                            .fill(color_with_alpha(accent, if tokens.is_dark { 30 } else { 22 }))
+                            .stroke(Stroke::new(1.1, color_with_alpha(accent, 150)))
+                            .corner_radius(CornerRadius::same(16))
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(7.0, 7.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_pulsing_status_dot(
+                                        ui,
+                                        dot_rect.center(),
+                                        3.0,
+                                        accent,
+                                        false,
+                                    );
+                                    if ui
+                                        .add(
+                                            StyledButton::new(
+                                                tokens,
+                                                update.button_label(),
+                                                ButtonTone::Ghost,
+                                            )
+                                            .font_size(11.5)
+                                            .strong()
+                                            .text_color(accent)
+                                            .selected_accent(accent)
+                                            .corner_radius(10)
+                                            .padding(egui::vec2(6.0, 3.0))
+                                            .accessible_label("Restart to update ShipDeck"),
+                                        )
+                                        .on_hover_text(update.hover_summary())
+                                        .clicked()
+                                    {
+                                        actions.apply_update = true;
+                                    }
+                                });
+                            });
+                    }
 
                     // 1. Focus Sprint Timer Pill (Focus/Pause -> Duration -> Reset)
                     let mins = sprint_remaining_secs / 60;

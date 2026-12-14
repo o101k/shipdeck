@@ -12,6 +12,7 @@ pub mod report_cli;
 pub mod snooze;
 pub mod storage;
 pub mod ui;
+pub mod updater;
 pub mod worktree;
 
 pub use app::{ActiveApp, ShipDeckApp};

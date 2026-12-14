@@ -1,10 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+INSTALL=0
+for arg in "$@"; do
+    case "${arg}" in
+        --install)
+            INSTALL=1
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--install]"
+            echo "  --install   Install dist/ShipDeck.app into /Applications/ShipDeck.app"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: ${arg}" >&2
+            exit 1
+            ;;
+    esac
+done
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="ShipDeck"
-APP_BUNDLE="${ROOT_DIR}/dist/${APP_NAME}.app"
-CONTENTS_DIR="${APP_BUNDLE}/Contents"
+DIST_DIR="${ROOT_DIR}/dist"
+APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
+STAGING_BUNDLE="${DIST_DIR}/.${APP_NAME}.app.staging"
+CONTENTS_DIR="${STAGING_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
@@ -14,13 +34,19 @@ echo "==> Building release binary..."
 cargo build --release
 
 echo "==> Assembling ${APP_BUNDLE}..."
-rm -rf "${APP_BUNDLE}"
+mkdir -p "${DIST_DIR}"
+rm -rf "${STAGING_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${ROOT_DIR}/target/release/shipdeck" "${MACOS_DIR}/shipdeck"
 chmod +x "${MACOS_DIR}/shipdeck"
 
-cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
+BUILD_INFO="$("${MACOS_DIR}/shipdeck" --build-info)"
+APP_VERSION="$(printf '%s\n' "${BUILD_INFO}" | sed -n 's/^version = "\(.*\)"$/\1/p')"
+APP_VERSION="${APP_VERSION:-0.1.0}"
+BUILT_AT="$(date +%s)"
+
+cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,9 +60,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key>
     <string>shipdeck</string>
     <key>CFBundleVersion</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -49,8 +75,13 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+{
+    printf '%s\n' "${BUILD_INFO}"
+    printf 'built_at = %s\n' "${BUILT_AT}"
+} > "${RESOURCES_DIR}/update-manifest.toml"
+
 TMP_ICON_DIR="$(mktemp -d)"
-trap 'rm -rf "${TMP_ICON_DIR}"' EXIT
+trap 'rm -rf "${TMP_ICON_DIR}" "${STAGING_BUNDLE}"' EXIT
 
 PPM_PATH="${TMP_ICON_DIR}/AppIcon.ppm"
 "${MACOS_DIR}/shipdeck" --export-icon "${PPM_PATH}"
@@ -74,10 +105,32 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns"
 
     echo "==> Ad-hoc signing ${APP_BUNDLE}..."
-    codesign --force --deep --sign - "${APP_BUNDLE}"
+    codesign --force --deep --sign - "${STAGING_BUNDLE}"
 else
     echo "==> Non-macOS host detected; copying AppIcon.ppm into Resources (run on macOS for .icns + codesign)."
     cp "${PPM_PATH}" "${RESOURCES_DIR}/AppIcon.ppm"
 fi
 
-echo "==> Done: ${APP_BUNDLE}"
+rm -rf "${APP_BUNDLE}"
+mv "${STAGING_BUNDLE}" "${APP_BUNDLE}"
+echo "==> Done: ${APP_BUNDLE} (v${APP_VERSION})"
+
+if [[ "${INSTALL}" -eq 1 ]]; then
+    TARGET_APP="/Applications/${APP_NAME}.app"
+    echo "==> Installing to ${TARGET_APP}..."
+    TMP_TARGET="${TARGET_APP}.updating"
+    BAK_TARGET="${TARGET_APP}.previous"
+    rm -rf "${TMP_TARGET}" "${BAK_TARGET}"
+    ditto "${APP_BUNDLE}" "${TMP_TARGET}"
+    if [[ -e "${TARGET_APP}" ]]; then
+        mv "${TARGET_APP}" "${BAK_TARGET}"
+    fi
+    if mv "${TMP_TARGET}" "${TARGET_APP}"; then
+        rm -rf "${BAK_TARGET}"
+        echo "==> Installed: ${TARGET_APP}"
+    else
+        [[ -e "${BAK_TARGET}" ]] && mv "${BAK_TARGET}" "${TARGET_APP}"
+        echo "Failed to install ${TARGET_APP}" >&2
+        exit 1
+    fi
+fi

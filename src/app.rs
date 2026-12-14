@@ -52,6 +52,7 @@ use crate::ui::widgets::{
 use crate::ui::wizard::{
     WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
 };
+use crate::updater::{UpdateMonitor, spawn_update_and_restart};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveApp {
@@ -114,6 +115,7 @@ pub struct ShipDeckApp {
     sprint_remaining: Duration,
     sprint_last_tick: Instant,
     focus_menu_bar: Box<dyn FocusMenuBar>,
+    pub update_monitor: UpdateMonitor,
 }
 
 impl ShipDeckApp {
@@ -224,6 +226,7 @@ impl ShipDeckApp {
             sprint_remaining: Duration::from_secs(u64::from(sprint_mins) * 60),
             sprint_last_tick: Instant::now(),
             focus_menu_bar: Box::new(NoopFocusMenuBar),
+            update_monitor: UpdateMonitor::for_current_process(),
         }
     }
 
@@ -259,6 +262,13 @@ impl ShipDeckApp {
         self.sync_focus_menu_bar();
         if self.sprint_running {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if let Some(toast) = self.update_monitor.poll_if_due() {
+            self.feedback.push_toast(toast, tokens.accent_mint);
+            ctx.request_repaint();
+        }
+        if self.update_monitor.is_enabled() {
+            ctx.request_repaint_after(Duration::from_secs(5));
         }
         self.request_repaint_for_next_snooze(ctx);
     }
@@ -402,6 +412,9 @@ impl ShipDeckApp {
         };
 
         self.poll_external_mission_changes(&tokens);
+        if let Some(toast) = self.update_monitor.poll_if_due() {
+            self.feedback.push_toast(toast, tokens.accent_mint);
+        }
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
             self.feedback.push_toast(msg, col);
         }
@@ -455,8 +468,9 @@ impl ShipDeckApp {
             self.sprint_running,
             self.sprint_session_active,
             self.data.settings.default_sprint_minutes,
+            self.update_monitor.available(),
         );
-        self.apply_top_bar_actions(top_actions);
+        self.apply_top_bar_actions(&ctx, top_actions, &tokens);
 
         let rail_shape_start = paint_index(&ctx, page_layer_id);
 
@@ -844,9 +858,13 @@ impl ShipDeckApp {
 
         let central_shape_end = paint_index(&ctx, page_layer_id);
 
-        if let Some(palette_action) =
-            render_command_palette(&ctx, &tokens, &mut self.command_palette, &self.data)
-        {
+        if let Some(palette_action) = render_command_palette(
+            &ctx,
+            &tokens,
+            &mut self.command_palette,
+            &self.data,
+            self.update_monitor.available(),
+        ) {
             self.apply_palette_action(&ctx, palette_action, &tokens);
         }
 
@@ -1008,7 +1026,12 @@ impl ShipDeckApp {
         self.main_view = MainView::Wizard(step);
     }
 
-    fn apply_top_bar_actions(&mut self, actions: crate::ui::top_bar::TopBarActions) {
+    fn apply_top_bar_actions(
+        &mut self,
+        ctx: &egui::Context,
+        actions: crate::ui::top_bar::TopBarActions,
+        tokens: &ThemeTokens,
+    ) {
         if let Some(target_app) = actions.switch_app {
             self.active_app = target_app;
         }
@@ -1024,6 +1047,25 @@ impl ShipDeckApp {
         }
         if actions.reset_sprint {
             self.reset_sprint();
+        }
+        if actions.apply_update {
+            self.trigger_update_and_restart(ctx, tokens);
+        }
+    }
+
+    fn trigger_update_and_restart(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        let Some(candidate) = self.update_monitor.available().cloned() else {
+            return;
+        };
+        self.persist_now(tokens);
+        match spawn_update_and_restart(&candidate) {
+            Ok(()) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.feedback
+                    .push_toast(format!("Update failed: {err}"), tokens.accent_coral);
+            }
         }
     }
 
@@ -2194,6 +2236,9 @@ impl ShipDeckApp {
                         );
                     }
                 }
+            }
+            PaletteAction::ApplyUpdate => {
+                self.trigger_update_and_restart(ctx, tokens);
             }
         }
 

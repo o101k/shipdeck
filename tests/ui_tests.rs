@@ -1075,3 +1075,40 @@ fn command_palette_find_in_page_action_opens_the_find_bar() {
             .memory(|m| m.has_focus(shipdeck::ui::find_in_page::find_input_id()))
     );
 }
+
+#[test]
+fn top_bar_and_command_palette_surface_available_update() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step1Repo));
+    harness.step();
+
+    // No update button when no update is available.
+    assert!(harness.query_by_label("Restart to update ShipDeck").is_none());
+
+    harness.state_mut().update_monitor.set_available(Some(
+        shipdeck::updater::UpdateCandidate {
+            new_version: "0.2.0".into(),
+            new_git_sha: "abc1234".into(),
+            current_version: "0.1.0".into(),
+            current_git_sha: "0000000".into(),
+            reason: shipdeck::updater::UpdateReason::NewVersion,
+            strategy: shipdeck::updater::UpdateStrategy::RelaunchAppBundle {
+                bundle_path: temp.0.join("ShipDeck.app"),
+            },
+        },
+    ));
+    harness.step();
+
+    assert!(harness.query_by_label("Restart to update ShipDeck").is_some());
+
+    // Command palette also offers the restart-to-update action.
+    harness.state_mut().command_palette.open();
+    harness.state_mut().command_palette.query = "Restart to Update".into();
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label("Restart to Update ShipDeck")
+            .next()
+            .is_some()
+    );
+}
