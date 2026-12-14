@@ -1137,6 +1137,7 @@ fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
     data.missions.push(series_p1);
     data.missions.push(series_p2);
 
+    let selected_id = data.missions[0].id;
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
 
@@ -1153,17 +1154,40 @@ fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
     assert!(harness.query_by_label("Mission actions: Series mission — Pass 1").is_some());
     assert!(harness.query_by_label("Mission actions: Series mission — Pass 2").is_some());
 
-    // Clicking the action menu on an unselected mission opens its popup.
+    // Clicking the action menu -> Rename on an unselected mission starts renaming
+    // without changing the currently selected mission.
     harness.get_by_label("Mission actions: Unselected mission").click();
     harness.run();
     assert!(harness.query_by_label("Mark Done").is_some());
+    harness.get_by_label("Rename").click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(selected_id));
+    assert_eq!(
+        harness.state().left_rail_state.renaming_mission_id,
+        Some(unselected_id)
+    );
+    harness.state_mut().left_rail_state.rename_buf = "Renamed unselected".into();
+    harness.get_by_label("Save mission name").click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(selected_id));
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == unselected_id)
+            .is_some_and(|m| m.title == "Renamed unselected")
+    );
 
-    // Clicking snooze on an unselected mission opens its menu and snoozes it.
-    harness.get_by_label("Snooze mission: Unselected mission").click();
+    // Clicking snooze on an unselected mission opens its menu and snoozes it
+    // without changing selection.
+    harness.get_by_label("Snooze mission: Renamed unselected").click();
     harness.run();
     assert!(harness.query_by_label("In 1 hour").is_some());
     harness.get_by_label("In 1 hour").click();
     harness.run_steps(2);
+    assert_eq!(harness.state().selected_mission_id, Some(selected_id));
     assert!(
         harness
             .state()

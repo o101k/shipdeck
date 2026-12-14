@@ -3239,7 +3239,6 @@ fn render_pr_actions_menu_popup(
                     SidebarFilter::Active
                 };
             }
-            actions.select_mission = Some(m.id);
             state.start_rename(m);
         }
         return;
