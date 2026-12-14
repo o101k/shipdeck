@@ -39,12 +39,14 @@ To clear local development data and start fresh:
 cargo run -- --fresh
 ```
 
-### Build a native macOS app bundle
+### Build & install a native macOS app bundle
 
 ```bash
-./scripts/bundle-macos.sh
-open dist/ShipDeck.app
+./scripts/bundle-macos.sh --install
+open /Applications/ShipDeck.app
 ```
+
+When you rebuild later with `./scripts/bundle-macos.sh`, a running ShipDeck app detects the new build/version and shows an **Update** button in the top bar (and Command Palette) to replace `/Applications/ShipDeck.app` and restart.
 
 ## Keyboard Shortcuts
 

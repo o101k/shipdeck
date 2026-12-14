@@ -8,6 +8,7 @@ use crate::fuzzy::fuzzy_match;
 use crate::model::MissionStatus;
 use crate::open_in::is_open_target_available;
 use crate::storage::AppData;
+use crate::updater::UpdateCandidate;
 
 use super::motion::{
     DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_rect, entrance_progress,
@@ -43,6 +44,7 @@ pub enum PaletteAction {
     SwitchRepo(Uuid),
     SwitchPlaybook(Uuid),
     OpenWorktreeIn(String),
+    ApplyUpdate,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +100,7 @@ pub fn render_command_palette(
     tokens: &ThemeTokens,
     state: &mut CommandPaletteState,
     data: &AppData,
+    available_update: Option<&UpdateCandidate>,
 ) -> Option<PaletteAction> {
     if !state.is_open {
         return None;
@@ -114,7 +117,7 @@ pub fn render_command_palette(
         state.available_open_targets_gen = state.open_generation;
     }
 
-    let entries = build_entries(data, &state.available_open_target_ids);
+    let entries = build_entries(data, &state.available_open_target_ids, available_update);
     let mut matched: Vec<(PaletteEntry, Vec<usize>, i32)> = entries
         .into_iter()
         .filter_map(|entry| {
@@ -497,8 +500,21 @@ fn highlighted_layout_job(
     job
 }
 
-fn build_entries(data: &AppData, available_open_target_ids: &[String]) -> Vec<PaletteEntry> {
-    let mut out = vec![
+fn build_entries(
+    data: &AppData,
+    available_open_target_ids: &[String],
+    available_update: Option<&UpdateCandidate>,
+) -> Vec<PaletteEntry> {
+    let mut out = Vec::new();
+    if let Some(update) = available_update {
+        out.push(PaletteEntry {
+            category: "UPDATE",
+            title: "Restart to Update ShipDeck".to_string(),
+            subtitle: update.button_label(),
+            action: PaletteAction::ApplyUpdate,
+        });
+    }
+    out.extend([
         PaletteEntry {
             category: "APP",
             title: "Apps".to_string(),
@@ -607,7 +623,7 @@ fn build_entries(data: &AppData, available_open_target_ids: &[String]) -> Vec<Pa
             subtitle: format!("{}", data.playbooks.len()),
             action: PaletteAction::GoToPlaybooks,
         },
-    ];
+    ]);
 
     if let Some(selected_id) = data.settings.selected_mission_id
         && let Some(mission) = data.missions.iter().find(|m| m.id == selected_id)
