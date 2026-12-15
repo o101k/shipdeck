@@ -21,6 +21,7 @@ use super::motion::{
     with_slide_fade,
 };
 use super::snooze_modal::CustomSnoozeRequest;
+use super::sortable_list::SortableList;
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, consume_escape_in_workspace,
@@ -246,6 +247,7 @@ pub struct LeftRailActions {
     pub toggle_mission_done: Option<(Uuid, egui::Pos2)>,
     pub start_next_pass: Option<Uuid>,
     pub rename_mission: Option<(Uuid, String)>,
+    pub reorder_mission_group: Option<(Uuid, Uuid, bool)>,
     pub duplicate_mission: Option<Uuid>,
     pub request_delete: Option<DeleteRequest>,
     pub snooze_mission: Option<(Uuid, Timestamp)>,
@@ -276,6 +278,7 @@ pub fn render_left_rail(
         toggle_mission_done: None,
         start_next_pass: None,
         rename_mission: None,
+        reorder_mission_group: None,
         duplicate_mission: None,
         request_delete: None,
         snooze_mission: None,
@@ -465,16 +468,10 @@ pub fn render_left_rail(
 
                             let snoozed_groups: Vec<&SidebarGroup<'_>> =
                                 if *filter == SidebarFilter::Active {
-                                    let mut groups: Vec<&SidebarGroup<'_>> = all_groups
+                                    all_groups
                                         .iter()
                                         .filter(|g| g.is_snoozed_at(now))
-                                        .collect();
-                                    groups.sort_by_key(|g| {
-                                        g.earliest_snooze_until(now)
-                                            .map(|until| until.as_second())
-                                            .unwrap_or(i64::MAX)
-                                    });
-                                    groups
+                                        .collect()
                                 } else {
                                     Vec::new()
                                 };
@@ -722,28 +719,46 @@ pub fn render_left_rail(
                                 }
                             }
 
-                            let mut sequence: Vec<Option<&SidebarGroup<'_>>> =
-                                filtered_groups.iter().map(|group| Some(*group)).collect();
+                            let mut sections: Vec<(bool, &[&SidebarGroup<'_>], (&str, u64))> =
+                                Vec::new();
+                            if !filtered_groups.is_empty() {
+                                sections.push((
+                                    false,
+                                    &filtered_groups,
+                                    ("left_rail_missions", filter_key),
+                                ));
+                            }
                             if *filter == SidebarFilter::Active && snoozed_count > 0 {
-                                sequence.push(None);
-                                if state.snoozed_section_expanded {
-                                    sequence.extend(
-                                        snoozed_groups.iter().map(|group| Some(*group)),
-                                    );
-                                }
+                                sections.push((
+                                    true,
+                                    if state.snoozed_section_expanded {
+                                        &snoozed_groups
+                                    } else {
+                                        &[]
+                                    },
+                                    ("left_rail_snoozed_missions", 0),
+                                ));
                             }
 
                             let mut card_idx = 0usize;
-                            for item in sequence {
-                                let Some(group) = item else {
+                            for (show_snoozed_header, section_groups, list_salt) in sections {
+                                if show_snoozed_header {
                                     render_snoozed_section_header(
                                         ui,
                                         tokens,
                                         state,
                                         snoozed_count,
                                     );
+                                }
+                                if section_groups.is_empty() {
                                     continue;
-                                };
+                                }
+                                let mut sortable =
+                                    SortableList::begin(ui, list_salt, section_groups.len());
+                                if sortable.is_dragging() {
+                                    state.close_all_menus();
+                                }
+                                for (list_idx, &group) in section_groups.iter().enumerate() {
                                 let is_first_card = card_idx == 0;
                                 card_idx += 1;
                                 if group.passes.len() > 1 {
@@ -752,6 +767,8 @@ pub fn render_left_rail(
                                         tokens,
                                         group,
                                         is_first_card,
+                                        list_idx,
+                                        &mut sortable,
                                         repos,
                                         playbooks,
                                         displayed_mission_id,
@@ -982,6 +999,8 @@ pub fn render_left_rail(
                                         1.0,
                                     );
 
+                                    sortable.register_item(ui, list_idx, card_rect, None);
+
                                     if esc_pressed || cancel_clicked {
                                         state.cancel_rename();
                                     } else if save_clicked || enter_pressed {
@@ -996,15 +1015,21 @@ pub fn render_left_rail(
                                     continue;
                                 }
 
+                                let mut handle_slot_rect = None;
                                 let mut menu_slot_rect = None;
                                 let mut snooze_slot_rect = None;
 
-                                // Line 1: colored status dot + wrapped full title. The
-                                // actions-menu and snooze-clock slots stay reserved on
-                                // every card (painted only when relevant) so the title
-                                // wraps at a stable width and can never run underneath
-                                // the buttons.
+                                // Line 1: drag handle + colored status dot + wrapped full title.
+                                // The handle, actions-menu, and snooze-clock slots stay reserved
+                                // on every card so the title wraps at a stable width and can
+                                // never run underneath the controls.
                                 prepared.content_ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let (handle_slot, _) = ui.allocate_exact_size(
+                                        egui::vec2(14.0, 18.0),
+                                        Sense::hover(),
+                                    );
+                                    handle_slot_rect = Some(handle_slot);
                                     let (dot_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(8.0, 16.0),
                                         Sense::hover(),
@@ -1184,7 +1209,8 @@ pub fn render_left_rail(
 
                                 let outer_rect =
                                     prepared.frame.outer_rect(prepared.content_ui.min_rect());
-                                let card_resp = ui.allocate_rect(outer_rect, Sense::click());
+                                let card_resp =
+                                    ui.allocate_rect(outer_rect, Sense::click_and_drag());
                                 let hovered = card_resp.enabled() && card_resp.hovered();
                                 let pressed =
                                     card_resp.enabled() && card_resp.is_pointer_button_down_on();
@@ -1316,33 +1342,35 @@ pub fn render_left_rail(
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render inline clock + actions buttons AFTER the card interaction
-                                // via `new_child` so they sit on top in hit-testing, follow the card
-                                // cleanly in left-to-right Tab order, and do NOT rewind the cursor.
-                                // The snooze clock paints into the slot reserved in the title row,
-                                // so it never sits on top of the text.
-                                let snooze_menu_open =
-                                    state.open_snooze_menu_mission_id == Some(mission.id);
-                                let show_hover_clock = !is_selected
-                                    && !is_done
-                                    && (hovered
-                                        || ui.rect_contains_pointer(card_resp.rect)
-                                        || snooze_menu_open);
+                                // Render drag handle, inline clock, and actions buttons AFTER the
+                                // card interaction via `new_child` so they sit on top in
+                                // hit-testing, follow the card cleanly in Tab order, and do NOT
+                                // rewind the cursor.
+                                let mut handle_interacted = false;
+                                if let Some(slot) = handle_slot_rect {
+                                    let mut handle_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(slot).layout(
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::TopDown,
+                                            ),
+                                        ),
+                                    );
+                                    let handle_label =
+                                        format!("Drag to reorder mission: {title_text}");
+                                    let handle_resp = sortable.drag_handle(
+                                        &mut handle_ui,
+                                        tokens,
+                                        list_idx,
+                                        &handle_label,
+                                    );
+                                    handle_interacted = handle_resp.clicked()
+                                        || handle_resp.dragged()
+                                        || handle_resp.is_pointer_button_down_on();
+                                }
+
                                 let mut snooze_interacted = false;
                                 let mut snooze_anchor: Option<(egui::Rect, egui::Id)> = None;
-                                if let Some(slot) = snooze_slot_rect
-                                    && (is_selected || show_hover_clock)
-                                {
-                                    if show_hover_clock && ui.is_rect_visible(slot.expand(2.0)) {
-                                        ui.painter().rect_filled(
-                                            slot.expand(2.0),
-                                            CornerRadius::same(6),
-                                            color_with_alpha(
-                                                tokens.bg_surface_elevated,
-                                                if tokens.is_dark { 225 } else { 240 },
-                                            ),
-                                        );
-                                    }
+                                if let Some(slot) = snooze_slot_rect {
                                     let mut snooze_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
                                             egui::Layout::centered_and_justified(
@@ -1350,9 +1378,6 @@ pub fn render_left_rail(
                                             ),
                                         ),
                                     );
-                                    if is_selected {
-                                        snooze_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
-                                    }
                                     let (snooze_resp, snooze_id, interacted) =
                                         render_snooze_trigger(
                                             &mut snooze_ui,
@@ -1369,7 +1394,7 @@ pub fn render_left_rail(
 
                                 let mut menu_interacted = false;
                                 let mut trigger_anchor: Option<(egui::Rect, egui::Id)> = None;
-                                if is_selected && let Some(slot) = menu_slot_rect {
+                                if let Some(slot) = menu_slot_rect {
                                     let mut menu_ui = ui.new_child(
                                         egui::UiBuilder::new().max_rect(slot).layout(
                                             egui::Layout::centered_and_justified(
@@ -1377,7 +1402,6 @@ pub fn render_left_rail(
                                             ),
                                         ),
                                     );
-                                    menu_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
                                     let menu_btn_id =
                                         egui::Id::unique(("pr_actions_menu_btn", mission.id));
                                     let is_menu_open =
@@ -1467,8 +1491,19 @@ pub fn render_left_rail(
                                     }
                                 }
 
+                                let card_drag_trigger = (!menu_interacted && !snooze_interacted)
+                                    .then_some(&card_resp);
+                                sortable.register_item(
+                                    ui,
+                                    list_idx,
+                                    outer_rect,
+                                    card_drag_trigger,
+                                );
+
                                 if !menu_interacted
                                     && !snooze_interacted
+                                    && !handle_interacted
+                                    && !sortable.was_dragging()
                                     && card_resp.secondary_clicked()
                                 {
                                     if state.renaming_mission_id.is_some() {
@@ -1483,12 +1518,16 @@ pub fn render_left_rail(
                                     state.open_menu_at_cursor(mission.id, restore_id, cursor_pos);
                                 } else if !menu_interacted
                                     && !snooze_interacted
+                                    && !handle_interacted
+                                    && !sortable.was_dragging()
                                     && card_resp.double_clicked()
                                 {
                                     actions.select_mission = Some(mission.id);
                                     state.start_rename(mission);
                                 } else if !menu_interacted
                                     && !snooze_interacted
+                                    && !handle_interacted
+                                    && !sortable.was_dragging()
                                     && card_resp.clicked()
                                 {
                                     if state.renaming_mission_id.is_some() {
@@ -1525,6 +1564,13 @@ pub fn render_left_rail(
                                     ));
                                 }
                                 ui.add_space(6.0);
+                                }
+                                if let Some(ev) = sortable.finish(ui, tokens) {
+                                    let source_key = section_groups[ev.from].group_key;
+                                    let target_key = section_groups[ev.to].group_key;
+                                    actions.reorder_mission_group =
+                                        Some((source_key, target_key, ev.to > ev.from));
+                                }
                             }
                                 },
                             );
@@ -1610,6 +1656,8 @@ fn render_mission_series_card(
     tokens: &ThemeTokens,
     group: &SidebarGroup<'_>,
     is_first_card: bool,
+    list_idx: usize,
+    sortable: &mut SortableList,
     repos: &[RepoProfile],
     playbooks: &[Playbook],
     displayed_mission_id: Option<Uuid>,
@@ -1705,8 +1753,9 @@ fn render_mission_series_card(
     }
     let group_snooze_target_id = group_snooze_target_id.or(latest_active_id);
     let mut group_snooze_slot: Option<egui::Rect> = None;
+    let mut hdr_drag_resp: Option<egui::Response> = None;
 
-    let group_frame = Frame::new()
+    let frame_resp = Frame::new()
         .fill(group_fill)
         .stroke(group_stroke)
         .corner_radius(CornerRadius::same(10))
@@ -1808,6 +1857,10 @@ fn render_mission_series_card(
                 }
             } else {
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let handle_label = format!("Drag to reorder mission: {title_text}");
+                    sortable.drag_handle(ui, tokens, list_idx, &handle_label);
+
                     let (dot_rect, _) =
                         ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
                     ui.painter()
@@ -1871,20 +1924,21 @@ fn render_mission_series_card(
                                         }),
                                 )
                                 .wrap()
-                                .sense(Sense::click()),
+                                .sense(Sense::click_and_drag()),
                             );
-                            if hdr_resp.hovered() {
+                            if hdr_resp.hovered() && !sortable.is_dragging() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if hdr_resp.double_clicked() {
+                            if !sortable.was_dragging() && hdr_resp.double_clicked() {
                                 actions.select_mission = Some(latest.id);
                                 state.start_rename(latest);
-                            } else if hdr_resp.clicked() {
+                            } else if !sortable.was_dragging() && hdr_resp.clicked() {
                                 if is_collapsed {
                                     state.collapsed_series.remove(&group.group_key);
                                 }
                                 actions.select_mission = Some(latest.id);
                             }
+                            hdr_drag_resp = Some(hdr_resp);
                         });
                     });
                 });
@@ -2021,67 +2075,26 @@ fn render_mission_series_card(
                         blend_color(tokens.text_secondary, tokens.text_primary, 0.5)
                     };
 
-                    if is_selected {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            let (menu_slot, _) = ui.allocate_exact_size(
-                                egui::vec2(20.0, 15.0),
-                                Sense::hover(),
-                            );
-                            menu_slot_rect = Some(menu_slot);
-
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&pass_label)
-                                                .size(11.5)
-                                                .strong()
-                                                .color(label_col),
-                                        )
-                                        .selectable(false),
-                                    );
-                                    if pass_done {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new("Done")
-                                                    .size(9.5)
-                                                    .color(tokens.accent_mint),
-                                            )
-                                            .selectable(false),
-                                        );
-                                    } else if pass_is_snoozed
-                                        && let Some(until) = pass.snoozed_until
-                                    {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!(
-                                                    "Snoozed {}",
-                                                    snooze_wake_label(until, now)
-                                                ))
-                                                .size(9.5)
-                                                .color(tokens.accent_amber),
-                                            )
-                                            .selectable(false),
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                    } else {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&pass_label)
-                                    .size(11.5)
-                                    .strong()
-                                    .color(label_col),
-                            )
-                            .selectable(false),
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        let (menu_slot, _) = ui.allocate_exact_size(
+                            egui::vec2(20.0, 15.0),
+                            Sense::hover(),
                         );
-                        if pass_done {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+                        menu_slot_rect = Some(menu_slot);
+
+                        ui.with_layout(
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&pass_label)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(label_col),
+                                    )
+                                    .selectable(false),
+                                );
+                                if pass_done {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new("Done")
@@ -2090,14 +2103,9 @@ fn render_mission_series_card(
                                         )
                                         .selectable(false),
                                     );
-                                },
-                            );
-                        } else if pass_is_snoozed && let Some(until) = pass.snoozed_until {
-                            // Right-align like the "Done" status so the status
-                            // chips line up across pass rows.
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+                                } else if pass_is_snoozed
+                                    && let Some(until) = pass.snoozed_until
+                                {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!(
@@ -2109,10 +2117,10 @@ fn render_mission_series_card(
                                         )
                                         .selectable(false),
                                     );
-                                },
-                            );
-                        }
-                    }
+                                }
+                            },
+                        );
+                    });
                 });
 
                 let outer_rect = prepared.frame.outer_rect(prepared.content_ui.min_rect());
@@ -2174,7 +2182,6 @@ fn render_mission_series_card(
                             egui::Layout::centered_and_justified(egui::Direction::TopDown),
                         ),
                     );
-                    menu_ui.multiply_opacity(sel_t.clamp(0.15, 1.0));
                     let menu_btn_id = egui::Id::unique(("pr_actions_menu_btn", pass.id));
                     let is_menu_open = state.open_menu_mission_id == Some(pass.id);
                     let menu_resp = pr_actions_menu_trigger(
@@ -2335,42 +2342,35 @@ fn render_mission_series_card(
             });
         });
 
+    sortable.register_item(
+        ui,
+        list_idx,
+        frame_resp.response.rect,
+        hdr_drag_resp.as_ref(),
+    );
+
     // Whole-card snooze trigger, rendered after the frame so it sits on top
-    // in hit-testing. Painted when the group is selected, hovered, or its
-    // snooze menu is open; the slot itself is always reserved in the header so
-    // the title never runs underneath it.
+    // in hit-testing. Always painted whenever the group has an active pass;
+    // the slot itself is reserved in the header so the title never runs
+    // underneath it.
     if let Some((slot, target_id)) = group_snooze_slot.zip(group_snooze_target_id) {
-        let menu_open_for_target = state.open_snooze_menu_mission_id == Some(target_id);
-        let group_hovered = ui.rect_contains_pointer(group_frame.response.rect);
-        if group_has_selected || group_hovered || menu_open_for_target {
-            if !group_has_selected && ui.is_rect_visible(slot.expand(2.0)) {
-                ui.painter().rect_filled(
-                    slot.expand(2.0),
-                    CornerRadius::same(6),
-                    color_with_alpha(
-                        tokens.bg_surface_elevated,
-                        if tokens.is_dark { 225 } else { 240 },
-                    ),
-                );
-            }
-            let mut snooze_ui = ui.new_child(
-                egui::UiBuilder::new().max_rect(slot).layout(
-                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                ),
-            );
-            let (snooze_resp, snooze_id, _interacted) = render_snooze_trigger(
-                &mut snooze_ui,
-                tokens,
-                state,
-                target_id,
-                &title_text,
-                group_has_snoozed_pass,
-                group_snooze_until,
-            );
-            if state.open_snooze_menu_mission_id == Some(target_id) {
-                *active_snooze_anchor =
-                    Some((target_id, title_text.clone(), snooze_resp.rect, snooze_id));
-            }
+        let mut snooze_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(slot).layout(
+                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+            ),
+        );
+        let (snooze_resp, snooze_id, _interacted) = render_snooze_trigger(
+            &mut snooze_ui,
+            tokens,
+            state,
+            target_id,
+            &title_text,
+            group_has_snoozed_pass,
+            group_snooze_until,
+        );
+        if state.open_snooze_menu_mission_id == Some(target_id) {
+            *active_snooze_anchor =
+                Some((target_id, title_text.clone(), snooze_resp.rect, snooze_id));
         }
     }
 }
@@ -3324,7 +3324,6 @@ fn render_pr_actions_menu_popup(
                     SidebarFilter::Active
                 };
             }
-            actions.select_mission = Some(m.id);
             state.start_rename(m);
         }
         return;
