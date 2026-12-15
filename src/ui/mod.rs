@@ -12,6 +12,7 @@ pub mod rich_editor;
 pub mod simple_repos;
 pub mod simple_playbooks;
 pub mod snooze_modal;
+pub mod sortable_list;
 pub mod theme;
 pub mod top_bar;
 pub mod widgets;

@@ -1158,6 +1158,11 @@ impl ShipDeckApp {
                 self.feedback.push_toast(msg, tokens.accent_primary);
             }
         }
+        if let Some((source_group_key, target_group_key, insert_after)) =
+            actions.reorder_mission_group
+        {
+            self.reorder_mission_group(source_group_key, target_group_key, insert_after);
+        }
         if let Some(id) = actions.duplicate_mission {
             self.duplicate_pr_review(id, tokens);
         }
@@ -1494,7 +1499,16 @@ impl ShipDeckApp {
         let new_id = next_mission.id;
         let label = next_mission.display_label(&self.data.playbooks, "Mission");
 
-        self.data.missions.insert(0, next_mission);
+        // Insert the new pass right after the existing passes of this series so
+        // the mission stays in its exact sidebar position instead of jumping to
+        // the top of the list.
+        let insert_idx = self
+            .data
+            .missions
+            .iter()
+            .rposition(|m| m.group_key() == series_id)
+            .map_or(0, |idx| idx + 1);
+        self.data.missions.insert(insert_idx, next_mission);
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.expand_series(series_id);
@@ -1536,6 +1550,28 @@ impl ShipDeckApp {
         self.feedback
             .push_toast(format!("Duplicated: {dup_title}"), tokens.accent_sky);
         Some(new_id)
+    }
+
+    /// Reorders all missions belonging to `source_group_key` before or after
+    /// `target_group_key` in `self.data.missions`, preserving the relative order
+    /// of passes within each series and persisting the custom sidebar order.
+    pub fn reorder_mission_group(
+        &mut self,
+        source_group_key: Uuid,
+        target_group_key: Uuid,
+        insert_after: bool,
+    ) -> bool {
+        if reorder_mission_group_in_vec(
+            &mut self.data.missions,
+            source_group_key,
+            target_group_key,
+            insert_after,
+        ) {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
     }
 
     fn action_copy_prompt_and_write(
@@ -2705,6 +2741,53 @@ fn append_convention_line(target: &mut String, line: &str) {
         let trimmed = target.trim_end().to_string();
         *target = format!("{trimmed}\n{line}");
     }
+}
+
+/// Moves every mission in `source_group_key` before or immediately after the
+/// first contiguous run of `target_group_key` so sidebar group order updates
+/// deterministically without scattering passes of either series.
+fn reorder_mission_group_in_vec(
+    missions: &mut Vec<Mission>,
+    source_group_key: Uuid,
+    target_group_key: Uuid,
+    insert_after: bool,
+) -> bool {
+    if source_group_key == target_group_key {
+        return false;
+    }
+    let mut moved: Vec<Mission> = Vec::new();
+    let mut remaining: Vec<Mission> = Vec::with_capacity(missions.len());
+    for mission in missions.drain(..) {
+        if mission.group_key() == source_group_key {
+            moved.push(mission);
+        } else {
+            remaining.push(mission);
+        }
+    }
+    if moved.is_empty() {
+        *missions = remaining;
+        return false;
+    }
+    let Some(first_target_idx) = remaining
+        .iter()
+        .position(|m| m.group_key() == target_group_key)
+    else {
+        remaining.extend(moved);
+        *missions = remaining;
+        return false;
+    };
+    let insert_idx = if insert_after {
+        let mut end = first_target_idx + 1;
+        while end < remaining.len() && remaining[end].group_key() == target_group_key {
+            end += 1;
+        }
+        end
+    } else {
+        first_target_idx
+    };
+    remaining.splice(insert_idx..insert_idx, moved);
+    *missions = remaining;
+    true
 }
 
 #[cfg(test)]
