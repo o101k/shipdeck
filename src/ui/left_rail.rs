@@ -787,13 +787,6 @@ pub fn render_left_rail(
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
                                 let is_done = mission.status == MissionStatus::Done;
                                 let is_snoozed = mission.is_snoozed_at(now);
-                                let s_color = if is_done {
-                                    tokens.accent_mint
-                                } else if is_snoozed {
-                                    tokens.accent_amber
-                                } else {
-                                    tokens.accent_sky
-                                };
                                 let title_text = mission.display_label(playbooks, "New Mission");
                                 let is_fast = mission.is_fast_mode();
                                 let attached_repo_name = mission.attached_repo_display_name();
@@ -861,14 +854,9 @@ pub fn render_left_rail(
                                     let mut cancel_clicked = false;
                                     let mut enter_pressed = false;
 
-                                    // Line 1: status dot + inline PR name TextEdit
+                                    // Line 1: inline mission name TextEdit
                                     prepared.content_ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        let (dot_rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(8.0, 14.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
                                         let edit_resp = ui.add(
                                             egui::TextEdit::singleline(&mut state.rename_buf)
                                                 .id_salt(("left_rail_pr_rename", mission.id))
@@ -1015,27 +1003,14 @@ pub fn render_left_rail(
                                     continue;
                                 }
 
-                                let mut handle_slot_rect = None;
                                 let mut menu_slot_rect = None;
                                 let mut snooze_slot_rect = None;
 
-                                // Line 1: drag handle + colored status dot + wrapped full title.
-                                // The handle, actions-menu, and snooze-clock slots stay reserved
-                                // on every card so the title wraps at a stable width and can
-                                // never run underneath the controls.
+                                // Line 1: wrapped full title with reserved actions-menu and
+                                // snooze-clock slots so the title wraps at a stable width and
+                                // can never run underneath the controls.
                                 prepared.content_ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                    let (handle_slot, _) = ui.allocate_exact_size(
-                                        egui::vec2(14.0, 18.0),
-                                        Sense::hover(),
-                                    );
-                                    handle_slot_rect = Some(handle_slot);
-                                    let (dot_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(8.0, 16.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().circle_filled(dot_rect.center(), 3.6, s_color);
-
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::TOP),
                                         |ui| {
@@ -1342,32 +1317,10 @@ pub fn render_left_rail(
                                     claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
                                 }
 
-                                // Render drag handle, inline clock, and actions buttons AFTER the
-                                // card interaction via `new_child` so they sit on top in
-                                // hit-testing, follow the card cleanly in Tab order, and do NOT
-                                // rewind the cursor.
-                                let mut handle_interacted = false;
-                                if let Some(slot) = handle_slot_rect {
-                                    let mut handle_ui = ui.new_child(
-                                        egui::UiBuilder::new().max_rect(slot).layout(
-                                            egui::Layout::centered_and_justified(
-                                                egui::Direction::TopDown,
-                                            ),
-                                        ),
-                                    );
-                                    let handle_label =
-                                        format!("Drag to reorder mission: {title_text}");
-                                    let handle_resp = sortable.drag_handle(
-                                        &mut handle_ui,
-                                        tokens,
-                                        list_idx,
-                                        &handle_label,
-                                    );
-                                    handle_interacted = handle_resp.clicked()
-                                        || handle_resp.dragged()
-                                        || handle_resp.is_pointer_button_down_on();
-                                }
-
+                                // Render inline clock and actions buttons AFTER the card
+                                // interaction via `new_child` so they sit on top in hit-testing,
+                                // follow the card cleanly in Tab order, and do NOT rewind the
+                                // cursor.
                                 let mut snooze_interacted = false;
                                 let mut snooze_anchor: Option<(egui::Rect, egui::Id)> = None;
                                 if let Some(slot) = snooze_slot_rect {
@@ -1502,7 +1455,6 @@ pub fn render_left_rail(
 
                                 if !menu_interacted
                                     && !snooze_interacted
-                                    && !handle_interacted
                                     && !sortable.was_dragging()
                                     && card_resp.secondary_clicked()
                                 {
@@ -1518,7 +1470,6 @@ pub fn render_left_rail(
                                     state.open_menu_at_cursor(mission.id, restore_id, cursor_pos);
                                 } else if !menu_interacted
                                     && !snooze_interacted
-                                    && !handle_interacted
                                     && !sortable.was_dragging()
                                     && card_resp.double_clicked()
                                 {
@@ -1526,7 +1477,6 @@ pub fn render_left_rail(
                                     state.start_rename(mission);
                                 } else if !menu_interacted
                                     && !snooze_interacted
-                                    && !handle_interacted
                                     && !sortable.was_dragging()
                                     && card_resp.clicked()
                                 {
@@ -1677,13 +1627,6 @@ fn render_mission_series_card(
         .and_then(|rid| group.passes.iter().find(|m| m.id == rid).copied());
     let is_collapsed =
         state.collapsed_series.contains(&group.group_key) && renaming_in_group.is_none();
-    let group_dot_col = if group.all_done() {
-        tokens.accent_mint
-    } else if group.is_snoozed_at(now) {
-        tokens.accent_amber
-    } else {
-        tokens.accent_sky
-    };
 
     let is_fast = latest.is_fast_mode();
     let inline_repo_name = if is_fast {
@@ -1709,27 +1652,6 @@ fn render_mission_series_card(
             .unwrap_or("No repo")
     };
 
-    let group_fill = if group_has_selected {
-        blend_color(
-            tokens.bg_surface,
-            tokens.accent_primary,
-            if tokens.is_dark { 0.08 } else { 0.05 },
-        )
-    } else {
-        tokens.bg_surface
-    };
-    let group_stroke = if group_has_selected {
-        Stroke::new(
-            1.1,
-            color_with_alpha(
-                tokens.accent_primary,
-                if tokens.is_dark { 125 } else { 105 },
-            ),
-        )
-    } else {
-        Stroke::new(1.0, tokens.border_subtle)
-    };
-
     // The snooze button lives on the whole series card (snoozing applies to
     // every active pass in the group). Anchor it to the group's most recent
     // currently-snoozed pass, falling back to its latest active pass, so the
@@ -1753,19 +1675,77 @@ fn render_mission_series_card(
     }
     let group_snooze_target_id = group_snooze_target_id.or(latest_active_id);
     let mut group_snooze_slot: Option<egui::Rect> = None;
-    let mut hdr_drag_resp: Option<egui::Response> = None;
+    let mut child_interacted = false;
+    let mut sub_drag_trigger: Option<egui::Response> = None;
 
-    let frame_resp = Frame::new()
-        .fill(group_fill)
-        .stroke(group_stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin {
-            left: 10,
-            right: 8,
-            top: 8,
-            bottom: 7,
-        })
-        .show(ui, |ui| {
+    let card_id = egui::Id::unique(("pr_series_card", group.group_key));
+    let card_radius = CornerRadius::same(10);
+
+    let card_scope = ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(card_id)
+            .sense(if renaming_in_group.is_some() {
+                Sense::hover()
+            } else {
+                Sense::click_and_drag()
+            }),
+        |ui| {
+            let card_hovered = renaming_in_group.is_none() && ui.response().hovered();
+            let card_pressed =
+                renaming_in_group.is_none() && ui.response().is_pointer_button_down_on();
+            let hover_t = anim_bool(
+                ui.ctx(),
+                card_id.with("hover"),
+                card_hovered,
+                DURATION_MICRO,
+            );
+            let press_t = anim_bool(ui.ctx(), card_id.with("press"), card_pressed, 0.075);
+            let base_fill = if group_has_selected {
+                blend_color(
+                    tokens.bg_surface,
+                    tokens.accent_primary,
+                    if tokens.is_dark { 0.08 } else { 0.05 },
+                )
+            } else {
+                tokens.bg_surface
+            };
+            let group_fill = blend_color(
+                blend_color(base_fill, tokens.hover_surface(), hover_t * 0.65),
+                blend_color(
+                    tokens.bg_surface_elevated,
+                    tokens.accent_primary,
+                    if tokens.is_dark { 0.20 } else { 0.12 },
+                ),
+                press_t,
+            );
+            let base_stroke_col = if group_has_selected {
+                color_with_alpha(
+                    tokens.accent_primary,
+                    if tokens.is_dark { 125 } else { 105 },
+                )
+            } else {
+                tokens.border_subtle
+            };
+            let group_stroke = Stroke::new(
+                if group_has_selected { 1.1 } else { 1.0 },
+                blend_color(
+                    base_stroke_col,
+                    tokens.accent_primary,
+                    hover_t.max(press_t) * 0.6,
+                ),
+            );
+
+            Frame::new()
+                .fill(group_fill)
+                .stroke(group_stroke)
+                .corner_radius(card_radius)
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 8,
+                    top: 8,
+                    bottom: 7,
+                })
+                .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
 
             // 1. Group Header (Mission title, collapse toggle, repo & pass count)
@@ -1777,10 +1757,6 @@ fn render_mission_series_card(
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 14.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.6, group_dot_col);
                     let edit_resp = ui.add(
                         egui::TextEdit::singleline(&mut state.rename_buf)
                             .id_salt(("left_rail_series_rename", group.group_key))
@@ -1858,14 +1834,6 @@ fn render_mission_series_card(
             } else {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let handle_label = format!("Drag to reorder mission: {title_text}");
-                    sortable.drag_handle(ui, tokens, list_idx, &handle_label);
-
-                    let (dot_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 16.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.4, group_dot_col);
-
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                         let toggle_label = format!("{}p", group.passes.len());
                         let toggle_resp = ui
@@ -1886,6 +1854,9 @@ fn render_mission_series_card(
                             } else {
                                 "Collapse passes"
                             });
+                        if toggle_resp.clicked() || toggle_resp.is_pointer_button_down_on() {
+                            child_interacted = true;
+                        }
                         if toggle_resp.clicked() {
                             if is_collapsed {
                                 state.collapsed_series.remove(&group.group_key);
@@ -1908,7 +1879,7 @@ fn render_mission_series_card(
                         ui.add_space(3.0);
 
                         ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                            let hdr_resp = ui.add(
+                            ui.add(
                                 egui::Label::new(
                                     RichText::new(&title_text)
                                         .size(12.2)
@@ -1924,21 +1895,8 @@ fn render_mission_series_card(
                                         }),
                                 )
                                 .wrap()
-                                .sense(Sense::click_and_drag()),
+                                .selectable(false),
                             );
-                            if hdr_resp.hovered() && !sortable.is_dragging() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if !sortable.was_dragging() && hdr_resp.double_clicked() {
-                                actions.select_mission = Some(latest.id);
-                                state.start_rename(latest);
-                            } else if !sortable.was_dragging() && hdr_resp.clicked() {
-                                if is_collapsed {
-                                    state.collapsed_series.remove(&group.group_key);
-                                }
-                                actions.select_mission = Some(latest.id);
-                            }
-                            hdr_drag_resp = Some(hdr_resp);
                         });
                     });
                 });
@@ -2124,7 +2082,7 @@ fn render_mission_series_card(
                 });
 
                 let outer_rect = prepared.frame.outer_rect(prepared.content_ui.min_rect());
-                let sub_resp = ui.allocate_rect(outer_rect, Sense::click());
+                let sub_resp = ui.allocate_rect(outer_rect, Sense::click_and_drag());
                 branch_ys.push((sub_resp.rect.center().y, sub_resp.rect.left()));
 
                 let hovered = sub_resp.enabled() && sub_resp.hovered();
@@ -2254,7 +2212,22 @@ fn render_mission_series_card(
                 // NOTE: snoozing lives on the whole series card (see the header
                 // trigger above), so pass rows carry no snooze button.
 
-                if !menu_interacted && sub_resp.secondary_clicked() {
+                if menu_interacted
+                    || sub_resp.clicked()
+                    || sub_resp.secondary_clicked()
+                    || sub_resp.is_pointer_button_down_on()
+                {
+                    child_interacted = true;
+                }
+                if !menu_interacted
+                    && (sub_resp.drag_started_by(egui::PointerButton::Primary)
+                        || (sub_resp.is_pointer_button_down_on()
+                            && ui.ctx().input(|i| i.pointer.primary_pressed())))
+                {
+                    sub_drag_trigger = Some(sub_resp.clone());
+                }
+
+                if !menu_interacted && !sortable.was_dragging() && sub_resp.secondary_clicked() {
                     if state.renaming_mission_id.is_some() {
                         state.cancel_rename();
                     }
@@ -2262,7 +2235,7 @@ fn render_mission_series_card(
                     let restore_id = trigger_anchor.map(|(_, id)| id).unwrap_or(sub_resp.id);
                     let cursor_pos = pointer_cursor_pos(ui, sub_resp.rect.center());
                     state.open_menu_at_cursor(pass.id, restore_id, cursor_pos);
-                } else if !menu_interacted && sub_resp.clicked() {
+                } else if !menu_interacted && !sortable.was_dragging() && sub_resp.clicked() {
                     if state.renaming_mission_id.is_some() {
                         state.cancel_rename();
                     }
@@ -2317,7 +2290,7 @@ fn render_mission_series_card(
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 let next_num = latest.effective_pass_number().saturating_add(1);
-                if ui
+                let next_pass_resp = ui
                     .add(
                         StyledButton::new(
                             tokens,
@@ -2334,32 +2307,57 @@ fn render_mission_series_card(
                     )
                     .on_hover_text(
                         "Finish current pass and start the next pass carrying over all requirements",
-                    )
-                    .clicked()
-                {
+                    );
+                if next_pass_resp.clicked() || next_pass_resp.is_pointer_button_down_on() {
+                    child_interacted = true;
+                }
+                if next_pass_resp.clicked() {
                     actions.start_next_pass = Some(latest.id);
                 }
             });
-        });
-
-    sortable.register_item(
-        ui,
-        list_idx,
-        frame_resp.response.rect,
-        hdr_drag_resp.as_ref(),
+            });
+        },
     );
+
+    let card_resp = card_scope.response;
+    let series_status_text = if group.all_done() {
+        "Done"
+    } else if group.is_snoozed_at(now) {
+        "Snoozed"
+    } else {
+        "Active"
+    };
+    let series_acc_label = format!(
+        "Mission series: {title_text} ({repo_name}, {} passes, {series_status_text})",
+        group.passes.len()
+    );
+    if renaming_in_group.is_none() {
+        card_resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                ui.is_enabled(),
+                group_has_selected,
+                &series_acc_label,
+            )
+        });
+        finalize_interactive_response(ui, &card_resp, card_radius, tokens, false);
+        if is_first_card && is_collapsed {
+            claim_focus_slot(ui, &card_resp, FOCUS_SLOT_FIRST_PR_CARD);
+        }
+    }
 
     // Whole-card snooze trigger, rendered after the frame so it sits on top
     // in hit-testing. Always painted whenever the group has an active pass;
     // the slot itself is reserved in the header so the title never runs
     // underneath it.
+    let mut snooze_interacted = false;
     if let Some((slot, target_id)) = group_snooze_slot.zip(group_snooze_target_id) {
         let mut snooze_ui = ui.new_child(
             egui::UiBuilder::new().max_rect(slot).layout(
                 egui::Layout::centered_and_justified(egui::Direction::TopDown),
             ),
         );
-        let (snooze_resp, snooze_id, _interacted) = render_snooze_trigger(
+        let (snooze_resp, snooze_id, interacted) = render_snooze_trigger(
             &mut snooze_ui,
             tokens,
             state,
@@ -2368,9 +2366,46 @@ fn render_mission_series_card(
             group_has_snoozed_pass,
             group_snooze_until,
         );
+        snooze_interacted = interacted;
         if state.open_snooze_menu_mission_id == Some(target_id) {
             *active_snooze_anchor =
                 Some((target_id, title_text.clone(), snooze_resp.rect, snooze_id));
+        }
+    }
+
+    let drag_trigger = if renaming_in_group.is_some() || snooze_interacted {
+        None
+    } else if sub_drag_trigger.is_some() {
+        sub_drag_trigger.as_ref()
+    } else if !child_interacted {
+        Some(&card_resp)
+    } else {
+        None
+    };
+    sortable.register_item(ui, list_idx, card_resp.rect, drag_trigger);
+
+    if renaming_in_group.is_none()
+        && !snooze_interacted
+        && !child_interacted
+        && !sortable.was_dragging()
+    {
+        if card_resp.double_clicked() {
+            actions.select_mission = Some(latest.id);
+            state.start_rename(latest);
+        } else if card_resp.clicked() {
+            if state.renaming_mission_id.is_some() {
+                state.cancel_rename();
+            }
+            if state.open_menu_mission_id != Some(latest.id) {
+                state.close_menu();
+            }
+            if state.open_snooze_menu_mission_id != Some(latest.id) {
+                state.close_snooze_menu();
+            }
+            if is_collapsed {
+                state.collapsed_series.remove(&group.group_key);
+            }
+            actions.select_mission = Some(latest.id);
         }
     }
 }

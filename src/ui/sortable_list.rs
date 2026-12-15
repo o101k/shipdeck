@@ -132,7 +132,7 @@ impl SortableList {
     ) -> Response {
         let can_reorder = self.item_count > 1;
         let is_this_dragging = self.is_dragging_item(idx);
-        let handle_size = Vec2::new(14.0, 20.0);
+        let handle_size = Vec2::new(14.0, 22.0);
         let sense = if can_reorder {
             Sense::click_and_drag()
         } else {
