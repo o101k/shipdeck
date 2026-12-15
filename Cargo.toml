@@ -16,7 +16,7 @@ egui_kittest = { version = "0.37", optional = true }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 directories = "6"
-jiff = { version = "1", features = ["serde"] }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo", "serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 rfd = "0.18"
 arboard = { version = "3", default-features = false }
@@ -35,19 +35,63 @@ egui_kittest = "0.37"
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.build-override]
+debug = false
+
 [profile.dev.package."*"]
 debug = false
 
 [profile.release]
-opt-level = 2
+opt-level = 1
 lto = false
+panic = "abort"
 incremental = true
-strip = "debuginfo"
+strip = true
+
+# Avoid spending ~120s of LLVM optimization time on cold/unused third-party crates
+# (eframe/arboard pull in image codecs & ICC color management that ShipDeck never
+# calls, plus one-shot window/dialog/OS glue). Optimize only the hot UI/render path.
+[profile.release.package."*"]
+opt-level = 0
+
+[profile.release.package.egui]
+opt-level = 1
+
+[profile.release.package.epaint]
+opt-level = 1
+
+[profile.release.package.egui_glow]
+opt-level = 1
+
+[profile.release.package.emath]
+opt-level = 1
+
+[profile.release.package.ecolor]
+opt-level = 1
 
 [profile.dist]
 inherits = "release"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 incremental = false
 strip = true
+
+[profile.dist.package."*"]
+opt-level = 3
+
+[profile.dist.package.egui]
+opt-level = 3
+
+[profile.dist.package.epaint]
+opt-level = 3
+
+[profile.dist.package.egui_glow]
+opt-level = 3
+
+[profile.dist.package.emath]
+opt-level = 3
+
+[profile.dist.package.ecolor]
+opt-level = 3
