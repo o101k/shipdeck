@@ -2,14 +2,19 @@
 set -euo pipefail
 
 INSTALL=0
+PROFILE="release"
 for arg in "$@"; do
     case "${arg}" in
         --install)
             INSTALL=1
             ;;
+        --dist)
+            PROFILE="dist"
+            ;;
         -h|--help)
-            echo "Usage: $0 [--install]"
+            echo "Usage: $0 [--install] [--dist]"
             echo "  --install   Install dist/ShipDeck.app into /Applications/ShipDeck.app"
+            echo "  --dist      Build with the slower max-LTO dist profile instead of fast release"
             exit 0
             ;;
         *)
@@ -30,15 +35,21 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
 cd "${ROOT_DIR}"
 
-echo "==> Building release binary..."
-cargo build --release
+echo "==> Building ${PROFILE} binary..."
+if [[ "${PROFILE}" == "release" ]]; then
+    cargo build --release
+    BIN_PATH="${ROOT_DIR}/target/release/shipdeck"
+else
+    cargo build --profile "${PROFILE}"
+    BIN_PATH="${ROOT_DIR}/target/${PROFILE}/shipdeck"
+fi
 
 echo "==> Assembling ${APP_BUNDLE}..."
 mkdir -p "${DIST_DIR}"
 rm -rf "${STAGING_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
-cp "${ROOT_DIR}/target/release/shipdeck" "${MACOS_DIR}/shipdeck"
+cp "${BIN_PATH}" "${MACOS_DIR}/shipdeck"
 chmod +x "${MACOS_DIR}/shipdeck"
 
 BUILD_INFO="$("${MACOS_DIR}/shipdeck" --build-info)"

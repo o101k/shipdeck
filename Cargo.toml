@@ -5,9 +5,14 @@ edition = "2024"
 description = "Pure-Rust native developer workbench for mission briefs and local dev tools"
 license = "MIT"
 
+[features]
+# Opt-in headless wgpu rendering for the manual `tests/visual_audit.rs` screenshot dump.
+visual-audit = ["dep:egui_kittest", "egui_kittest/wgpu"]
+
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit", "clipboard", "wayland", "x11"] }
 egui = "0.37"
+egui_kittest = { version = "0.37", optional = true }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 directories = "6"
@@ -25,10 +30,24 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 
 [dev-dependencies]
-egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+egui_kittest = "0.37"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
+opt-level = 2
+lto = false
+incremental = true
+strip = "debuginfo"
+
+[profile.dist]
+inherits = "release"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+incremental = false
 strip = true
