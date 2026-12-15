@@ -1597,3 +1597,37 @@ fn worktree_menus_include_copy_worktree_path_option() {
     harness.run_steps(2);
     assert!(!harness.state().wizard_state.is_open_in_menu_open());
 }
+
+#[test]
+fn clicking_repo_card_stays_on_step1_for_worktree_selection() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+    let playbook_id = data.playbooks[0].id;
+    data.missions[0].repo_id = None;
+    data.missions[0].playbook_id = None;
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
+    harness.run();
+
+    harness.get_by_label("Select Repo: Example Repo").click();
+    harness.run_steps(2);
+
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo),
+        "clicking a repo card should stay on Step 1 so the user can choose a worktree",
+    );
+    assert_eq!(harness.state().data.missions[0].repo_id, Some(repo_id));
+    assert_eq!(
+        harness.state().data.missions[0].playbook_id,
+        Some(playbook_id)
+    );
+
+    harness.get_by_label("Next: Plan").click();
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks),
+    );
+}

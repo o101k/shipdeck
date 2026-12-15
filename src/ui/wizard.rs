@@ -2100,7 +2100,8 @@ fn render_step1_repo(
 
 /// Applies a Step 1 repo card click to mission `m_idx`: selects the repo, carries over its
 /// default playbook / fresh-review default, and attaches its saved local folder (read-only git
-/// inspection). Split out of the card loop so the loop can borrow `data.repos` in place.
+/// inspection). Stays on Step 1 so the user can pick or create a worktree before advancing.
+/// Split out of the card loop so the loop can borrow `data.repos` in place.
 fn apply_repo_card_selection(
     data: &mut AppData,
     m_idx: usize,
@@ -2133,20 +2134,13 @@ fn apply_repo_card_selection(
         state.reset_step2_editors();
     }
 
-    let mut stay_for_worktree_choice = false;
     if let Some(saved_local) = &repo.local_path
         && mission.attached_repo_path.is_none()
         && saved_local.is_dir()
-        && let Some(wt_count) =
-            attach_local_folder_to_mission(mission, saved_local, state, tokens, actions)
-        && wt_count > 1
     {
-        stay_for_worktree_choice = true;
+        attach_local_folder_to_mission(mission, saved_local, state, tokens, actions);
     }
     actions.dirty = true;
-    if !stay_for_worktree_choice {
-        actions.next_step = Some(WizardStep::Step2Checks);
-    }
 }
 
 fn render_step1_fast_repo(
@@ -2312,15 +2306,14 @@ fn render_step1_fast_repo(
     });
 }
 
-/// Attaches `folder` to `mission`, inspects git worktrees/branch read-only, updates cache,
-/// and returns the number of detected checkouts on success.
+/// Attaches `folder` to `mission`, inspects git worktrees/branch read-only, and updates cache.
 fn attach_local_folder_to_mission(
     mission: &mut Mission,
     folder: &Path,
     state: &mut WizardState,
     tokens: &ThemeTokens,
     actions: &mut WizardActions,
-) -> Option<usize> {
+) {
     match inspect_git_workspace(folder) {
         Ok(info) => {
             info.apply_to_mission(mission, folder, None);
@@ -2349,11 +2342,9 @@ fn attach_local_folder_to_mission(
             state.attached_git_cache = Some(Ok(info));
             actions.dirty = true;
             actions.toast = Some((toast_msg, tokens.accent_mint));
-            Some(wt_count)
         }
         Err(err) => {
             actions.toast = Some((err, tokens.accent_coral));
-            None
         }
     }
 }
