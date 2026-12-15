@@ -8,7 +8,9 @@ use uuid::Uuid;
 use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
-use crate::model::{FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile, ThemeMode};
+use crate::model::{
+    AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile, ThemeMode,
+};
 use crate::open_in::WorktreeLaunchContext;
 use crate::presets::focus_chips_catalog;
 use crate::snooze::{format_wake_summary, is_indefinite_snooze};
@@ -669,39 +671,14 @@ impl ShipDeckApp {
                                             );
                                         }
                                         if let Some((mission_id, report_id)) =
-                                            w_actions.create_fix_mission_from_report
-                                            && let Some(source) = self
-                                                .data
-                                                .missions
-                                                .iter()
-                                                .find(|m| m.id == mission_id)
-                                                .cloned()
-                                            && let Some(report) = source
-                                                .reports
-                                                .iter()
-                                                .find(|r| r.id == report_id)
-                                                .cloned()
+                                            w_actions.create_fix_pass_from_report
+                                            && self
+                                                .start_fix_pass_from_report(
+                                                    mission_id, report_id, &tokens,
+                                                )
+                                                .is_some()
                                         {
-                                            let follow_up = source.from_report_findings(
-                                                &report,
-                                                &self.data.playbooks,
-                                            );
-                                            let new_id = follow_up.id;
-                                            let label = follow_up.display_label(
-                                                &self.data.playbooks,
-                                                "Fix Mission",
-                                            );
-                                            self.data.missions.insert(0, follow_up);
-                                            self.set_selected_mission(Some(new_id));
-                                            self.wizard_state.reset_step2_editors();
-                                            self.main_view =
-                                                MainView::Wizard(WizardStep::Step2Checks);
                                             request_form_entry_focus(&ctx);
-                                            self.dirty = true;
-                                            self.feedback.push_toast(
-                                                format!("Created '{label}'"),
-                                                tokens.accent_mint,
-                                            );
                                         }
                                         if let Some((mission_id, lesson)) =
                                             w_actions.save_repo_lesson
@@ -1464,6 +1441,33 @@ impl ShipDeckApp {
     }
 
     pub fn start_next_pass(&mut self, source_mission_id: Uuid, tokens: &ThemeTokens) -> Option<Uuid> {
+        self.start_pass_in_series(source_mission_id, None, tokens)
+    }
+
+    pub fn start_fix_pass_from_report(
+        &mut self,
+        source_mission_id: Uuid,
+        report_id: Uuid,
+        tokens: &ThemeTokens,
+    ) -> Option<Uuid> {
+        let report = self
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == source_mission_id)?
+            .reports
+            .iter()
+            .find(|r| r.id == report_id)?
+            .clone();
+        self.start_pass_in_series(source_mission_id, Some(&report), tokens)
+    }
+
+    fn start_pass_in_series(
+        &mut self,
+        source_mission_id: Uuid,
+        report: Option<&AgentReport>,
+        tokens: &ThemeTokens,
+    ) -> Option<Uuid> {
         let clicked_idx = self
             .data
             .missions
@@ -1483,6 +1487,7 @@ impl ShipDeckApp {
             .map(|(idx, _)| idx)
             .unwrap_or(clicked_idx);
 
+        self.data.missions[clicked_idx].series_id = Some(series_id);
         self.data.missions[latest_idx].series_id = Some(series_id);
         if self.data.missions[latest_idx].status != MissionStatus::Done {
             self.data.missions[latest_idx].status = MissionStatus::Done;
@@ -1495,7 +1500,10 @@ impl ShipDeckApp {
             .max(2);
 
         let latest_snapshot = self.data.missions[latest_idx].clone();
-        let next_mission = latest_snapshot.create_next_pass(next_pass_num, series_id);
+        let next_mission = match report {
+            Some(report) => latest_snapshot.next_pass_from_report(report, next_pass_num, series_id),
+            None => latest_snapshot.create_next_pass(next_pass_num, series_id),
+        };
         let new_id = next_mission.id;
         let label = next_mission.display_label(&self.data.playbooks, "Mission");
 
@@ -1519,10 +1527,18 @@ impl ShipDeckApp {
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step2Checks);
         self.dirty = true;
-        self.feedback.push_toast(
-            format!("Started Pass {next_pass_num}: {label}"),
-            tokens.accent_primary,
-        );
+        let (toast_message, toast_color) = if report.is_some() {
+            (
+                format!("Started Fix Pass {next_pass_num}: {label}"),
+                tokens.accent_mint,
+            )
+        } else {
+            (
+                format!("Started Pass {next_pass_num}: {label}"),
+                tokens.accent_primary,
+            )
+        };
+        self.feedback.push_toast(toast_message, toast_color);
         Some(new_id)
     }
 

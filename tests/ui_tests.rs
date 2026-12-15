@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use shipdeck::app::{ActiveApp, MainView};
 use shipdeck::model::{
-    CarriedNote, Mission, MissionMode, MissionStatus, Playbook, RepoProfile,
+    AgentReport, CarriedNote, Mission, MissionMode, MissionStatus, Playbook, RepoProfile,
+    ReportFinding, ReportVerdict,
 };
 use shipdeck::storage::{AppData, StorageManager};
 use shipdeck::ui::find_in_page::MatchRegion;
@@ -1629,5 +1630,93 @@ fn clicking_repo_card_stays_on_step1_for_worktree_selection() {
     assert_eq!(
         harness.state().main_view,
         MainView::Wizard(WizardStep::Step2Checks),
+    );
+}
+
+#[test]
+fn create_fix_pass_from_report_adds_pass_in_same_mission_series() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+    let playbook_id = data.playbooks[0].id;
+
+    let other_mission = Mission {
+        title: "Top Mission".into(),
+        repo_id: Some(repo_id),
+        playbook_id: Some(playbook_id),
+        status: MissionStatus::Queued,
+        ..Default::default()
+    };
+    let mut reported_mission = Mission {
+        title: "Auth Refactor".into(),
+        repo_id: Some(repo_id),
+        playbook_id: Some(playbook_id),
+        status: MissionStatus::Dispatched,
+        extra_checks: vec!["Preserve existing session cookies.".into()],
+        reports: vec![AgentReport {
+            agent: "Reviewer".into(),
+            verdict: ReportVerdict::RequestChanges,
+            summary: "Token validation misses empty bearer headers.".into(),
+            findings: vec![ReportFinding {
+                title: "Reject empty bearer token".into(),
+                file: Some("src/auth.rs".into()),
+                line: Some(42),
+                details: "Return 401 when the bearer token is blank.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let source_id = reported_mission.id;
+    reported_mission.series_id = None;
+
+    data.missions = vec![other_mission.clone(), reported_mission];
+
+    let storage = StorageManager::with_root(&temp.0);
+    storage.save_all(&data).expect("write fixture stores");
+    let mut app = ShipDeckApp::new(storage);
+    app.active_app = ActiveApp::Missions;
+    app.selected_mission_id = Some(source_id);
+    app.main_view = MainView::Wizard(WizardStep::Step3Copy);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1360.0, 1400.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    harness.run();
+
+    harness.get_by_label("Create Fix Pass").click();
+    harness.run_steps(2);
+
+    let state = harness.state();
+    assert_eq!(state.data.missions.len(), 3);
+    // Sidebar order preserved: other_mission stays at index 0, source at 1, new fix pass at 2.
+    assert_eq!(state.data.missions[0].id, other_mission.id);
+    assert_eq!(state.data.missions[1].id, source_id);
+    assert_eq!(state.data.missions[1].status, MissionStatus::Done);
+    assert_eq!(state.data.missions[1].series_id, Some(source_id));
+
+    let fix_pass = &state.data.missions[2];
+    assert_eq!(state.selected_mission_id, Some(fix_pass.id));
+    assert_eq!(state.main_view, MainView::Wizard(WizardStep::Step2Checks));
+    assert_eq!(state.sidebar_filter, SidebarFilter::Active);
+    assert_eq!(fix_pass.series_id, Some(source_id));
+    assert_eq!(fix_pass.group_key(), source_id);
+    assert_eq!(fix_pass.effective_pass_number(), 2);
+    assert_eq!(fix_pass.title, "Auth Refactor");
+    assert_eq!(fix_pass.status, MissionStatus::Queued);
+    assert_eq!(fix_pass.carried_checks.len(), 1);
+    assert_eq!(
+        fix_pass.carried_checks[0].text,
+        "Preserve existing session cookies."
+    );
+    assert_eq!(fix_pass.extra_checks.len(), 1);
+    assert!(fix_pass.extra_checks[0].contains("Reject empty bearer token"));
+    assert!(fix_pass.reference_files.iter().any(|f| f == "src/auth.rs"));
+    assert!(
+        fix_pass
+            .pass_handoff_note
+            .contains("Token validation misses empty bearer headers.")
     );
 }
