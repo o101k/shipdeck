@@ -572,6 +572,16 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     assert!(follow_up.title.starts_with("Fix:"));
     assert!(follow_up.extra_checks[0].contains("Missing validation"));
     assert!(follow_up.reference_files.iter().any(|file| file == "src/input.rs"));
+
+    let series_id = mission.group_key();
+    let fix_pass = mission.next_pass_from_report(&report, 2, series_id);
+    assert_eq!(fix_pass.series_id, Some(series_id));
+    assert_eq!(fix_pass.group_key(), series_id);
+    assert_eq!(fix_pass.effective_pass_number(), 2);
+    assert_eq!(fix_pass.title, mission.title);
+    assert!(fix_pass.extra_checks[0].contains("Missing validation"));
+    assert!(fix_pass.reference_files.iter().any(|file| file == "src/input.rs"));
+    assert!(fix_pass.pass_handoff_note.contains("Fix the verified issue."));
 }
 
 #[test]

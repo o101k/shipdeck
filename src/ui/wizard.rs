@@ -757,7 +757,7 @@ pub struct WizardActions {
     pub open_playbooks: bool,
     pub create_new_playbook: bool,
     pub edit_playbook: Option<Uuid>,
-    pub create_fix_mission_from_report: Option<(Uuid, Uuid)>,
+    pub create_fix_pass_from_report: Option<(Uuid, Uuid)>,
     pub save_repo_lesson: Option<(Uuid, String)>,
     pub request_delete: Option<DeleteRequest>,
 }
@@ -778,7 +778,7 @@ impl WizardActions {
             open_playbooks: false,
             create_new_playbook: false,
             edit_playbook: None,
-            create_fix_mission_from_report: None,
+            create_fix_pass_from_report: None,
             save_repo_lesson: None,
             request_delete: None,
         }
@@ -5306,7 +5306,7 @@ fn render_agent_reports_card(
                                 )
                                 .clicked()
                             {
-                                actions.create_fix_mission_from_report =
+                                actions.create_fix_pass_from_report =
                                     Some((mission_id, report.id));
                             }
                         });
