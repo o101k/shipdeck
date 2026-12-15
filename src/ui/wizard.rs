@@ -1367,6 +1367,7 @@ fn render_open_in_menu(
     let shadow_alpha = if tokens.is_dark { 150 } else { 55 };
     let is_launching = state.is_open_in_launching();
     let mut chosen_target: Option<OpenTarget> = None;
+    let mut copy_path_clicked = false;
     let mut copy_cd_clicked = false;
 
     let area_resp = egui::Area::new(egui::Id::unique("wizard_open_in_menu"))
@@ -1518,6 +1519,18 @@ fn render_open_in_menu(
                         );
                         ui.add_space(5.0);
 
+                        if ui
+                            .add(
+                                StyledButton::new(tokens, "Copy worktree path", ButtonTone::Ghost)
+                                    .font_size(11.5)
+                                    .corner_radius(6)
+                                    .min_size(egui::vec2(inner_w, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            copy_path_clicked = true;
+                        }
+                        ui.add_space(2.0);
                         if ui
                             .add(
                                 StyledButton::new(tokens, "Copy cd command", ButtonTone::Ghost)
@@ -1696,6 +1709,13 @@ fn render_open_in_menu(
                 tokens.accent_amber,
             ));
         }
+        return;
+    }
+
+    if copy_path_clicked {
+        state.close_open_in_menu();
+        actions.copy_text = Some(launch_ctx.target_path.display().to_string());
+        actions.toast = Some(("Copied worktree path".to_string(), tokens.accent_sky));
         return;
     }
 
@@ -2790,7 +2810,7 @@ fn render_local_repo_attachment_section(
                     }
 
                     state.wt_menu_opened_this_frame = false;
-                    let mut open_menu_target: Option<(PathBuf, String, String)> = None;
+                    let mut open_menu_target: Option<(PathBuf, String, String, bool)> = None;
 
                     for (idx, wt) in info.worktrees.iter().enumerate() {
                         let is_selected = selected_idx == Some(idx);
@@ -2809,91 +2829,77 @@ fn render_local_repo_attachment_section(
                             "Select target {badge_label}: {branch_text} ({})",
                             wt.path.display()
                         );
-                        let can_manage_wt = !wt.is_main && main_root.is_some();
+                        let can_delete_wt = !wt.is_main && main_root.is_some();
 
                         let mut card_clicked = false;
-                        if can_manage_wt {
-                            let row_w = ui.available_width();
-                            let menu_btn_w = 28.0;
-                            let card_w = (row_w - menu_btn_w - 6.0).max(140.0);
-                            let menu_is_open = state
-                                .open_wt_menu_path
-                                .as_deref()
-                                .is_some_and(|open_p| paths_match(open_p, &wt.path));
+                        let row_w = ui.available_width();
+                        let menu_btn_w = 28.0;
+                        let card_w = (row_w - menu_btn_w - 6.0).max(140.0);
+                        let menu_is_open = state
+                            .open_wt_menu_path
+                            .as_deref()
+                            .is_some_and(|open_p| paths_match(open_p, &wt.path));
 
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(card_w, 0.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        let card_resp = render_worktree_target_card(
-                                            ui,
-                                            tokens,
-                                            badge_label,
-                                            badge_col,
-                                            &branch_text,
-                                            &short_path,
-                                            &acc_label,
-                                            &wt.path,
-                                            is_selected,
-                                            is_removing_this,
-                                        );
-                                        card_clicked = card_resp.clicked();
-                                    },
-                                );
-
-                                let menu_resp = ui
-                                    .add_enabled(
-                                        !is_removing_this,
-                                        StyledButton::new(tokens, "...", ButtonTone::Ghost)
-                                            .font_size(12.0)
-                                            .strong()
-                                            .selected(menu_is_open)
-                                            .corner_radius(7)
-                                            .min_size(egui::vec2(menu_btn_w, 28.0))
-                                            .accessible_label(format!(
-                                                "Worktree actions for {branch_text}"
-                                            )),
-                                    )
-                                    .on_hover_text("Worktree actions");
-                                if menu_resp.clicked() {
-                                    if menu_is_open {
-                                        state.close_wt_menu();
-                                    } else {
-                                        state.open_wt_menu_path = Some(wt.path.clone());
-                                        state.open_wt_menu_anchor =
-                                            Some(menu_resp.rect.right_bottom());
-                                        state.wt_menu_opened_this_frame = true;
-                                    }
-                                }
-                            });
-
-                            if state
-                                .open_wt_menu_path
-                                .as_deref()
-                                .is_some_and(|open_p| paths_match(open_p, &wt.path))
-                            {
-                                open_menu_target = Some((
-                                    wt.path.clone(),
-                                    wt.branch.clone().unwrap_or_default(),
-                                    branch_text.clone(),
-                                ));
-                            }
-                        } else {
-                            let card_resp = render_worktree_target_card(
-                                ui,
-                                tokens,
-                                badge_label,
-                                badge_col,
-                                &branch_text,
-                                &short_path,
-                                &acc_label,
-                                &wt.path,
-                                is_selected,
-                                is_removing_this,
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(card_w, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    let card_resp = render_worktree_target_card(
+                                        ui,
+                                        tokens,
+                                        badge_label,
+                                        badge_col,
+                                        &branch_text,
+                                        &short_path,
+                                        &acc_label,
+                                        &wt.path,
+                                        is_selected,
+                                        is_removing_this,
+                                    );
+                                    card_clicked = card_resp.clicked();
+                                },
                             );
-                            card_clicked = card_resp.clicked();
+
+                            let menu_resp = ui
+                                .add_enabled(
+                                    !is_removing_this,
+                                    StyledButton::new(tokens, "...", ButtonTone::Ghost)
+                                        .font_size(12.0)
+                                        .strong()
+                                        .selected(menu_is_open)
+                                        .corner_radius(7)
+                                        .min_size(egui::vec2(menu_btn_w, 28.0))
+                                        .accessible_label(format!(
+                                            "Worktree actions for {branch_text}"
+                                        )),
+                                )
+                                .on_hover_text("Worktree actions");
+                            if menu_resp.clicked() {
+                                if menu_is_open {
+                                    state.close_wt_menu();
+                                } else {
+                                    state.close_open_in_menu();
+                                    state.open_wt_menu_path = Some(wt.path.clone());
+                                    state.open_wt_menu_anchor =
+                                        Some(menu_resp.rect.right_bottom());
+                                    state.wt_menu_opened_this_frame = true;
+                                }
+                            }
+                        });
+
+                        if state
+                            .open_wt_menu_path
+                            .as_deref()
+                            .is_some_and(|open_p| paths_match(open_p, &wt.path))
+                        {
+                            open_menu_target = Some((
+                                wt.path.clone(),
+                                wt.branch.clone().unwrap_or_default(),
+                                branch_text.clone(),
+                                can_delete_wt,
+                            ));
                         }
 
                         if card_clicked && !is_selected && !is_removing_this {
@@ -2914,17 +2920,17 @@ fn render_local_repo_attachment_section(
                         }
                     }
 
-                    if let (Some(main_root), Some((wt_path, raw_branch, branch_label))) =
-                        (main_root.as_deref(), open_menu_target)
+                    if let Some((wt_path, raw_branch, branch_label, can_delete)) = open_menu_target
                     {
                         render_worktree_actions_menu(
                             ui.ctx(),
                             tokens,
                             mission.id,
-                            main_root,
+                            main_root.as_deref(),
                             &wt_path,
                             &raw_branch,
                             &branch_label,
+                            can_delete,
                             state,
                             actions,
                         );
@@ -3093,10 +3099,11 @@ fn render_worktree_actions_menu(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
     mission_id: Uuid,
-    main_root: &Path,
+    main_root: Option<&Path>,
     wt_path: &Path,
     raw_branch: &str,
     branch_label: &str,
+    can_delete: bool,
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
@@ -3105,15 +3112,28 @@ fn render_worktree_actions_menu(
         return;
     }
 
-    let menu_width = 164.0;
+    let show_delete = can_delete && main_root.is_some();
+    let menu_width = 172.0;
     let screen = ctx.content_rect();
     let anchor = state.open_wt_menu_anchor.unwrap_or_else(|| screen.center());
     let x = (anchor.x - menu_width).clamp(screen.left() + 8.0, screen.right() - menu_width - 8.0);
-    let y = (anchor.y + 4.0).clamp(screen.top() + 8.0, screen.bottom() - 60.0);
+    let min_bottom_pad = if show_delete { 88.0 } else { 52.0 };
+    let y = (anchor.y + 4.0).clamp(screen.top() + 8.0, screen.bottom() - min_bottom_pad);
 
     let is_mutating = state.is_wt_mutating();
+    let mut copy_path_clicked = false;
     let mut delete_clicked = false;
     let shadow_alpha = if tokens.is_dark { 140 } else { 50 };
+    let copy_label = if show_delete {
+        "Copy worktree path"
+    } else {
+        "Copy path"
+    };
+    let copy_acc_label = if show_delete {
+        format!("Copy worktree path for {branch_label}")
+    } else {
+        format!("Copy path for {branch_label}")
+    };
 
     let area_resp = egui::Area::new(egui::Id::unique("wizard_worktree_actions_menu"))
         .kind(egui::UiKind::Menu)
@@ -3132,23 +3152,58 @@ fn render_worktree_actions_menu(
                     color: color_with_alpha(Color32::BLACK, shadow_alpha),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(menu_width - 10.0);
-                    let resp = ui.add_enabled(
-                        !is_mutating,
-                        StyledButton::new(tokens, "Delete worktree", ButtonTone::Ghost)
+                    let inner_w = menu_width - 10.0;
+                    ui.set_width(inner_w);
+                    let copy_resp = ui.add(
+                        StyledButton::new(tokens, copy_label, ButtonTone::Ghost)
                             .font_size(12.0)
-                            .text_color(tokens.accent_coral)
                             .corner_radius(6)
-                            .min_size(egui::vec2(menu_width - 10.0, 28.0))
-                            .accessible_label(format!("Delete worktree {branch_label}")),
+                            .min_size(egui::vec2(inner_w, 28.0))
+                            .accessible_label(copy_acc_label),
                     );
-                    if resp.clicked() {
-                        delete_clicked = true;
+                    if copy_resp.clicked() {
+                        copy_path_clicked = true;
+                    }
+
+                    if show_delete {
+                        ui.add_space(4.0);
+                        let (sep_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(inner_w, 1.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [sep_rect.left_center(), sep_rect.right_center()],
+                            Stroke::new(1.0, tokens.border_subtle),
+                        );
+                        ui.add_space(4.0);
+
+                        let resp = ui.add_enabled(
+                            !is_mutating,
+                            StyledButton::new(tokens, "Delete worktree", ButtonTone::Ghost)
+                                .font_size(12.0)
+                                .text_color(tokens.accent_coral)
+                                .corner_radius(6)
+                                .min_size(egui::vec2(inner_w, 28.0))
+                                .accessible_label(format!("Delete worktree {branch_label}")),
+                        );
+                        if resp.clicked() {
+                            delete_clicked = true;
+                        }
                     }
                 });
         });
 
-    if delete_clicked {
+    if copy_path_clicked {
+        state.close_wt_menu();
+        actions.copy_text = Some(wt_path.display().to_string());
+        let toast_msg = if show_delete {
+            "Copied worktree path"
+        } else {
+            "Copied path"
+        };
+        actions.toast = Some((toast_msg.to_string(), tokens.accent_sky));
+        return;
+    }
+
+    if delete_clicked && let Some(main_root) = main_root {
         state.close_wt_menu();
         let item_label = if raw_branch.trim().is_empty() {
             wt_path
