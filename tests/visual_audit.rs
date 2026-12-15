@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "visual-audit")]
+use std::path::Path;
+use std::path::PathBuf;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -74,6 +76,7 @@ fn harness(temp: &TempDir, view: MainView) -> Harness<'static, ShipDeckApp> {
         .build_ui_state(|ui, app| app.render_in_ui(ui), app)
 }
 
+#[cfg(feature = "visual-audit")]
 fn save_shot(harness: &mut Harness<'_, ShipDeckApp>, out_dir: &Path, filename: &str) {
     harness.run_steps(2);
     harness.remove_cursor();
@@ -83,6 +86,7 @@ fn save_shot(harness: &mut Harness<'_, ShipDeckApp>, out_dir: &Path, filename: &
         .expect("save visual audit screenshot");
 }
 
+#[cfg(feature = "visual-audit")]
 #[test]
 #[ignore = "manual headless screenshot audit"]
 fn render_all_views_screenshots() {
