@@ -268,9 +268,7 @@ impl SortableList {
             return Some(ev);
         }
 
-        let Some(mut state) = self.drag_state.take() else {
-            return None;
-        };
+        let mut state = self.drag_state.take()?;
 
         let (primary_down, pointer_pos, esc_pressed) = ui.ctx().input(|i| {
             (
