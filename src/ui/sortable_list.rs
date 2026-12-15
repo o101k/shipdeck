@@ -80,7 +80,7 @@ pub struct SortableList {
 
 impl SortableList {
     /// Begins tracking a sortable vertical list of `item_count` items.
-    pub fn begin(ui: &Ui, id_source: impl Hash, item_count: usize) -> Self {
+    pub fn begin(ui: &Ui, id_source: impl Hash + std::fmt::Debug, item_count: usize) -> Self {
         let id = Id::unique(("shipdeck_sortable_list", id_source));
         let mut drag_state = ui.ctx().data(|d| d.get_temp::<SortableDragState>(id));
         if let Some(ref state) = drag_state
