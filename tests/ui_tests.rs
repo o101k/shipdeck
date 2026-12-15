@@ -286,15 +286,23 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
     data.missions[0].extra_checks = vec!["First check".into(), "Second check".into()];
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
+    assert!(harness.query_by_label("Move item 1 up").is_none());
+    assert!(harness.query_by_label("Move item 1 down").is_none());
     harness.get_by_label("Edit item 1").click();
     harness.run();
     assert!(harness.query_by_label("Edit Item 1").is_some());
-    harness.get_by_label("Move item 1 down").click();
-    harness.run();
+    let first_handle = harness.get_by_label("Drag to reorder item 1").rect().center();
+    let second_rect = harness.get_by_label("Drag to reorder item 2").rect();
+    drag_pointer(
+        &mut harness,
+        first_handle,
+        egui::pos2(second_rect.center().x, second_rect.bottom() + 14.0),
+    );
     assert_eq!(
         harness.state().data.missions[0].extra_checks,
         vec!["Second check", "First check"]
     );
+    assert_eq!(harness.state().wizard_state.editing_extra_check_idx, Some(1));
     harness.get_by_label("Remove item 1").click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
@@ -1197,4 +1205,153 @@ fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
             .find(|m| m.id == unselected_id)
             .is_some_and(|m| m.snoozed_until.is_some())
     );
+}
+
+fn drag_pointer(harness: &mut Harness<'_, ShipDeckApp>, from: egui::Pos2, to: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(from));
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    let mid = egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+    harness.event(egui::Event::PointerMoved(mid));
+    harness.step();
+    harness.event(egui::Event::PointerMoved(to));
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+}
+
+#[test]
+fn new_pass_keeps_sidebar_mission_order_unchanged() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+    let first = Mission {
+        title: "Alpha mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    let second = Mission {
+        title: "Beta mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    let third = Mission {
+        title: "Gamma mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    let second_id = second.id;
+    data.missions = vec![first, second, third];
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    // Start Pass 2 on the middle mission ("Beta mission") via its actions menu.
+    harness.get_by_label("Mission actions: Beta mission").click();
+    harness.run();
+    harness.get_by_label("New Pass").click();
+    harness.run();
+
+    // Sidebar order must remain Alpha -> Beta (Pass 1 & 2) -> Gamma.
+    let mut group_titles: Vec<String> = Vec::new();
+    for m in &harness.state().data.missions {
+        if group_titles.last().map(String::as_str) != Some(m.title.as_str()) {
+            group_titles.push(m.title.clone());
+        }
+    }
+    assert_eq!(
+        group_titles,
+        vec!["Alpha mission", "Beta mission", "Gamma mission"]
+    );
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .filter(|m| m.group_key() == second_id)
+            .count()
+            == 2
+    );
+}
+
+#[test]
+fn sidebar_missions_support_drag_and_drop_reordering() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+    let alpha = Mission {
+        title: "Alpha mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    let beta = Mission {
+        title: "Beta mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    let gamma = Mission {
+        title: "Gamma mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    data.missions = vec![alpha, beta, gamma];
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    // Drag Gamma above Alpha via its drag handle.
+    let gamma_handle = harness
+        .get_by_label("Drag to reorder mission: Gamma mission")
+        .rect()
+        .center();
+    let alpha_rect = harness
+        .get_by_label("Drag to reorder mission: Alpha mission")
+        .rect();
+    drag_pointer(
+        &mut harness,
+        gamma_handle,
+        egui::pos2(alpha_rect.center().x, alpha_rect.top() - 10.0),
+    );
+    let titles: Vec<&str> = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .map(|m| m.title.as_str())
+        .collect();
+    assert_eq!(titles, vec!["Gamma mission", "Alpha mission", "Beta mission"]);
+
+    // Drag Gamma back below Beta.
+    let gamma_handle = harness
+        .get_by_label("Drag to reorder mission: Gamma mission")
+        .rect()
+        .center();
+    let beta_card_rect = harness
+        .get_by_label("Drag to reorder mission: Beta mission")
+        .rect();
+    drag_pointer(
+        &mut harness,
+        gamma_handle,
+        egui::pos2(beta_card_rect.center().x, beta_card_rect.bottom() + 45.0),
+    );
+    let titles: Vec<&str> = harness
+        .state()
+        .data
+        .missions
+        .iter()
+        .map(|m| m.title.as_str())
+        .collect();
+    assert_eq!(titles, vec!["Alpha mission", "Beta mission", "Gamma mission"]);
 }

@@ -35,6 +35,7 @@ use super::rich_editor::{
     RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
     starts_with_structured_block,
 };
+use super::sortable_list::{SortableList, apply_reorder, remap_index_after_reorder};
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
@@ -3741,8 +3742,7 @@ fn render_extra_checks_section(
     }
 
     let total_checks = mission.extra_checks.len();
-    let mut move_up_idx: Option<usize> = None;
-    let mut move_down_idx: Option<usize> = None;
+    let mut sortable = SortableList::begin(ui, ("wizard_extra_checks", mission.id), total_checks);
     let mut start_edit_idx: Option<usize> = None;
     let mut save_edit: Option<(usize, String)> = None;
     let mut cancel_edit = false;
@@ -3758,8 +3758,9 @@ fn render_extra_checks_section(
         } else {
             1.0
         };
+        let mut item_rect = None;
         with_slide_fade(ui, enter_t, egui::vec2(0.0, 8.0), |ui| {
-            Frame::new()
+            let frame_resp = Frame::new()
                 .fill(tokens.bg_surface_elevated)
                 .stroke(Stroke::new(
                     if is_editing { 1.4 } else { 1.0 },
@@ -3775,6 +3776,12 @@ fn render_extra_checks_section(
                     ui.set_min_width(ui.available_width());
                     if is_editing {
                         ui.horizontal(|ui| {
+                            sortable.drag_handle(
+                                ui,
+                                tokens,
+                                idx,
+                                &format!("Drag to reorder item {}", idx + 1),
+                            );
                             ui.label(
                                 RichText::new(format!("Edit #{}", idx + 1))
                                     .size(11.5)
@@ -3786,54 +3793,6 @@ fn render_extra_checks_section(
                                 ("wizard_extra_check_edit_hdr_actions", mission.id, idx),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = 3.0;
-                                    if ui
-                                        .add_enabled(
-                                            idx > 0,
-                                            StyledButton::icon(
-                                                tokens,
-                                                UiIcon::arrow_up(),
-                                                ButtonTone::Ghost,
-                                            )
-                                            .icon_size(12.0)
-                                            .text_color(tokens.text_muted)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(22.0, 22.0))
-                                            .padding(egui::vec2(4.0, 2.0))
-                                            .accessible_label(format!(
-                                                "Move item {} up",
-                                                idx + 1
-                                            )),
-                                        )
-                                        .on_hover_text("Move up")
-                                        .on_disabled_hover_text("First")
-                                        .clicked()
-                                    {
-                                        move_up_idx = Some(idx);
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            idx + 1 < total_checks,
-                                            StyledButton::icon(
-                                                tokens,
-                                                UiIcon::arrow_down(),
-                                                ButtonTone::Ghost,
-                                            )
-                                            .icon_size(12.0)
-                                            .text_color(tokens.text_muted)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(22.0, 22.0))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Move item {} down",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Move down")
-                                        .on_disabled_hover_text("Last")
-                                        .clicked()
-                                    {
-                                        move_down_idx = Some(idx);
-                                    }
                                     let del_resp = ui
                                         .add(
                                             StyledButton::new(tokens, "×", ButtonTone::Ghost)
@@ -3930,6 +3889,12 @@ fn render_extra_checks_section(
                         }
                     } else {
                         ui.horizontal_top(|ui| {
+                            sortable.drag_handle(
+                                ui,
+                                tokens,
+                                idx,
+                                &format!("Drag to reorder item {}", idx + 1),
+                            );
                             if !starts_with_structured_block(check) {
                                 ui.label(
                                     RichText::new("•")
@@ -3938,7 +3903,7 @@ fn render_extra_checks_section(
                                         .color(tokens.accent_amber),
                                 );
                             }
-                            let content_w = (ui.available_width() - 170.0).max(130.0);
+                            let content_w = (ui.available_width() - 118.0).max(130.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(content_w, 0.0),
                                 egui::Layout::top_down(egui::Align::LEFT),
@@ -3968,54 +3933,6 @@ fn render_extra_checks_section(
                                     actions.copy_text = Some(check.clone());
                                     actions.toast =
                                         Some(("Copied".to_string(), tokens.accent_sky));
-                                }
-                                if ui
-                                    .add_enabled(
-                                        idx > 0,
-                                        StyledButton::icon(
-                                            tokens,
-                                            UiIcon::arrow_up(),
-                                            ButtonTone::Ghost,
-                                        )
-                                        .icon_size(12.0)
-                                        .text_color(tokens.text_muted)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(22.0, 22.0))
-                                        .padding(egui::vec2(4.0, 2.0))
-                                        .accessible_label(format!(
-                                            "Move item {} up",
-                                            idx + 1
-                                        )),
-                                    )
-                                    .on_hover_text("Move up")
-                                    .on_disabled_hover_text("First")
-                                    .clicked()
-                                {
-                                    move_up_idx = Some(idx);
-                                }
-                                if ui
-                                    .add_enabled(
-                                        idx + 1 < total_checks,
-                                        StyledButton::icon(
-                                            tokens,
-                                            UiIcon::arrow_down(),
-                                            ButtonTone::Ghost,
-                                        )
-                                        .icon_size(12.0)
-                                        .text_color(tokens.text_muted)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(22.0, 22.0))
-                                            .padding(egui::vec2(4.0, 2.0))
-                                            .accessible_label(format!(
-                                                "Move item {} down",
-                                                idx + 1
-                                            )),
-                                    )
-                                    .on_hover_text("Move down")
-                                    .on_disabled_hover_text("Last")
-                                    .clicked()
-                                {
-                                    move_down_idx = Some(idx);
                                 }
                                 if ui
                                     .add(
@@ -4069,9 +3986,15 @@ fn render_extra_checks_section(
                         });
                     }
                 });
+            item_rect = Some(frame_resp.response.rect);
         });
+        if let Some(rect) = item_rect {
+            sortable.register_item(ui, idx, rect, None);
+        }
         ui.add_space(3.0);
     }
+
+    let reorder_event = sortable.finish(ui, tokens);
 
     if cancel_edit {
         state.editing_extra_check_idx = None;
@@ -4090,30 +4013,11 @@ fn render_extra_checks_section(
         state.editing_extra_check_idx = Some(idx);
         state.editing_extra_check_buf = mission.extra_checks[idx].clone();
     }
-    if let Some(idx) = move_up_idx
-        && idx > 0
-        && idx < mission.extra_checks.len()
+    if let Some(ev) = reorder_event
+        && apply_reorder(&mut mission.extra_checks, ev)
     {
-        mission.extra_checks.swap(idx, idx - 1);
         if let Some(edit_i) = state.editing_extra_check_idx {
-            if edit_i == idx {
-                state.editing_extra_check_idx = Some(idx - 1);
-            } else if edit_i == idx - 1 {
-                state.editing_extra_check_idx = Some(idx);
-            }
-        }
-        state.last_added_check_idx = None;
-        actions.dirty = true;
-    } else if let Some(idx) = move_down_idx
-        && idx + 1 < mission.extra_checks.len()
-    {
-        mission.extra_checks.swap(idx, idx + 1);
-        if let Some(edit_i) = state.editing_extra_check_idx {
-            if edit_i == idx {
-                state.editing_extra_check_idx = Some(idx + 1);
-            } else if edit_i == idx + 1 {
-                state.editing_extra_check_idx = Some(idx);
-            }
+            state.editing_extra_check_idx = Some(remap_index_after_reorder(edit_i, ev));
         }
         state.last_added_check_idx = None;
         actions.dirty = true;
