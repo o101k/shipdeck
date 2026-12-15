@@ -674,7 +674,7 @@ impl ShipDeckApp {
                                             w_actions.create_fix_pass_from_report
                                             && self
                                                 .start_fix_pass_from_report(
-                                                    mission_id, report_id, tokens,
+                                                    mission_id, report_id, &tokens,
                                                 )
                                                 .is_some()
                                         {
