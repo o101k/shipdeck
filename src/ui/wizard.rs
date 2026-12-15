@@ -1460,6 +1460,7 @@ fn render_open_in_menu(
                                 let accent = match target.kind {
                                     OpenTargetKind::T3Code => tokens.accent_primary,
                                     OpenTargetKind::Herdr => tokens.accent_mint,
+                                    OpenTargetKind::ClaudeDesktop => tokens.accent_amber,
                                     OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,
                                 };
                                 let subtitle = target.subtitle();
