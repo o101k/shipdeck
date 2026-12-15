@@ -1502,3 +1502,98 @@ fn step2_extra_checks_rows_align_actions_and_handles() {
         copy1.center().y
     );
 }
+
+#[test]
+fn worktree_menus_include_copy_worktree_path_option() {
+    let temp = TempDir::new();
+    let repo_path = temp.0.join("demo-repo");
+    let worktree_path = temp.0.join("demo-feature");
+    let admin_path = repo_path.join(".git/worktrees/demo-feature");
+    fs::create_dir_all(repo_path.join(".git/refs/remotes/origin")).expect("create git metadata");
+    fs::create_dir_all(repo_path.join(".git/refs/heads")).expect("create git branch refs");
+    fs::create_dir_all(&worktree_path).expect("create linked checkout");
+    fs::write(repo_path.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write main HEAD");
+    fs::write(
+        repo_path.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/main\n",
+    )
+    .expect("write remote HEAD");
+    fs::create_dir_all(&admin_path).expect("create worktree admin");
+    fs::write(
+        worktree_path.join(".git"),
+        format!("gitdir: {}\n", admin_path.display()),
+    )
+    .expect("write worktree git pointer");
+    fs::write(admin_path.join("commondir"), "../..\n").expect("write common git dir");
+    fs::write(
+        admin_path.join("gitdir"),
+        format!("{}\n", worktree_path.join(".git").display()),
+    )
+    .expect("write worktree back pointer");
+    fs::write(admin_path.join("HEAD"), "ref: refs/heads/feature/demo\n")
+        .expect("write worktree branch");
+
+    let mission = Mission {
+        title: "Worktree copy mission".into(),
+        attached_repo_path: Some(repo_path),
+        attached_repo_name: "demo-repo".into(),
+        worktree_path: Some(worktree_path),
+        branch: "feature/demo".into(),
+        ..Default::default()
+    };
+
+    let mut harness = harness_with_data(
+        &temp,
+        AppData {
+            missions: vec![mission],
+            ..Default::default()
+        },
+        MainView::Wizard(WizardStep::Step1Repo),
+    );
+    harness.run();
+
+    // Linked worktree "..." menu exposes Copy worktree path + Delete worktree.
+    harness
+        .get_by_label("Worktree actions for feature/demo")
+        .scroll_to_me();
+    harness.run_steps(2);
+    harness
+        .get_by_label("Worktree actions for feature/demo")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().wizard_state.is_wt_menu_open());
+    assert!(harness.query_by_label("Copy worktree path for feature/demo").is_some());
+    assert!(harness.query_by_label("Delete worktree feature/demo").is_some());
+
+    harness
+        .get_by_label("Copy worktree path for feature/demo")
+        .click();
+    harness.run_steps(2);
+    assert!(!harness.state().wizard_state.is_wt_menu_open());
+    assert!(harness.query_by_label("Copied worktree path").is_some());
+
+    // Main checkout "..." menu exposes Copy path without Delete worktree.
+    harness.get_by_label("Worktree actions for main").click();
+    harness.run_steps(2);
+    assert!(harness.state().wizard_state.is_wt_menu_open());
+    assert!(harness.query_by_label("Copy path for main").is_some());
+    assert!(harness.query_by_label("Delete worktree main").is_none());
+
+    harness.get_by_label("Copy path for main").click();
+    harness.run_steps(2);
+    assert!(!harness.state().wizard_state.is_wt_menu_open());
+    assert!(harness.query_by_label("Copied path").is_some());
+
+    // Top-bar "Open in" dropdown also exposes Copy worktree path alongside Copy cd command.
+    harness
+        .get_by_label("Open feature/demo in external app")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().wizard_state.is_open_in_menu_open());
+    assert!(harness.query_by_label("Copy worktree path").is_some());
+    assert!(harness.query_by_label("Copy cd command").is_some());
+
+    harness.get_by_label("Copy worktree path").click();
+    harness.run_steps(2);
+    assert!(!harness.state().wizard_state.is_open_in_menu_open());
+}
