@@ -1112,3 +1112,89 @@ fn top_bar_and_command_palette_surface_available_update() {
             .is_some()
     );
 }
+
+#[test]
+fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].title = "Selected mission".into();
+
+    let mut unselected = data.missions[0].clone();
+    unselected.id = Uuid::new_v4();
+    unselected.title = "Unselected mission".into();
+    let unselected_id = unselected.id;
+
+    let mut series_p1 = data.missions[0].clone();
+    series_p1.id = Uuid::new_v4();
+    series_p1.title = "Series mission".into();
+    let series_id = series_p1.id;
+    series_p1.series_id = Some(series_id);
+    let mut series_p2 = series_p1.create_next_pass(2, series_id);
+    series_p2.id = Uuid::new_v4();
+    series_p2.series_id = Some(series_id);
+
+    data.missions.push(unselected);
+    data.missions.push(series_p1);
+    data.missions.push(series_p2);
+
+    let selected_id = data.missions[0].id;
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    // Selected single card exposes both triggers.
+    assert!(harness.query_by_label("Mission actions: Selected mission").is_some());
+    assert!(harness.query_by_label("Snooze mission: Selected mission").is_some());
+
+    // Unselected single card also exposes both triggers without hover or selection.
+    assert!(harness.query_by_label("Mission actions: Unselected mission").is_some());
+    assert!(harness.query_by_label("Snooze mission: Unselected mission").is_some());
+
+    // Unselected series card exposes its snooze trigger and action menus on every pass row.
+    assert!(harness.query_by_label("Snooze mission: Series mission").is_some());
+    assert!(harness.query_by_label("Mission actions: Series mission — Pass 1").is_some());
+    assert!(harness.query_by_label("Mission actions: Series mission — Pass 2").is_some());
+
+    // Clicking the action menu -> Rename on an unselected mission starts renaming
+    // without changing the currently selected mission.
+    harness.get_by_label("Mission actions: Unselected mission").click();
+    harness.run();
+    assert!(harness.query_by_label("Mark Done").is_some());
+    harness.get_by_label("Rename").click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(selected_id));
+    assert_eq!(
+        harness.state().left_rail_state.renaming_mission_id,
+        Some(unselected_id)
+    );
+    harness.state_mut().left_rail_state.rename_buf = "Renamed unselected".into();
+    harness.get_by_label("Save mission name").click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(selected_id));
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == unselected_id)
+            .is_some_and(|m| m.title == "Renamed unselected")
+    );
+
+    // Clicking snooze on an unselected mission opens its menu and snoozes it
+    // without changing selection.
+    harness.get_by_label("Snooze mission: Renamed unselected").click();
+    harness.run();
+    assert!(harness.query_by_label("In 1 hour").is_some());
+    harness.get_by_label("In 1 hour").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().selected_mission_id, Some(selected_id));
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == unselected_id)
+            .is_some_and(|m| m.snoozed_until.is_some())
+    );
+}
