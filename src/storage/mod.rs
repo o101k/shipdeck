@@ -411,8 +411,9 @@ impl StorageManager {
 
         let seed_defaults = presets::seed_initial_data();
 
-        let settings = load_part(&self.settings_path(), &mut warnings)?
+        let mut settings = load_part(&self.settings_path(), &mut warnings)?
             .unwrap_or_else(|| seed_defaults.settings.clone());
+        settings.ensure_builtin_open_targets();
         let repos = load_vec_part(&self.repos_path(), &mut warnings)?
             .unwrap_or_else(|| seed_defaults.repos.clone());
         let playbooks = load_vec_part(&self.playbooks_path(), &mut warnings)?

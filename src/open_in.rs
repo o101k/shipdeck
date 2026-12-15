@@ -1,9 +1,10 @@
 //! Generic "Open worktree in…" launchers.
 //!
-//! Supports built-in integrations for the **T3 Code** desktop app (`t3 app <path>`) and
-//! **Herdr** desktop app (`herdr-app ls` / `herdr-app do space.new`), plus arbitrary
-//! user-configured command templates with `{{worktree_path}}`, `{{repo_root}}`,
-//! `{{branch}}`, `{{title}}`, and `{{repo_name}}` placeholders.
+//! Supports built-in integrations for the **T3 Code** desktop app (`t3 app <path>`),
+//! **Herdr** desktop app (`herdr-app ls` / `herdr-app do space.new`), and **Claude Desktop**
+//! (`claude://code/new?folder=<path>`), plus arbitrary user-configured command templates with
+//! `{{worktree_path}}`, `{{repo_root}}`, `{{branch}}`, `{{title}}`, and `{{repo_name}}`
+//! placeholders.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,7 @@ pub fn is_open_target_available(target: &OpenTarget) -> bool {
     match &target.kind {
         OpenTargetKind::T3Code => resolve_cli_binary("t3").is_some(),
         OpenTargetKind::Herdr => resolve_herdr_app_binary().is_some(),
+        OpenTargetKind::ClaudeDesktop => is_claude_desktop_available(),
         OpenTargetKind::CustomCommand { program, .. } => {
             let trimmed = program.trim();
             if trimmed.is_empty() {
@@ -169,6 +171,7 @@ pub fn launch_open_target(
     match &target.kind {
         OpenTargetKind::T3Code => launch_t3_code(&label, ctx),
         OpenTargetKind::Herdr => launch_herdr(&label, ctx),
+        OpenTargetKind::ClaudeDesktop => launch_claude_desktop(&label, ctx),
         OpenTargetKind::CustomCommand { program, args } => {
             launch_custom_command(&label, program, args, ctx)
         }
@@ -295,6 +298,148 @@ fn launch_t3_code(label: &str, ctx: &WorktreeLaunchContext) -> Result<LaunchOutc
     Ok(LaunchOutcome {
         target_label: label.to_string(),
         message: format!("Opened {} as a new thread in {label}", ctx.worktree_label()),
+    })
+}
+
+/// Builds the `claude://code/new?folder=<path>` deep link for launching a new Claude Code
+/// chat scoped to `folder` in the Claude Desktop app.
+pub fn build_claude_desktop_code_url(folder: &Path) -> String {
+    let encoded = percent_encode_query_component(&folder.to_string_lossy());
+    format!("claude://code/new?folder={encoded}")
+}
+
+fn percent_encode_query_component(raw: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(raw.len());
+    for &byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Returns `true` when the Claude Desktop app (or `claude://` URL handler) appears to be
+/// installed on this machine.
+pub fn is_claude_desktop_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Claude.app").is_dir() {
+            return true;
+        }
+        if let Some(base_dirs) = directories::BaseDirs::new()
+            && base_dirs.home_dir().join("Applications/Claude.app").is_dir()
+        {
+            return true;
+        }
+        false
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if resolve_cli_binary("claude-desktop").is_some() {
+            return true;
+        }
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app_data);
+            for rel in [
+                "AnthropicClaude\\claude.exe",
+                "AnthropicClaude\\Claude.exe",
+                "Programs\\claude-desktop\\Claude.exe",
+                "Programs\\Claude\\Claude.exe",
+            ] {
+                if base.join(rel).is_file() {
+                    return true;
+                }
+            }
+        }
+        if let Some(program_files) = std::env::var_os("PROGRAMFILES")
+            && PathBuf::from(program_files)
+                .join("Claude\\Claude.exe")
+                .is_file()
+        {
+            return true;
+        }
+        false
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if resolve_cli_binary("claude-desktop").is_some() {
+            return true;
+        }
+        if let Some(xdg_mime) = resolve_cli_binary("xdg-mime")
+            && let Ok(output) = Command::new(xdg_mime)
+                .args(["query", "default", "x-scheme-handler/claude"])
+                .stdin(Stdio::null())
+                .output()
+            && output.status.success()
+            && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+        {
+            return true;
+        }
+        false
+    }
+}
+
+fn open_external_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        run_cli_command(Path::new("open"), &[OsStr::new(url)]).map(|_| ())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("Failed to open URL via rundll32: {err}"))
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let opener = resolve_cli_binary("xdg-open").ok_or_else(|| {
+            "Could not find 'xdg-open' to open Claude Desktop deep links.".to_string()
+        })?;
+        Command::new(opener)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| format!("Failed to open URL via xdg-open: {err}"))
+    }
+}
+
+fn launch_claude_desktop(
+    label: &str,
+    ctx: &WorktreeLaunchContext,
+) -> Result<LaunchOutcome, String> {
+    if !is_claude_desktop_available() {
+        return Err(
+            "Could not find the Claude Desktop app. Install Claude Desktop first.".to_string(),
+        );
+    }
+
+    let url = build_claude_desktop_code_url(&ctx.target_path);
+    open_external_url(&url).map_err(|err| {
+        format!(
+            "Claude Desktop failed to open {}: {err}",
+            ctx.worktree_label()
+        )
+    })?;
+
+    Ok(LaunchOutcome {
+        target_label: label.to_string(),
+        message: format!("Opened {} as a new chat in {label}", ctx.worktree_label()),
     })
 }
 
@@ -770,12 +915,37 @@ mod tests {
     fn app_settings_open_targets_round_trip_and_default_backfill() {
         use crate::model::{AppSettings, OpenTarget, OpenTargetKind};
 
-        // Older settings.toml without `open_targets` should backfill T3 Code + Herdr defaults.
+        // Older settings.toml without `open_targets` should backfill T3 Code, Herdr, and Claude Desktop defaults.
         let legacy_toml = "auto_copy_on_dispatch = true\n";
         let loaded: AppSettings = toml::from_str(legacy_toml).expect("parse legacy settings");
-        assert_eq!(loaded.open_targets.len(), 2);
+        assert_eq!(loaded.open_targets.len(), 3);
         assert_eq!(loaded.open_targets[0].kind, OpenTargetKind::T3Code);
         assert_eq!(loaded.open_targets[1].kind, OpenTargetKind::Herdr);
+        assert_eq!(loaded.open_targets[2].kind, OpenTargetKind::ClaudeDesktop);
+
+        // Existing settings.toml that predates Claude Desktop should backfill it without disturbing existing targets.
+        let mut partial = AppSettings {
+            open_targets: vec![
+                OpenTarget {
+                    id: "t3code".to_string(),
+                    label: "T3 Code".to_string(),
+                    kind: OpenTargetKind::T3Code,
+                    enabled: false,
+                },
+                OpenTarget {
+                    id: "herdr".to_string(),
+                    label: "Herdr".to_string(),
+                    kind: OpenTargetKind::Herdr,
+                    enabled: true,
+                },
+            ],
+            ..AppSettings::default()
+        };
+        partial.ensure_builtin_open_targets();
+        assert_eq!(partial.open_targets.len(), 3);
+        assert!(!partial.open_targets[0].enabled);
+        assert_eq!(partial.open_targets[2].kind, OpenTargetKind::ClaudeDesktop);
+        assert!(partial.open_targets[2].enabled);
 
         // Adding a custom launcher round-trips cleanly through TOML.
         let mut updated = loaded;
@@ -855,5 +1025,17 @@ mod tests {
 
         let unnamed = format_herdr_space_new_json(Path::new("/work/shipdeck"), None, false);
         assert_eq!(unnamed, r#"{"folder":"/work/shipdeck","focus":false}"#);
+    }
+
+    #[test]
+    fn build_claude_desktop_code_url_percent_encodes_folder_paths() {
+        assert_eq!(
+            build_claude_desktop_code_url(Path::new("/Users/me/my repo/worktree-1")),
+            "claude://code/new?folder=%2FUsers%2Fme%2Fmy%20repo%2Fworktree-1"
+        );
+        assert_eq!(
+            build_claude_desktop_code_url(Path::new(r"C:\Users\me\repo&branch#1")),
+            "claude://code/new?folder=C%3A%5CUsers%5Cme%5Crepo%26branch%231"
+        );
     }
 }

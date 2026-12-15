@@ -692,6 +692,9 @@ pub enum OpenTargetKind {
     /// Opens the target checkout inside its parent repository space in the Herdr desktop app
     /// (creating the parent space first if it is not open yet).
     Herdr,
+    /// Opens the target checkout as a new Claude Code chat in the Claude Desktop app
+    /// (`claude://code/new?folder=<path>`).
+    ClaudeDesktop,
     /// Runs a user-configured command template with `{{worktree_path}}`, `{{repo_root}}`,
     /// `{{branch}}`, `{{title}}`, and `{{repo_name}}` placeholders.
     CustomCommand {
@@ -729,6 +732,7 @@ impl OpenTarget {
         match &self.kind {
             OpenTargetKind::T3Code => "New thread in T3 Code app".to_string(),
             OpenTargetKind::Herdr => "Worktree in Herdr repo space".to_string(),
+            OpenTargetKind::ClaudeDesktop => "New chat in Claude Desktop".to_string(),
             OpenTargetKind::CustomCommand { program, args } => {
                 let prog = program.trim();
                 if args.is_empty() {
@@ -745,7 +749,10 @@ impl OpenTarget {
     }
 
     pub fn is_builtin(&self) -> bool {
-        matches!(self.kind, OpenTargetKind::T3Code | OpenTargetKind::Herdr)
+        matches!(
+            self.kind,
+            OpenTargetKind::T3Code | OpenTargetKind::Herdr | OpenTargetKind::ClaudeDesktop
+        )
     }
 }
 
@@ -763,6 +770,12 @@ pub fn default_open_targets() -> Vec<OpenTarget> {
             kind: OpenTargetKind::Herdr,
             enabled: true,
         },
+        OpenTarget {
+            id: "claude-desktop".to_string(),
+            label: "Claude Desktop".to_string(),
+            kind: OpenTargetKind::ClaudeDesktop,
+            enabled: true,
+        },
     ]
 }
 
@@ -778,6 +791,18 @@ pub struct AppSettings {
     pub selected_mission_id: Option<Uuid>,
     #[serde(default = "default_open_targets")]
     pub open_targets: Vec<OpenTarget>,
+}
+
+impl AppSettings {
+    /// Appends any newly introduced built-in `OpenTarget` entries that are missing from a
+    /// persisted `settings.toml`, preserving existing entries and their enabled/disabled state.
+    pub fn ensure_builtin_open_targets(&mut self) {
+        for builtin in default_open_targets() {
+            if !self.open_targets.iter().any(|t| t.kind == builtin.kind) {
+                self.open_targets.push(builtin);
+            }
+        }
+    }
 }
 
 impl Default for AppSettings {
