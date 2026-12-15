@@ -1311,17 +1311,24 @@ fn sidebar_missions_support_drag_and_drop_reordering() {
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
 
-    // Drag Gamma above Alpha via its drag handle.
-    let gamma_handle = harness
-        .get_by_label("Drag to reorder mission: Gamma mission")
+    // Sidebar mission cards have no separate drag handle icon — the whole card is draggable.
+    assert!(
+        harness
+            .query_by_label("Drag to reorder mission: Gamma mission")
+            .is_none()
+    );
+
+    // Drag Gamma above Alpha directly by its card body.
+    let gamma_card = harness
+        .get_by_label("Mission: Gamma mission (Example Repo, Active)")
         .rect()
         .center();
     let alpha_rect = harness
-        .get_by_label("Drag to reorder mission: Alpha mission")
+        .get_by_label("Mission: Alpha mission (Example Repo, Active)")
         .rect();
     drag_pointer(
         &mut harness,
-        gamma_handle,
+        gamma_card,
         egui::pos2(alpha_rect.center().x, alpha_rect.top() - 10.0),
     );
     let titles: Vec<&str> = harness
@@ -1334,17 +1341,17 @@ fn sidebar_missions_support_drag_and_drop_reordering() {
     assert_eq!(titles, vec!["Gamma mission", "Alpha mission", "Beta mission"]);
 
     // Drag Gamma back below Beta.
-    let gamma_handle = harness
-        .get_by_label("Drag to reorder mission: Gamma mission")
+    let gamma_card = harness
+        .get_by_label("Mission: Gamma mission (Example Repo, Active)")
         .rect()
         .center();
     let beta_card_rect = harness
-        .get_by_label("Drag to reorder mission: Beta mission")
+        .get_by_label("Mission: Beta mission (Example Repo, Active)")
         .rect();
     drag_pointer(
         &mut harness,
-        gamma_handle,
-        egui::pos2(beta_card_rect.center().x, beta_card_rect.bottom() + 45.0),
+        gamma_card,
+        egui::pos2(beta_card_rect.center().x, beta_card_rect.bottom() + 20.0),
     );
     let titles: Vec<&str> = harness
         .state()
@@ -1354,4 +1361,144 @@ fn sidebar_missions_support_drag_and_drop_reordering() {
         .map(|m| m.title.as_str())
         .collect();
     assert_eq!(titles, vec!["Alpha mission", "Beta mission", "Gamma mission"]);
+}
+
+#[test]
+fn sidebar_series_card_is_fully_clickable_and_draggable() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+    let pass1 = Mission {
+        title: "Series mission".into(),
+        repo_id: Some(repo_id),
+        pass_number: 1,
+        ..Default::default()
+    };
+    let pass2 = Mission {
+        title: "Series mission".into(),
+        repo_id: Some(repo_id),
+        series_id: Some(pass1.id),
+        pass_number: 2,
+        ..Default::default()
+    };
+    let other = Mission {
+        title: "Other mission".into(),
+        repo_id: Some(repo_id),
+        ..Default::default()
+    };
+    let pass1_id = pass1.id;
+    let pass2_id = pass2.id;
+    let other_id = other.id;
+    data.missions = vec![pass1, pass2, other];
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.state_mut().selected_mission_id = Some(other_id);
+    harness.run();
+
+    assert!(
+        harness
+            .query_by_label("Drag to reorder mission: Series mission")
+            .is_none()
+    );
+
+    // Click on the series card's body area (repo pill row / margin, not on the title or pass rows)
+    // and verify it opens the latest pass (Pass 2).
+    let series_rect = harness
+        .get_by_label("Mission series: Series mission (Example Repo, 2 passes, Active)")
+        .rect();
+    let pass1_rect = harness
+        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .rect();
+    let body_click_pos = egui::pos2(series_rect.left() + 24.0, pass1_rect.top() - 10.0);
+    harness.event(egui::Event::PointerMoved(body_click_pos));
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: body_click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: body_click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(pass2_id));
+
+    // Clicking a specific pass sub-row still selects that pass.
+    harness
+        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(pass1_id));
+
+    // Dragging the series card from its body area below Other mission reorders the whole series.
+    let series_rect = harness
+        .get_by_label("Mission series: Series mission (Example Repo, 2 passes, Active)")
+        .rect();
+    let pass1_rect = harness
+        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .rect();
+    let other_rect = harness
+        .get_by_label("Mission: Other mission (Example Repo, Active)")
+        .rect();
+    drag_pointer(
+        &mut harness,
+        egui::pos2(series_rect.left() + 24.0, pass1_rect.top() - 10.0),
+        egui::pos2(other_rect.center().x, other_rect.bottom() + 20.0),
+    );
+    assert_eq!(harness.state().data.missions[0].id, other_id);
+    assert_eq!(harness.state().data.missions[1].id, pass1_id);
+    assert_eq!(harness.state().data.missions[2].id, pass2_id);
+
+    // Dragging the series card starting from a pass sub-row back above Other mission also works.
+    let pass1_center = harness
+        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .rect()
+        .center();
+    let other_rect = harness
+        .get_by_label("Mission: Other mission (Example Repo, Active)")
+        .rect();
+    drag_pointer(
+        &mut harness,
+        pass1_center,
+        egui::pos2(other_rect.center().x, other_rect.top() - 10.0),
+    );
+    assert_eq!(harness.state().data.missions[0].id, pass1_id);
+    assert_eq!(harness.state().data.missions[1].id, pass2_id);
+    assert_eq!(harness.state().data.missions[2].id, other_id);
+}
+
+#[test]
+fn step2_extra_checks_rows_align_actions_and_handles() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks = vec![
+        "Short".into(),
+        "Check Escape key closes modal and restores focus to trigger button.".into(),
+    ];
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    let handle1 = harness.get_by_label("Drag to reorder item 1").rect();
+    let copy1 = harness.get_by_label("Copy item 1").rect();
+    let copy2 = harness.get_by_label("Copy item 2").rect();
+
+    // Right-aligned action buttons should share the same X column regardless of text length.
+    assert!(
+        (copy1.right() - copy2.right()).abs() <= 1.5,
+        "Copy buttons misaligned horizontally: row1={}, row2={}",
+        copy1.right(),
+        copy2.right()
+    );
+    // Drag handle and action buttons should share the same vertical centerline.
+    assert!(
+        (handle1.center().y - copy1.center().y).abs() <= 1.5,
+        "Row controls misaligned vertically: handle_y={}, copy_y={}",
+        handle1.center().y,
+        copy1.center().y
+    );
 }

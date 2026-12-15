@@ -3888,7 +3888,9 @@ fn render_extra_checks_section(
                             }
                         }
                     } else {
+                        const ROW_LINE_H: f32 = 22.0;
                         ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             sortable.drag_handle(
                                 ui,
                                 tokens,
@@ -3896,93 +3898,107 @@ fn render_extra_checks_section(
                                 &format!("Drag to reorder item {}", idx + 1),
                             );
                             if !starts_with_structured_block(check) {
-                                ui.label(
-                                    RichText::new("•")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(tokens.accent_amber),
+                                let (dot_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(6.0, ROW_LINE_H),
+                                    Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    dot_rect.center(),
+                                    2.6,
+                                    tokens.accent_amber,
                                 );
                             }
-                            let content_w = (ui.available_width() - 118.0).max(130.0);
+                            let content_w = (ui.available_width() - 112.0).max(120.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(content_w, 0.0),
                                 egui::Layout::top_down(egui::Align::LEFT),
                                 |ui| {
+                                    ui.set_min_width(content_w);
+                                    let text_line_h =
+                                        ui.text_style_height(&egui::TextStyle::Body);
+                                    let top_pad = ((ROW_LINE_H - text_line_h) * 0.5).max(0.0);
+                                    if top_pad > 0.0 {
+                                        ui.add_space(top_pad);
+                                    }
                                     render_rich_markdown(ui, tokens, check);
                                 },
                             );
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                if ui
-                                    .add(
-                                        StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
-                                            .font_size(11.0)
-                                            .text_color(tokens.text_muted)
-                                            .selected_accent(tokens.accent_sky)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(38.0, 22.0))
-                                            .padding(egui::vec2(6.0, 2.0))
-                                            .accessible_label(format!(
-                                                "Copy item {}",
-                                                idx + 1
-                                            )),
-                                    )
-                                    .on_hover_text("Copy")
-                                    .clicked()
-                                {
-                                    actions.copy_text = Some(check.clone());
-                                    actions.toast =
-                                        Some(("Copied".to_string(), tokens.accent_sky));
-                                }
-                                if ui
-                                    .add(
-                                        StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
-                                            .font_size(11.0)
-                                            .text_color(tokens.text_muted)
-                                            .selected_accent(tokens.accent_primary)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(38.0, 22.0))
-                                            .padding(egui::vec2(6.0, 2.0))
-                                            .accessible_label(format!(
-                                                "Edit item {}",
-                                                idx + 1
-                                            )),
-                                    )
-                                    .on_hover_text("Edit")
-                                    .clicked()
-                                {
-                                    start_edit_idx = Some(idx);
-                                }
-                                let del_resp = ui
-                                    .add(
-                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                            .font_size(12.0)
-                                            .text_color(tokens.text_muted)
-                                            .selected_accent(tokens.accent_coral)
-                                            .corner_radius(6)
-                                            .min_size(egui::vec2(22.0, 22.0))
-                                            .padding(egui::vec2(4.0, 2.0))
-                                            .accessible_label(format!(
-                                                "Remove item {}",
-                                                idx + 1
-                                            )),
-                                    )
-                                    .on_hover_text("Delete");
-                                if del_resp.clicked() {
-                                    actions.request_delete = Some(
-                                        DeleteRequest::new(
-                                            DeleteTarget::ExtraCheck {
-                                                mission_id: mission.id,
-                                                index: idx,
-                                            },
-                                            "Delete item?",
-                                            check,
-                                            "Permanently removes this item.",
+                            right_aligned_horizontal(
+                                ui,
+                                ("wizard_extra_check_row_actions", mission.id, idx),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if ui
+                                        .add(
+                                            StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
+                                                .font_size(11.0)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_sky)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(38.0, ROW_LINE_H))
+                                                .padding(egui::vec2(6.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Copy item {}",
+                                                    idx + 1
+                                                )),
                                         )
-                                        .with_restore_focus(del_resp.id),
-                                    );
-                                }
-                            });
+                                        .on_hover_text("Copy")
+                                        .clicked()
+                                    {
+                                        actions.copy_text = Some(check.clone());
+                                        actions.toast =
+                                            Some(("Copied".to_string(), tokens.accent_sky));
+                                    }
+                                    if ui
+                                        .add(
+                                            StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                                .font_size(11.0)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_primary)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(38.0, ROW_LINE_H))
+                                                .padding(egui::vec2(6.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Edit item {}",
+                                                    idx + 1
+                                                )),
+                                        )
+                                        .on_hover_text("Edit")
+                                        .clicked()
+                                    {
+                                        start_edit_idx = Some(idx);
+                                    }
+                                    let del_resp = ui
+                                        .add(
+                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                                .font_size(12.0)
+                                                .text_color(tokens.text_muted)
+                                                .selected_accent(tokens.accent_coral)
+                                                .corner_radius(6)
+                                                .min_size(egui::vec2(22.0, ROW_LINE_H))
+                                                .padding(egui::vec2(4.0, 2.0))
+                                                .accessible_label(format!(
+                                                    "Remove item {}",
+                                                    idx + 1
+                                                )),
+                                        )
+                                        .on_hover_text("Delete");
+                                    if del_resp.clicked() {
+                                        actions.request_delete = Some(
+                                            DeleteRequest::new(
+                                                DeleteTarget::ExtraCheck {
+                                                    mission_id: mission.id,
+                                                    index: idx,
+                                                },
+                                                "Delete item?",
+                                                check,
+                                                "Permanently removes this item.",
+                                            )
+                                            .with_restore_focus(del_resp.id),
+                                        );
+                                    }
+                                },
+                            );
                         });
                     }
                 });
@@ -4683,11 +4699,18 @@ fn render_carried_checks_section(
                             toggle_idx = Some((idx, checked));
                         }
 
-                        let content_w = (ui.available_width() - 114.0).max(120.0);
+                        const ROW_LINE_H: f32 = 22.0;
+                        let content_w = (ui.available_width() - 112.0).max(120.0);
                         ui.allocate_ui_with_layout(
                             egui::vec2(content_w, 0.0),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
+                                ui.set_min_width(content_w);
+                                let text_line_h = ui.text_style_height(&egui::TextStyle::Body);
+                                let top_pad = ((ROW_LINE_H - text_line_h) * 0.5).max(0.0);
+                                if top_pad > 0.0 {
+                                    ui.add_space(top_pad);
+                                }
                                 if !is_included {
                                     ui.add(
                                         egui::Label::new(
@@ -4704,78 +4727,82 @@ fn render_carried_checks_section(
                             },
                         );
 
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
-                                        .font_size(11.0)
-                                        .text_color(tokens.text_muted)
-                                        .selected_accent(tokens.accent_sky)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(38.0, 22.0))
-                                        .padding(egui::vec2(6.0, 2.0))
-                                        .accessible_label(format!(
-                                            "Copy previous pass item {}",
-                                            idx + 1
-                                        )),
-                                )
-                                .on_hover_text("Copy")
-                                .clicked()
-                            {
-                                actions.copy_text = Some(item.text.clone());
-                                actions.toast =
-                                    Some(("Copied".to_string(), tokens.accent_sky));
-                            }
-                            if ui
-                                .add(
-                                    StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
-                                        .font_size(11.0)
-                                        .text_color(tokens.text_muted)
-                                        .selected_accent(tokens.accent_primary)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(38.0, 22.0))
-                                        .padding(egui::vec2(6.0, 2.0))
-                                        .accessible_label(format!(
-                                            "Edit previous pass item {}",
-                                            idx + 1
-                                        )),
-                                )
-                                .on_hover_text("Edit")
-                                .clicked()
-                            {
-                                start_edit_idx = Some(idx);
-                            }
-                            let del_resp = ui
-                                .add(
-                                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                        .font_size(12.0)
-                                        .text_color(tokens.text_muted)
-                                        .selected_accent(tokens.accent_coral)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(22.0, 22.0))
-                                        .padding(egui::vec2(4.0, 2.0))
-                                        .accessible_label(format!(
-                                            "Remove previous pass item {}",
-                                            idx + 1
-                                        )),
-                                )
-                                .on_hover_text("Remove from this pass");
-                            if del_resp.clicked() {
-                                actions.request_delete = Some(
-                                    DeleteRequest::new(
-                                        DeleteTarget::CarriedCheck {
-                                            mission_id: mission.id,
-                                            index: idx,
-                                        },
-                                        "Remove item?",
-                                        &item.text,
-                                        "Removes this item from this pass (earlier passes stay unchanged).",
+                        right_aligned_horizontal(
+                            ui,
+                            ("wizard_carried_check_row_actions", mission.id, idx),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
+                                            .font_size(11.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_sky)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(38.0, ROW_LINE_H))
+                                            .padding(egui::vec2(6.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Copy previous pass item {}",
+                                                idx + 1
+                                            )),
                                     )
-                                    .with_restore_focus(del_resp.id),
-                                );
-                            }
-                        });
+                                    .on_hover_text("Copy")
+                                    .clicked()
+                                {
+                                    actions.copy_text = Some(item.text.clone());
+                                    actions.toast =
+                                        Some(("Copied".to_string(), tokens.accent_sky));
+                                }
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
+                                            .font_size(11.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_primary)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(38.0, ROW_LINE_H))
+                                            .padding(egui::vec2(6.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Edit previous pass item {}",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Edit")
+                                    .clicked()
+                                {
+                                    start_edit_idx = Some(idx);
+                                }
+                                let del_resp = ui
+                                    .add(
+                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                            .font_size(12.0)
+                                            .text_color(tokens.text_muted)
+                                            .selected_accent(tokens.accent_coral)
+                                            .corner_radius(6)
+                                            .min_size(egui::vec2(22.0, ROW_LINE_H))
+                                            .padding(egui::vec2(4.0, 2.0))
+                                            .accessible_label(format!(
+                                                "Remove previous pass item {}",
+                                                idx + 1
+                                            )),
+                                    )
+                                    .on_hover_text("Remove from this pass");
+                                if del_resp.clicked() {
+                                    actions.request_delete = Some(
+                                        DeleteRequest::new(
+                                            DeleteTarget::CarriedCheck {
+                                                mission_id: mission.id,
+                                                index: idx,
+                                            },
+                                            "Remove item?",
+                                            &item.text,
+                                            "Removes this item from this pass (earlier passes stay unchanged).",
+                                        )
+                                        .with_restore_focus(del_resp.id),
+                                    );
+                                }
+                            },
+                        );
                     });
                 }
             });
