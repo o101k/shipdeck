@@ -1678,7 +1678,7 @@ fn create_fix_pass_from_report_adds_pass_in_same_mission_series() {
     let mut app = ShipDeckApp::new(storage);
     app.active_app = ActiveApp::Missions;
     app.selected_mission_id = Some(source_id);
-    app.main_view = MainView::Wizard(WizardStep::Step3Output);
+    app.main_view = MainView::Wizard(WizardStep::Step3Copy);
 
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1360.0, 1400.0))
