@@ -1,0 +1,324 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Compute version & release notes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      title: ${{ steps.meta.outputs.title }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Determine next pre-1.0 version and PR release notes
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          EXISTING_TAG="$(git tag --points-at HEAD 'v*' | head -n 1 || true)"
+          if [[ -n "${EXISTING_TAG}" ]]; then
+            echo "Commit ${GITHUB_SHA} is already tagged as ${EXISTING_TAG}; skipping release."
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          PR_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '
+            (map(select(.merged_at != null)) | sort_by(.merged_at) | last) // .[0] // empty
+          ' || true)"
+
+          PR_NUMBER=""
+          PR_TITLE=""
+          PR_BODY=""
+          PR_LABELS=""
+          if [[ -n "${PR_JSON}" ]]; then
+            PR_NUMBER="$(printf '%s' "${PR_JSON}" | jq -r '.number // empty')"
+            PR_TITLE="$(printf '%s' "${PR_JSON}" | jq -r '.title // empty')"
+            PR_BODY="$(printf '%s' "${PR_JSON}" | jq -r '.body // empty')"
+            PR_LABELS="$(printf '%s' "${PR_JSON}" | jq -r '[.labels[]?.name | ascii_downcase] | join("\n")')"
+          fi
+
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+          SUBJECT="${PR_TITLE:-${COMMIT_SUBJECT}}"
+
+          CARGO_VERSION="$(awk '
+            /^\[package\]/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+
+          LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
+
+          if [[ -z "${LATEST_TAG}" ]]; then
+            NEXT_VERSION="${CARGO_VERSION}"
+          else
+            LATEST_VER="${LATEST_TAG#v}"
+            LATEST_BASE="${LATEST_VER%%-*}"
+            IFS='.' read -r MAJ MIN PAT <<< "${LATEST_BASE}"
+
+            CARGO_BASE="${CARGO_VERSION%%-*}"
+            IFS='.' read -r CMAJ CMIN CPAT <<< "${CARGO_BASE}"
+
+            if (( CMAJ > MAJ )) || \
+               (( CMAJ == MAJ && CMIN > MIN )) || \
+               (( CMAJ == MAJ && CMIN == MIN && CPAT > PAT )); then
+              NEXT_VERSION="${CARGO_VERSION}"
+            else
+              IS_MINOR=0
+              if [[ "${SUBJECT}" =~ ^feat(\([^)]*\))?!?: ]]; then
+                IS_MINOR=1
+              elif printf '%s\n' "${PR_LABELS}" | grep -qxE 'minor|feat|feature|enhancement'; then
+                IS_MINOR=1
+              fi
+
+              if [[ "${IS_MINOR}" -eq 1 ]]; then
+                NEXT_VERSION="${MAJ}.$((MIN + 1)).0"
+              else
+                NEXT_VERSION="${MAJ}.${MIN}.$((PAT + 1))"
+              fi
+            fi
+          fi
+
+          TAG="v${NEXT_VERSION}"
+          if [[ -n "${PR_TITLE}" ]]; then
+            TITLE="${TAG} — ${PR_TITLE}"
+          else
+            TITLE="ShipDeck ${TAG}"
+          fi
+
+          mkdir -p release-meta
+          NOTES_FILE="release-meta/release-notes.md"
+
+          TRIMMED_BODY="$(printf '%s' "${PR_BODY}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ -n "${TRIMMED_BODY}" ]]; then
+            printf '%s\n' "${PR_BODY}" > "${NOTES_FILE}"
+          elif [[ -n "${PR_TITLE}" ]]; then
+            printf '%s\n' "${PR_TITLE}" > "${NOTES_FILE}"
+          else
+            git log -1 --pretty=%B > "${NOTES_FILE}"
+          fi
+
+          FOOTER=""
+          if [[ -n "${PR_NUMBER}" ]]; then
+            FOOTER="**PR:** #${PR_NUMBER}"
+          fi
+          if [[ -n "${LATEST_TAG}" ]]; then
+            COMPARE_LINK="https://github.com/${GITHUB_REPOSITORY}/compare/${LATEST_TAG}...${TAG}"
+            if [[ -n "${FOOTER}" ]]; then
+              FOOTER="${FOOTER} · **Full Changelog:** ${COMPARE_LINK}"
+            else
+              FOOTER="**Full Changelog:** ${COMPARE_LINK}"
+            fi
+          fi
+          if [[ -n "${FOOTER}" ]]; then
+            printf '\n---\n%s\n' "${FOOTER}" >> "${NOTES_FILE}"
+          fi
+
+          echo "Prepared release ${TAG}: ${TITLE}"
+          {
+            echo "should_release=true"
+            echo "tag=${TAG}"
+            echo "version=${NEXT_VERSION}"
+            echo "title<<__RELEASE_TITLE_EOF__"
+            echo "${TITLE}"
+            echo "__RELEASE_TITLE_EOF__"
+          } >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.meta.outputs.should_release == 'true'
+        with:
+          name: release-notes
+          path: release-meta/release-notes.md
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Stamp release version into Cargo manifests
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v new_ver="${VERSION}" '
+            /^\[package\]/ { in_pkg = 1 }
+            /^\[/ && !/^\[package\]/ { in_pkg = 0 }
+            in_pkg && !done && /^version[[:space:]]*=/ {
+              print "version = \"" new_ver "\""
+              done = 1
+              next
+            }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+
+          awk -v new_ver="${VERSION}" '
+            /^\[\[package\]\]/ { in_pkg = 1; is_shipdeck = 0 }
+            in_pkg && /^name = "shipdeck"$/ { is_shipdeck = 1 }
+            in_pkg && is_shipdeck && /^version = "/ {
+              print "version = \"" new_ver "\""
+              is_shipdeck = 0
+              next
+            }
+            { print }
+          ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
+
+      - name: Build macOS app bundle
+        run: ./scripts/bundle-macos.sh --dist --locked
+
+      - name: Package macOS archive
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          ditto -c -k --sequesterRsrc --keepParent dist/ShipDeck.app "artifacts/shipdeck-${TAG}-macos-arm64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: artifacts/shipdeck-*-macos-arm64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x86_64)
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Stamp release version into Cargo manifests
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v new_ver="${VERSION}" '
+            /^\[package\]/ { in_pkg = 1 }
+            /^\[/ && !/^\[package\]/ { in_pkg = 0 }
+            in_pkg && !done && /^version[[:space:]]*=/ {
+              print "version = \"" new_ver "\""
+              done = 1
+              next
+            }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+
+          awk -v new_ver="${VERSION}" '
+            /^\[\[package\]\]/ { in_pkg = 1; is_shipdeck = 0 }
+            in_pkg && /^name = "shipdeck"$/ { is_shipdeck = 1 }
+            in_pkg && is_shipdeck && /^version = "/ {
+              print "version = \"" new_ver "\""
+              is_shipdeck = 0
+              next
+            }
+            { print }
+          ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
+
+      - name: Build Linux dist binary
+        run: cargo build --profile dist --locked
+
+      - name: Package Linux archive
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="shipdeck-${TAG}-linux-x86_64"
+          mkdir -p "${STAGE_DIR}" artifacts
+          cp target/dist/shipdeck "${STAGE_DIR}/shipdeck"
+          cp README.md "${STAGE_DIR}/README.md"
+          chmod +x "${STAGE_DIR}/shipdeck"
+          tar -czf "artifacts/${STAGE_DIR}.tar.gz" "${STAGE_DIR}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: artifacts/shipdeck-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build-macos, build-linux]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: release-meta
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'macos-*'
+          path: release-assets
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'linux-*'
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum shipdeck-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TITLE: ${{ needs.prepare.outputs.title }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            --target "${GITHUB_SHA}" \
+            --title "${TITLE}" \
+            --notes-file release-meta/release-notes.md \
+            release-assets/*
