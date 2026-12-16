@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{MissionStatus, Playbook, RepoProfile, ThemeMode};
+use super::{MissionStatus, Playbook, RepoProfile, ThemeMode, WizardStep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum MissionMode {
@@ -181,6 +181,8 @@ pub struct Mission {
     pub carried_checks: Vec<CarriedCheck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carried_notes: Vec<CarriedNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_step: Option<WizardStep>,
 }
 
 impl Default for Mission {
@@ -224,6 +226,7 @@ impl Default for Mission {
             since_ref: String::new(),
             carried_checks: Vec::new(),
             carried_notes: Vec::new(),
+            last_step: None,
         }
     }
 }
@@ -251,6 +254,10 @@ impl Mission {
 
     pub fn group_key(&self) -> Uuid {
         self.series_id.unwrap_or(self.id)
+    }
+
+    pub fn latest_report(&self) -> Option<&AgentReport> {
+        self.reports.iter().max_by_key(|r| r.created_at)
     }
 
     pub fn has_active_carried_checks(&self) -> bool {
@@ -381,6 +388,7 @@ impl Mission {
         duplicate.snoozed_until = None;
         duplicate.reports.clear();
         duplicate.series_id = None;
+        duplicate.last_step = None;
         duplicate.inline_repo = self.inline_repo.as_ref().map(|repo| {
             let mut repo = repo.clone();
             repo.id = Uuid::new_v4();
@@ -447,6 +455,7 @@ impl Mission {
         next.since_ref.clear();
         next.carried_checks = carried_checks;
         next.carried_notes = carried_notes;
+        next.last_step = Some(WizardStep::Step2Checks);
         next.inline_repo = self.inline_repo.as_ref().map(|repo| {
             let mut repo = repo.clone();
             repo.id = Uuid::new_v4();
@@ -601,6 +610,15 @@ impl ReportVerdict {
         match self {
             Self::Approve => "Approve",
             Self::RequestChanges => "Request Changes",
+            Self::Comment => "Comment",
+            Self::Blocked => "Blocked",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Approve => "Approved",
+            Self::RequestChanges => "Changes",
             Self::Comment => "Comment",
             Self::Blocked => "Blocked",
         }

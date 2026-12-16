@@ -1720,3 +1720,266 @@ fn create_fix_pass_from_report_adds_pass_in_same_mission_series() {
             .contains("Token validation misses empty bearer headers.")
     );
 }
+
+#[test]
+fn clicking_missions_saves_and_restores_wizard_step_without_auto_jumping() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+    let playbook_id = data.playbooks[0].id;
+
+    // Both missions already have a repo_id selected (like legacy missions or after clicking a repo card).
+    // Neither has `last_step` set yet (backwards-compatible default = None).
+    let mission_a = Mission {
+        title: "Alpha Mission".into(),
+        repo_id: Some(repo_id),
+        playbook_id: Some(playbook_id),
+        status: MissionStatus::Queued,
+        extra_checks: vec!["Check A".into()],
+        last_step: None,
+        ..Default::default()
+    };
+    let mission_b = Mission {
+        title: "Beta Mission".into(),
+        repo_id: Some(repo_id),
+        playbook_id: Some(playbook_id),
+        status: MissionStatus::Queued,
+        extra_checks: vec!["Check B".into()],
+        last_step: None,
+        ..Default::default()
+    };
+    let a_id = mission_a.id;
+    let b_id = mission_b.id;
+    data.missions = vec![mission_a, mission_b];
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(a_id));
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    // Clicking Mission B must NOT auto-jump to Step 2 just because repo_id is set.
+    harness
+        .get_by_label("Mission: Beta Mission (Example Repo, Active)")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(b_id));
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    // Explicitly move Mission B to Step 2.
+    harness.get_by_label("2. Plan").click();
+    harness.run();
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert_eq!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == b_id)
+            .and_then(|m| m.last_step),
+        Some(WizardStep::Step2Checks)
+    );
+
+    // Click back to Mission A -> restores Mission A's Step 1.
+    harness
+        .get_by_label("Mission: Alpha Mission (Example Repo, Active)")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(a_id));
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step1Repo)
+    );
+
+    // Click back to Mission B -> restores Mission B's saved Step 2.
+    harness
+        .get_by_label("Mission: Beta Mission (Example Repo, Active)")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selected_mission_id, Some(b_id));
+    assert_eq!(
+        harness.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+}
+
+#[test]
+fn sidebar_shows_report_verdict_badges_for_single_and_series_missions() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+
+    let single = Mission {
+        title: "Single Reported".into(),
+        repo_id: Some(repo_id),
+        status: MissionStatus::Dispatched,
+        reports: vec![AgentReport {
+            agent: "Claude".into(),
+            verdict: ReportVerdict::Approve,
+            summary: "Looks great".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let mut pass1 = Mission {
+        title: "Series Reported".into(),
+        repo_id: Some(repo_id),
+        status: MissionStatus::Done,
+        pass_number: 1,
+        reports: vec![AgentReport {
+            agent: "Codex".into(),
+            verdict: ReportVerdict::RequestChanges,
+            summary: "Fix edge case".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let series_id = pass1.id;
+    pass1.series_id = Some(series_id);
+
+    let mut pass2 = pass1.create_next_pass(2, series_id);
+    pass2.status = MissionStatus::Dispatched;
+    pass2.reports.push(AgentReport {
+        agent: "Codex".into(),
+        verdict: ReportVerdict::Blocked,
+        summary: "Missing credentials".into(),
+        ..Default::default()
+    });
+
+    data.missions = vec![single, pass1, pass2];
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
+    harness.run();
+
+    // Single mission shows Approved; expanded series shows Changes (Pass 1) and Blocked (Pass 2).
+    assert!(harness.query_by_label("Approved").is_some());
+    assert!(harness.query_by_label("Changes").is_some());
+    assert!(harness.query_by_label("Blocked").is_some());
+
+    // Collapse the series -> header shows the latest pass's Blocked badge, Pass 1's Changes is hidden.
+    harness
+        .get_by_label("Toggle passes for Series Reported")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Changes").is_none());
+    assert!(harness.query_by_label("Blocked").is_some());
+}
+
+#[test]
+fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+
+    let mut pass1 = Mission {
+        title: "Series Mission".into(),
+        repo_id: Some(repo_id),
+        pass_number: 1,
+        ..Default::default()
+    };
+    let series_id = pass1.id;
+    pass1.series_id = Some(series_id);
+    let pass2 = pass1.create_next_pass(2, series_id);
+    let pass1_id = pass1.id;
+    let pass2_id = pass2.id;
+
+    let mut second_p1 = Mission {
+        title: "Second Series".into(),
+        repo_id: Some(repo_id),
+        pass_number: 1,
+        ..Default::default()
+    };
+    let second_series_id = second_p1.id;
+    second_p1.series_id = Some(second_series_id);
+    let second_p2 = second_p1.create_next_pass(2, second_series_id);
+
+    data.missions = vec![pass1, pass2, second_p1, second_p2];
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
+    harness.run();
+
+    // Series header has its own top-level actions menu.
+    assert!(harness.query_by_label("Mission actions: Series Mission").is_some());
+    harness.get_by_label("Mission actions: Series Mission").click();
+    harness.run();
+    assert!(harness.query_by_label("Mark Done").is_some());
+    assert!(harness.query_by_label("New Pass").is_some());
+    assert!(harness.query_by_label("Rename").is_some());
+    assert!(harness.query_by_label("Duplicate").is_some());
+    assert!(harness.query_by_label("Delete").is_some());
+
+    // Rename from the series header renames all passes in the series.
+    harness.get_by_label("Rename").click();
+    harness.run();
+    harness.state_mut().left_rail_state.rename_buf = "Renamed Series".into();
+    harness.get_by_label("Save mission name").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .filter(|m| m.group_key() == series_id)
+            .all(|m| m.title == "Renamed Series")
+    );
+
+    // Individual pass menu has pass-scoped actions only (no Rename / New Pass).
+    harness
+        .get_by_label("Mission actions: Renamed Series — Pass 1")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Mark Done").is_some());
+    assert!(harness.query_by_label("Duplicate Pass").is_some());
+    assert!(harness.query_by_label("Delete Pass").is_some());
+    assert!(harness.query_by_label("Rename").is_none());
+    assert!(harness.query_by_label("New Pass").is_none());
+
+    // Deleting Pass 1 removes only Pass 1, keeping Pass 2.
+    harness.get_by_label("Delete Pass").click();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .all(|m| m.id != pass1_id)
+    );
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .any(|m| m.id == pass2_id)
+    );
+
+    // Deleting the whole Second Series from its header menu removes all its passes.
+    harness.get_by_label("Mission actions: Second Series").click();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .data
+            .missions
+            .iter()
+            .all(|m| m.group_key() != second_series_id)
+    );
+}

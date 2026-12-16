@@ -48,35 +48,7 @@ use super::widgets::{
 const FOCUS_SLOT_ADD_REPO_TOGGLE: &str = "wizard_add_repo_toggle";
 const FOCUS_SLOT_ADD_REPO_NAME: &str = "wizard_add_repo_name";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum WizardStep {
-    #[default]
-    Step1Repo,
-    Step2Checks,
-    Step3Copy,
-}
-
-impl WizardStep {
-    pub fn all() -> &'static [Self] {
-        &[Self::Step1Repo, Self::Step2Checks, Self::Step3Copy]
-    }
-
-    pub fn number(self) -> usize {
-        match self {
-            Self::Step1Repo => 1,
-            Self::Step2Checks => 2,
-            Self::Step3Copy => 3,
-        }
-    }
-
-    pub fn short_title(self) -> &'static str {
-        match self {
-            Self::Step1Repo => "1. Repo",
-            Self::Step2Checks => "2. Plan",
-            Self::Step3Copy => "3. Prompt",
-        }
-    }
-}
+pub use crate::model::WizardStep;
 
 /// Returns `true` when the mission has at least one requirement, carried check,
 /// focus area, or substantive playbook.
