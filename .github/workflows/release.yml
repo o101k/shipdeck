@@ -93,7 +93,8 @@ jobs:
               NEXT_VERSION="${CARGO_VERSION}"
             else
               IS_MINOR=0
-              if [[ "${SUBJECT}" =~ ^feat(\([^)]*\))?!?: ]]; then
+              FEAT_RE='^feat(\([^)]*\))?!?:'
+              if [[ "${SUBJECT}" =~ ${FEAT_RE} ]]; then
                 IS_MINOR=1
               elif printf '%s\n' "${PR_LABELS}" | grep -qxE 'minor|feat|feature|enhancement'; then
                 IS_MINOR=1
