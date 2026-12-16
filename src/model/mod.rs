@@ -101,6 +101,36 @@ impl fmt::Display for MissionStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum WizardStep {
+    #[default]
+    Step1Repo,
+    Step2Checks,
+    Step3Copy,
+}
+
+impl WizardStep {
+    pub fn all() -> &'static [Self] {
+        &[Self::Step1Repo, Self::Step2Checks, Self::Step3Copy]
+    }
+
+    pub fn number(self) -> usize {
+        match self {
+            Self::Step1Repo => 1,
+            Self::Step2Checks => 2,
+            Self::Step3Copy => 3,
+        }
+    }
+
+    pub fn short_title(self) -> &'static str {
+        match self {
+            Self::Step1Repo => "1. Repo",
+            Self::Step2Checks => "2. Plan",
+            Self::Step3Copy => "3. Prompt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum OutputTab {
     #[default]
     OneLiner,

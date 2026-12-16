@@ -12,6 +12,9 @@ pub enum DeleteTarget {
     Mission {
         mission_id: Uuid,
     },
+    MissionSeries {
+        series_key: Uuid,
+    },
     ExtraCheck {
         mission_id: Uuid,
         index: usize,

@@ -1006,3 +1006,35 @@ fn app_directory_names_keep_debug_release_isolation() {
     assert_eq!(default_app_name_for_mode(true), "ShipDeck-dev");
     assert_eq!(default_app_name_for_mode(false), "ShipDeck");
 }
+
+#[test]
+fn mission_last_step_round_trips_and_stays_backwards_compatible() {
+    use shipdeck::model::WizardStep;
+
+    let temp = TempDir::new("last_step_compat");
+    let storage = StorageManager::with_root(&temp.0);
+
+    // 1. Legacy mission without `last_step` deserializes with `last_step == None`.
+    let legacy = Mission {
+        title: "Legacy mission".into(),
+        last_step: None,
+        ..Default::default()
+    };
+    let saved = Mission {
+        title: "Saved step mission".into(),
+        last_step: Some(WizardStep::Step2Checks),
+        ..Default::default()
+    };
+    storage
+        .save_missions(&[legacy.clone(), saved.clone()])
+        .expect("save missions");
+
+    let raw = std::fs::read_to_string(storage.missions_index_path()).expect("read missions.toml");
+    // `last_step = None` is omitted from TOML.
+    assert!(raw.contains("last_step = \"Step2Checks\""));
+
+    let loaded = storage.load_missions().expect("reload missions");
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].last_step, None);
+    assert_eq!(loaded[1].last_step, Some(WizardStep::Step2Checks));
+}
