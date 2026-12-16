@@ -69,6 +69,21 @@ ShipDeck stores state in four versioned TOML files: `settings.toml`, `repos.toml
 - **Concurrency:** Only changed stores are written. Mission index updates use `<data_dir>/.missions.lock` and merge external reports before saving.
 - **Old files:** `templates.toml`, `blueprints.toml`, and `stats.toml` are no longer loaded and are removed by `--fresh`.
 
+## Releases
+
+ShipDeck uses pre-1.0 semantic versioning (`0.x.y`) until `1.0.0`. Prebuilt macOS (`arm64` `.app` zip), Linux (`x86_64` tarball), and `SHA256SUMS.txt` assets are published on [GitHub Releases](https://github.com/o101k/shipdeck/releases).
+
+To cut and announce a new release from `master`:
+
+```bash
+# Tag the current version (e.g. initial v0.1.0), or bump patch/minor:
+./scripts/release.sh 0.1.0 --push
+./scripts/release.sh patch --push   # 0.1.0 -> 0.1.1
+./scripts/release.sh minor --push   # 0.1.1 -> 0.2.0
+```
+
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies that the tag matches `Cargo.toml`, runs clippy and tests, builds `--profile dist` release archives for macOS and Linux, and creates the GitHub Release with auto-generated release notes (pre-release tags like `v0.2.0-rc.1` are marked as prereleases automatically).
+
 ## Verification
 
 CI runs:

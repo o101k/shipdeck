@@ -2,6 +2,7 @@
 set -euo pipefail
 
 INSTALL=0
+LOCKED=0
 PROFILE="release"
 for arg in "$@"; do
     case "${arg}" in
@@ -11,10 +12,14 @@ for arg in "$@"; do
         --dist)
             PROFILE="dist"
             ;;
+        --locked)
+            LOCKED=1
+            ;;
         -h|--help)
-            echo "Usage: $0 [--install] [--dist]"
+            echo "Usage: $0 [--install] [--dist] [--locked]"
             echo "  --install   Install dist/ShipDeck.app into /Applications/ShipDeck.app"
             echo "  --dist      Build with the slower max-LTO dist profile instead of fast release"
+            echo "  --locked    Pass --locked to cargo build (requires up-to-date Cargo.lock)"
             exit 0
             ;;
         *)
@@ -36,11 +41,15 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 cd "${ROOT_DIR}"
 
 echo "==> Building ${PROFILE} binary..."
+CARGO_FLAGS=()
+if [[ "${LOCKED}" -eq 1 ]]; then
+    CARGO_FLAGS+=(--locked)
+fi
 if [[ "${PROFILE}" == "release" ]]; then
-    cargo build --release
+    cargo build --release ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
     BIN_PATH="${ROOT_DIR}/target/release/shipdeck"
 else
-    cargo build --profile "${PROFILE}"
+    cargo build --profile "${PROFILE}" ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
     BIN_PATH="${ROOT_DIR}/target/${PROFILE}/shipdeck"
 fi
 
