@@ -1646,13 +1646,7 @@ impl ShipDeckApp {
     }
 
     pub fn duplicate_pr_review(&mut self, mission_id: Uuid, tokens: &ThemeTokens) -> Option<Uuid> {
-        let orig = self
-            .data
-            .missions
-            .iter()
-            .find(|m| m.id == mission_id)?
-            .clone();
-        let mut dup = orig.duplicated(&self.data.playbooks);
+        let mut dup = Mission::duplicate_task(&self.data.missions, mission_id, &self.data.playbooks)?;
         let new_id = dup.id;
         let dup_title = dup.title.clone();
         let target_step = default_step_for_mission(&dup);

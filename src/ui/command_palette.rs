@@ -554,7 +554,7 @@ fn build_entries(
         PaletteEntry {
             category: "ACTION",
             title: "Duplicate Task".to_string(),
-            subtitle: String::new(),
+            subtitle: "Combine all passes into one new task".to_string(),
             action: PaletteAction::DuplicateCurrentPr,
         },
         PaletteEntry {

@@ -36,7 +36,7 @@ use super::widgets::{
 pub const FOCUS_SLOT_NEW_PR_BTN: &str = "left_rail_new_pr_btn";
 pub const FOCUS_SLOT_FIRST_PR_CARD: &str = "left_rail_first_pr_card";
 const PR_ACTIONS_MENU_ITEM_COUNT: usize = 5;
-const PASS_ACTIONS_MENU_ITEM_COUNT: usize = 3;
+const PASS_ACTIONS_MENU_ITEM_COUNT: usize = 2;
 
 struct SidebarGroup<'a> {
     group_key: Uuid,
@@ -3468,11 +3468,6 @@ fn render_pr_actions_menu_popup(
     } else {
         ("Mark Done", tokens.accent_mint)
     };
-    let dup_label = if is_pass_scope {
-        "Duplicate Pass"
-    } else {
-        "Duplicate"
-    };
     let del_label = if is_pass_scope {
         "Delete Pass"
     } else {
@@ -3537,8 +3532,8 @@ fn render_pr_actions_menu_popup(
     if !is_pass_scope {
         item_ids.push(new_pass_item_id);
         item_ids.push(edit_item_id);
+        item_ids.push(dup_item_id);
     }
-    item_ids.push(dup_item_id);
     item_ids.push(del_item_id);
 
     let mut toggle_done_origin: Option<egui::Pos2> = None;
@@ -3610,17 +3605,17 @@ fn render_pr_actions_menu_popup(
                         {
                             edit_clicked = true;
                         }
-                    }
-                    if pr_actions_menu_item(
-                        ui,
-                        tokens,
-                        dup_item_id,
-                        dup_label,
-                        tokens.accent_sky,
-                    )
-                    .clicked()
-                    {
-                        dup_clicked = true;
+                        if pr_actions_menu_item(
+                            ui,
+                            tokens,
+                            dup_item_id,
+                            "Duplicate",
+                            tokens.accent_sky,
+                        )
+                        .clicked()
+                        {
+                            dup_clicked = true;
+                        }
                     }
 
                     let (_, sep_rect) = ui.allocate_space(egui::vec2(ui.available_width(), 5.0));

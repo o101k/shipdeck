@@ -472,7 +472,12 @@ fn mission_duplicate_and_follow_up_carry_the_useful_plan_context() {
         extra_checks: vec!["Verify the result.".into()],
         ..Default::default()
     };
-    let duplicate = mission.duplicated(std::slice::from_ref(&playbook));
+    let duplicate = Mission::duplicate_task(
+        std::slice::from_ref(&mission),
+        mission.id,
+        std::slice::from_ref(&playbook),
+    )
+    .unwrap();
     assert_ne!(duplicate.id, mission.id);
     assert_eq!(duplicate.playbook_id, mission.playbook_id);
     assert!(duplicate.fresh_review && duplicate.plan_before_editing);
@@ -488,13 +493,49 @@ fn mission_duplicate_and_follow_up_carry_the_useful_plan_context() {
     assert_eq!(next.reference_files, mission.reference_files);
     assert_eq!(next.carried_checks[0].text, "Verify the result.");
     assert_eq!(next.series_id, Some(series));
+}
 
-    let copy = next.duplicated(std::slice::from_ref(&playbook));
-    assert_eq!(copy.pass_number, 1);
-    assert_eq!(copy.series_id, None);
-    assert_eq!(copy.repo_id, next.repo_id);
-    assert_eq!(copy.playbook_id, next.playbook_id);
-    assert_eq!(copy.carried_checks[0].text, "Verify the result.");
+#[test]
+fn duplicating_any_selection_merges_the_entire_task_in_pass_order() {
+    let first = Mission {
+        extra_checks: vec!["Build".into()],
+        notes: "First".into(),
+        non_goals: vec!["No redesign".into()],
+        ..Default::default()
+    };
+    let mut second = first.create_next_pass(2, first.id);
+    second.extra_checks = vec!["Test".into()];
+    second.pass_handoff_note = "Handoff".into();
+    second.notes = "Second".into();
+    second.non_goals.clear();
+    second.active_chip_ids.push("docs".into());
+    let mut third = second.create_next_pass(3, first.id);
+    third.carried_checks.clear();
+    third.extra_checks = vec![" Test ".into(), "Ship".into()];
+    third.notes = "Third".into();
+    third.since_ref = "HEAD~1".into();
+    third.reference_files.push("README.md".into());
+    third.repo_id = Some(Uuid::new_v4());
+    third.playbook_id = Some(Uuid::new_v4());
+    let unrelated = Mission {
+        extra_checks: vec!["Unrelated".into()],
+        ..Default::default()
+    };
+    let passes = [third, unrelated, first, second];
+    for selected in [&passes[0], &passes[2], &passes[3]] {
+        let copy = Mission::duplicate_task(&passes, selected.id, &[]).unwrap();
+        assert_eq!(copy.pass_number, 1);
+        assert_eq!(copy.series_id, None);
+        assert_eq!(copy.repo_id, passes[0].repo_id);
+        assert_eq!(copy.playbook_id, passes[0].playbook_id);
+        assert_eq!(copy.extra_checks, ["Build", "Test", "Ship"]);
+        assert_eq!(copy.notes, "First\n\nHandoff\nSecond\n\nThird");
+        assert_eq!(copy.non_goals, ["No redesign"]);
+        assert_eq!(copy.active_chip_ids, ["docs"]);
+        assert_eq!(copy.reference_files, ["README.md"]);
+        assert!(copy.carried_checks.is_empty() && copy.carried_notes.is_empty());
+        assert!(copy.since_ref.is_empty() && copy.pass_handoff_note.is_empty());
+    }
 }
 
 #[test]
@@ -992,7 +1033,12 @@ fn mission_snooze_persists_round_trip() {
     assert_eq!(loaded, vec![mission.clone()]);
     assert_eq!(loaded[0].snoozed_until, Some(until));
     assert!(loaded[0].is_snoozed_at(Timestamp::from_second(until.as_second() - 1).unwrap()));
-    assert_eq!(mission.duplicated(&[]).snoozed_until, None);
+    assert_eq!(
+        Mission::duplicate_task(&loaded, mission.id, &[])
+            .unwrap()
+            .snoozed_until,
+        None
+    );
     assert_eq!(mission.create_next_pass(2, mission.id).snoozed_until, None);
 }
 
