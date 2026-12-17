@@ -94,7 +94,7 @@ impl DeleteRequest {
         self
     }
 
-    /// Overrides the safe-default button label; `"Cancel"` when unset.
+    /// Overrides the cancel button label; `"Cancel"` when unset.
     pub fn with_cancel_label(mut self, label: impl Into<String>) -> Self {
         self.cancel_label = Some(label.into());
         self
@@ -142,10 +142,9 @@ pub enum ConfirmDeleteOutcome {
 
 /// Renders the centralized destructive-action confirmation modal when `state.is_open()`.
 ///
-/// Follows WAI-ARIA AlertDialog conventions:
-/// - Safe default focus lands on `Cancel` when opened.
+/// - Initial focus lands on the primary confirmation button (`Delete` / custom `confirm_label`) when opened.
 /// - `Escape` or clicking outside dismisses without deleting and restores keyboard focus.
-/// - `ArrowLeft` / `ArrowRight` switch focus between `Cancel` and `Confirm Delete`.
+/// - `ArrowLeft` / `ArrowRight` switch focus between `Cancel` and the confirmation button.
 pub fn render_confirm_delete_modal(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
@@ -267,10 +266,6 @@ pub fn render_confirm_delete_modal(
                             .min_size(egui::vec2(84.0, 30.0)),
                     );
                     cancel_id = Some(cancel_resp.id);
-                    if state.just_opened {
-                        cancel_resp.request_focus();
-                        state.just_opened = false;
-                    }
                     if cancel_resp.clicked() {
                         cancel_clicked = true;
                     }
@@ -287,6 +282,10 @@ pub fn render_confirm_delete_modal(
                         .min_size(egui::vec2(96.0, 30.0)),
                     );
                     confirm_id = Some(confirm_resp.id);
+                    if state.just_opened {
+                        confirm_resp.request_focus();
+                        state.just_opened = false;
+                    }
                     if confirm_resp.clicked() {
                         confirm_clicked = true;
                     }
