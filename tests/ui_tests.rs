@@ -320,6 +320,25 @@ fn confirm_delete_modal_guards_sidebar_pr_and_repo_and_playbook_items() {
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
     assert_eq!(harness.state().data.missions[0].extra_checks.len(), 1);
+    assert!(harness.get_by_label("Delete").is_focused());
+    assert!(!harness.get_by_label("Cancel").is_focused());
+
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(!harness.state().confirm_modal.is_open());
+    assert!(harness.state().data.missions[0].extra_checks.is_empty());
+}
+
+#[test]
+fn new_pr_modal_focuses_primary_action_not_cancel() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    harness.run();
+    assert!(harness.state().new_pr_modal.is_open());
+    assert!(harness.get_by_label("Normal Mode").is_focused());
+    assert!(!harness.get_by_label("Cancel").is_focused());
 }
 
 #[test]
