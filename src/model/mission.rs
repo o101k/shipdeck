@@ -484,7 +484,7 @@ impl Mission {
 
     pub fn from_report_findings(&self, report: &AgentReport, playbooks: &[Playbook]) -> Self {
         let mut follow_up = self.duplicated(playbooks);
-        follow_up.title = format!("Fix: {}", self.display_label(playbooks, "Mission"));
+        follow_up.title = format!("Follow-up: {}", self.display_label(playbooks, "Mission"));
         let (checks, references, summary) = extract_report_follow_up_items(report);
         follow_up.extra_checks = checks;
         for reference in references {
@@ -522,7 +522,11 @@ impl Mission {
             return format!("{} Mission", repo.name.trim());
         }
         if !self.pr_ref.trim().is_empty() {
-            return format!("PR {}", self.pr_ref.trim());
+            let trimmed = self.pr_ref.trim();
+            if trimmed.starts_with('#') || trimmed.chars().all(|c| c.is_ascii_digit()) {
+                return format!("PR {trimmed}");
+            }
+            return trimmed.to_string();
         }
         if !self.branch.trim().is_empty() {
             return self.branch.trim().to_string();
@@ -608,27 +612,33 @@ pub enum ReportVerdict {
 impl ReportVerdict {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Approve => "Approve",
-            Self::RequestChanges => "Request Changes",
-            Self::Comment => "Comment",
+            Self::Approve => "Complete",
+            Self::RequestChanges => "Needs Follow-up",
+            Self::Comment => "Note",
             Self::Blocked => "Blocked",
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Approve => "Approved",
-            Self::RequestChanges => "Changes",
-            Self::Comment => "Comment",
+            Self::Approve => "Complete",
+            Self::RequestChanges => "Follow-up",
+            Self::Comment => "Note",
             Self::Blocked => "Blocked",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
-            "approve" | "approved" | "lgtm" => Some(Self::Approve),
-            "request_changes" | "changes_requested" | "changes" => Some(Self::RequestChanges),
-            "comment" | "commented" | "neutral" => Some(Self::Comment),
+            "complete" | "completed" | "done" | "ready" | "pass" | "passed" | "approve"
+            | "approved" | "lgtm" => Some(Self::Approve),
+            "needs_follow_up" | "needs_followup" | "follow_up" | "followup" | "needs_changes"
+            | "needs_work" | "request_changes" | "changes_requested" | "changes" => {
+                Some(Self::RequestChanges)
+            }
+            "note" | "info" | "update" | "comment" | "commented" | "neutral" => {
+                Some(Self::Comment)
+            }
             "blocked" | "block" => Some(Self::Blocked),
             _ => None,
         }

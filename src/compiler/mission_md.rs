@@ -32,7 +32,7 @@ pub fn render_mission_markdown(
         context.push_str("Identify the current repository and relevant changes from the workspace before proceeding.\n\n");
     }
     if !mission.pr_ref.trim().is_empty() {
-        context.push_str(&format!("- **PR / Change:** {}\n", mission.pr_ref.trim()));
+        context.push_str(&format!("- **Reference:** {}\n", mission.pr_ref.trim()));
     }
     if let Some(path) = mission.worktree_path.as_deref() {
         context.push_str(&format!("- **Worktree:** `{}`\n", path.display()));
@@ -69,7 +69,7 @@ pub fn render_mission_markdown(
     }
     if !mission.since_ref.trim().is_empty() {
         context.push_str(&format!(
-            "\nReview the incremental diff since `{}`.\n",
+            "\nFocus on changes since `{}`.\n",
             mission.since_ref.trim()
         ));
     }
@@ -253,7 +253,7 @@ pub fn render_mission_markdown(
         let report_path = report_inbox_dir.join(format!("report-{short_id}.toml"));
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "When complete, write a TOML report file to:\n\n`{}`\n\nNo CLI tool is required — ShipDeck watches this folder and ingests the report automatically (create the directory if it does not exist).\n\n```toml\nmission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"approve\" # approve | request_changes | comment | blocked\nsummary = \"Short summary of what was done or found.\"\n\n# Optional: repeat [[findings]] for each confirmed issue (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details and evidence.\"\n```\n\nInclude confirmed findings with file and line references; do not claim checks passed unless they were run. If you cannot write to that path, include this summary and findings in your final response instead.\n",
+            "When complete, write a TOML report file to:\n\n`{}`\n\nNo CLI tool is required — ShipDeck watches this folder and ingests the report automatically (create the directory if it does not exist).\n\n```toml\nmission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Short summary of what was done, changed, or found.\"\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nInclude file and line references where relevant; do not claim checks passed unless they were run. If you cannot write to that path, include this summary and findings in your final response instead.\n",
             report_path.display(),
             mission.id,
         ));

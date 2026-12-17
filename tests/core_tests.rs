@@ -272,13 +272,15 @@ fn legacy_squaddeck_data_dir_migrates_non_destructively_to_shipdeck() {
 fn starter_playbooks_and_focus_chips_are_role_free_and_opt_in() {
     assert!(seed_initial_data().playbooks.is_empty());
     let playbooks = starter_playbooks_catalog();
-    assert_eq!(playbooks.len(), 4);
+    assert_eq!(playbooks.len(), 5);
     assert_eq!(playbooks[0].name, "Feature Build");
     assert!(playbooks[0].fresh_review);
-    assert_eq!(playbooks[1].name, "Root-Cause Bugfix");
-    assert_eq!(playbooks[2].name, "Adversarial PR Review");
-    assert!(!playbooks[2].fresh_review);
-    assert_eq!(playbooks[3].name, "Safe Refactor");
+    assert_eq!(playbooks[1].name, "Create Pull Request");
+    assert!(playbooks[1].fresh_review);
+    assert_eq!(playbooks[2].name, "Root-Cause Bugfix");
+    assert_eq!(playbooks[3].name, "Adversarial PR Review");
+    assert!(!playbooks[3].fresh_review);
+    assert_eq!(playbooks[4].name, "Safe Refactor");
     assert!(
         playbooks
             .iter()
@@ -361,7 +363,7 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
     assert!(compiled.mission_md.contains("No CLI tool is required"));
     assert!(!compiled.mission_md.contains("shipdeck report --mission"));
     assert!(compiled.mission_md.contains(&format!("mission_id = \"{}\"", mission.id)));
-    assert!(compiled.mission_md.contains("approve | request_changes | comment | blocked"));
+    assert!(compiled.mission_md.contains("complete | needs_follow_up | note | blocked"));
     assert!(compiled.mission_md.contains("blocker | major | minor | nit | info"));
     assert!(compiled.mission_md.contains("[[findings]]"));
     for removed in [
@@ -569,7 +571,7 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     };
     let playbook = sample_playbook();
     let follow_up = mission.from_report_findings(&report, &[playbook]);
-    assert!(follow_up.title.starts_with("Fix:"));
+    assert!(follow_up.title.starts_with("Follow-up:"));
     assert!(follow_up.extra_checks[0].contains("Missing validation"));
     assert!(follow_up.reference_files.iter().any(|file| file == "src/input.rs"));
 
@@ -807,7 +809,7 @@ fn general_work_mission_compiles_without_pr_review_assumptions() {
         Timestamp::now(),
     );
     assert!(compiled.mission_md.contains("## Context"));
-    assert!(compiled.mission_md.contains("Review the incremental diff since `abc123`."));
+    assert!(compiled.mission_md.contains("Focus on changes since `abc123`."));
     assert!(compiled.mission_md.contains("The previous pass added a regression case."));
     assert!(!compiled.mission_md.contains("PR review"));
 
@@ -931,7 +933,7 @@ fn report_cli_locks_storage_and_snooze_features_remain_persisted() {
         "major|Short title|src/lib.rs:42|Details".into(),
     ];
     let output = run_report_command(&storage, &args).expect("submit structured report");
-    assert!(output.contains("Attached Request Changes report"));
+    assert!(output.contains("Attached Needs Follow-up report"));
     assert!(!storage.missions_lock_path().exists());
     let persisted = storage.load_missions().expect("load reported mission");
     assert_eq!(persisted[0].reports[0].agent, "Agent");
@@ -1037,4 +1039,34 @@ fn mission_last_step_round_trips_and_stays_backwards_compatible() {
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].last_step, None);
     assert_eq!(loaded[1].last_step, Some(WizardStep::Step2Checks));
+}
+
+#[test]
+fn report_verdict_and_mission_ref_support_generic_and_pr_workflows() {
+    assert_eq!(ReportVerdict::parse("complete"), Some(ReportVerdict::Approve));
+    assert_eq!(ReportVerdict::parse("ready"), Some(ReportVerdict::Approve));
+    assert_eq!(ReportVerdict::parse("approve"), Some(ReportVerdict::Approve));
+    assert_eq!(
+        ReportVerdict::parse("needs_follow_up"),
+        Some(ReportVerdict::RequestChanges)
+    );
+    assert_eq!(
+        ReportVerdict::parse("request_changes"),
+        Some(ReportVerdict::RequestChanges)
+    );
+    assert_eq!(ReportVerdict::parse("note"), Some(ReportVerdict::Comment));
+    assert_eq!(ReportVerdict::parse("comment"), Some(ReportVerdict::Comment));
+    assert_eq!(ReportVerdict::parse("blocked"), Some(ReportVerdict::Blocked));
+
+    let pr_mission = Mission {
+        pr_ref: "#123".into(),
+        ..Default::default()
+    };
+    assert_eq!(pr_mission.display_label(&[], "New Mission"), "PR #123");
+
+    let task_mission = Mission {
+        pr_ref: "ENG-456".into(),
+        ..Default::default()
+    };
+    assert_eq!(task_mission.display_label(&[], "New Mission"), "ENG-456");
 }

@@ -43,7 +43,7 @@ pub fn parse_inbox_report_toml(raw: &str) -> Result<(String, AgentReport), Strin
     } else {
         ReportVerdict::parse(&payload.verdict).ok_or_else(|| {
             format!(
-                "Invalid verdict '{}'; expected approve, request_changes, comment, or blocked",
+                "Invalid verdict '{}'; expected complete, needs_follow_up, note, or blocked (also accepts approve, request_changes, comment)",
                 payload.verdict.trim()
             )
         })?
@@ -302,7 +302,7 @@ pub fn run_report_command(storage: &StorageManager, args: &[String]) -> Result<S
         } else {
             ReportVerdict::parse(&verdict_raw).ok_or_else(|| {
                 format!(
-                    "Invalid --verdict '{}'; expected approve, request_changes, comment, or blocked",
+                    "Invalid --verdict '{}'; expected complete, needs_follow_up, note, or blocked (also accepts approve, request_changes, comment)",
                     verdict_raw.trim()
                 )
             })?
@@ -361,7 +361,7 @@ pub fn report_usage() -> String {
      Options:\n\
      \x20 -m, --mission <UUID>       Target mission UUID (or unique prefix)\n\
      \x20 -a, --agent <NAME>         Agent or role name (default: Agent)\n\
-     \x20 -v, --verdict <VERDICT>    approve | request_changes | comment | blocked\n\
+     \x20 -v, --verdict <OUTCOME>    complete | needs_follow_up | note | blocked\n\
      \x20 -s, --summary <TEXT>       Concise report summary\n\
      \x20 -f, --finding <SPEC>       Repeatable: severity|title|[file[:line]|]details\n\
      \x20     --file <PATH.toml>     Load report payload from a TOML file\n\

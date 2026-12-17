@@ -1705,7 +1705,7 @@ fn create_fix_pass_from_report_adds_pass_in_same_mission_series() {
         .build_ui_state(|ui, app| app.render_in_ui(ui), app);
     harness.run();
 
-    harness.get_by_label("Create Fix Pass").click();
+    harness.get_by_label("Create Follow-up Pass").click();
     harness.run_steps(2);
 
     let state = harness.state();
@@ -1880,17 +1880,17 @@ fn sidebar_shows_report_verdict_badges_for_single_and_series_missions() {
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
     harness.run();
 
-    // Single mission shows Approved; expanded series shows Changes (Pass 1) and Blocked (Pass 2).
-    assert!(harness.query_by_label("Approved").is_some());
-    assert!(harness.query_by_label("Changes").is_some());
+    // Single mission shows Complete; expanded series shows Follow-up (Pass 1) and Blocked (Pass 2).
+    assert!(harness.query_by_label("Complete").is_some());
+    assert!(harness.query_by_label("Follow-up").is_some());
     assert!(harness.query_by_label("Blocked").is_some());
 
-    // Collapse the series -> header shows the latest pass's Blocked badge, Pass 1's Changes is hidden.
+    // Collapse the series -> header shows the latest pass's Blocked badge, Pass 1's Follow-up is hidden.
     harness
         .get_by_label("Toggle passes for Series Reported")
         .click();
     harness.run();
-    assert!(harness.query_by_label("Changes").is_none());
+    assert!(harness.query_by_label("Follow-up").is_none());
     assert!(harness.query_by_label("Blocked").is_some());
 }
 

@@ -339,7 +339,7 @@ pub fn render_simple_playbooks(
                 ui.add_space(8.0);
                 let fresh_review = ui.checkbox(
                     &mut playbook.fresh_review,
-                    "Default to an independent read-only review pass over the final diff",
+                    "Default to an independent final self-review pass over the changes",
                 );
                 enhance_checkbox_focus(ui, &fresh_review, tokens);
                 if fresh_review.changed() {

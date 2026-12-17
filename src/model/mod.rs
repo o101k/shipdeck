@@ -61,7 +61,7 @@ impl MissionStatus {
         match self {
             Self::Queued => "Queued",
             Self::Dispatched => "Dispatched",
-            Self::Reviewing => "Reviewing",
+            Self::Reviewing => "Reported",
             Self::Done => "Done",
         }
     }
@@ -70,7 +70,7 @@ impl MissionStatus {
         match self {
             Self::Queued => "QUEUED",
             Self::Dispatched => "DISPATCHED",
-            Self::Reviewing => "REVIEWING",
+            Self::Reviewing => "REPORTED",
             Self::Done => "DONE",
         }
     }
