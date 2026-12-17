@@ -181,8 +181,8 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
         .with_accessibility_check(true)
         .build_ui_state(|ui, app| app.render_in_ui(ui), app);
     harness.run();
-    assert!(harness.query_by_label("Open Missions").is_some());
-    harness.get_by_label("Open Missions").click();
+    assert!(harness.query_by_label("Open Tasks").is_some());
+    harness.get_by_label("Open Tasks").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::Missions);
 
@@ -232,7 +232,7 @@ fn sidebar_pr_selection_persists_across_focus_views_filters_and_restart() {
     data.missions.push(second.clone());
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
-    let second_label = "Mission: Second mission (Example Repo, Active)";
+    let second_label = "Task: Second mission (Example Repo, Active)";
     harness.get_by_label(second_label).click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(second.id));
@@ -270,7 +270,7 @@ fn sidebar_pr_rename_updates_card_stepper_pill_and_persists() {
     harness.run();
     harness.state_mut().left_rail_state.rename_buf = "Renamed mission".into();
     harness.run();
-    harness.get_by_label("Save mission name").click();
+    harness.get_by_label("Save task name").click();
     harness.run();
     assert_eq!(harness.state().data.missions[0].title, "Renamed mission");
     drop(harness);
@@ -452,7 +452,7 @@ fn marking_pr_done_advances_to_next_active_pr_and_shows_empty_state_when_all_don
             .all(|mission| mission.status == MissionStatus::Done)
     );
     assert_eq!(harness.state().selected_mission_id, None);
-    assert!(harness.query_by_label("All missions are done. Start a new one or view Done in the sidebar.").is_some());
+    assert!(harness.query_by_label("All tasks are done. Start a new one or view Done in the sidebar.").is_some());
 }
 
 #[test]
@@ -735,7 +735,7 @@ fn snooze_clock_menu_preset_snoozes_and_wakes_mission() {
     let temp = TempDir::new();
     let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
-    harness.get_by_label("Snooze mission: Test mission").click();
+    harness.get_by_label("Snooze task: Test mission").click();
     harness.run();
     assert!(harness.query_by_label("In 1 hour").is_some());
     harness.get_by_label("In 1 hour").click();
@@ -748,7 +748,7 @@ fn snooze_custom_option_opens_modal_and_supports_duration_and_datetime() {
     let temp = TempDir::new();
     let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
-    harness.get_by_label("Snooze mission: Test mission").click();
+    harness.get_by_label("Snooze task: Test mission").click();
     harness.run();
     harness.get_by_label("Custom…").click();
     harness.run();
@@ -802,7 +802,7 @@ fn snooze_button_lives_on_series_card_and_snoozes_whole_group() {
     data.missions.push(second);
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
-    harness.get_by_label("Snooze mission: Test mission").click();
+    harness.get_by_label("Snooze task: Test mission").click();
     harness.run();
     harness.get_by_label("In 1 hour").click();
     harness.run_steps(2);
@@ -920,10 +920,10 @@ fn find_in_page_home_bar_counters_navigation_and_escape_close() {
             .memory(|m| m.has_focus(shipdeck::ui::find_in_page::find_input_id()))
     );
 
-    // Typing a query discovers matches live. Home shows "Missions" and
-    // "Mission briefs, ..." — exactly 2 matches: the TopBar's own "Missions"
-    // app-switcher text and the find bar's own "Mission" text must NOT count.
-    harness.event(egui::Event::Text("Mission".to_owned()));
+    // Typing a query discovers matches live. Home shows "Tasks" and
+    // "Task briefs, ..." — exactly 2 matches: the TopBar's own "Tasks"
+    // app-switcher text and the find bar's own "Task" text must NOT count.
+    harness.event(egui::Event::Text("Task".to_owned()));
     harness.run();
     assert_eq!(harness.state().find_in_page.match_count(), 2);
     assert!(harness.query_by_label("1 / 2").is_some());
@@ -1170,21 +1170,21 @@ fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
     harness.run();
 
     // Selected single card exposes both triggers.
-    assert!(harness.query_by_label("Mission actions: Selected mission").is_some());
-    assert!(harness.query_by_label("Snooze mission: Selected mission").is_some());
+    assert!(harness.query_by_label("Task actions: Selected mission").is_some());
+    assert!(harness.query_by_label("Snooze task: Selected mission").is_some());
 
     // Unselected single card also exposes both triggers without hover or selection.
-    assert!(harness.query_by_label("Mission actions: Unselected mission").is_some());
-    assert!(harness.query_by_label("Snooze mission: Unselected mission").is_some());
+    assert!(harness.query_by_label("Task actions: Unselected mission").is_some());
+    assert!(harness.query_by_label("Snooze task: Unselected mission").is_some());
 
     // Unselected series card exposes its snooze trigger and action menus on every pass row.
-    assert!(harness.query_by_label("Snooze mission: Series mission").is_some());
-    assert!(harness.query_by_label("Mission actions: Series mission — Pass 1").is_some());
-    assert!(harness.query_by_label("Mission actions: Series mission — Pass 2").is_some());
+    assert!(harness.query_by_label("Snooze task: Series mission").is_some());
+    assert!(harness.query_by_label("Task actions: Series mission — Pass 1").is_some());
+    assert!(harness.query_by_label("Task actions: Series mission — Pass 2").is_some());
 
     // Clicking the action menu -> Rename on an unselected mission starts renaming
     // without changing the currently selected mission.
-    harness.get_by_label("Mission actions: Unselected mission").click();
+    harness.get_by_label("Task actions: Unselected mission").click();
     harness.run();
     assert!(harness.query_by_label("Mark Done").is_some());
     harness.get_by_label("Rename").click();
@@ -1195,7 +1195,7 @@ fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
         Some(unselected_id)
     );
     harness.state_mut().left_rail_state.rename_buf = "Renamed unselected".into();
-    harness.get_by_label("Save mission name").click();
+    harness.get_by_label("Save task name").click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(selected_id));
     assert!(
@@ -1210,7 +1210,7 @@ fn sidebar_always_shows_action_menu_and_snooze_on_unselected_cards() {
 
     // Clicking snooze on an unselected mission opens its menu and snoozes it
     // without changing selection.
-    harness.get_by_label("Snooze mission: Renamed unselected").click();
+    harness.get_by_label("Snooze task: Renamed unselected").click();
     harness.run();
     assert!(harness.query_by_label("In 1 hour").is_some());
     harness.get_by_label("In 1 hour").click();
@@ -1278,7 +1278,7 @@ fn new_pass_keeps_sidebar_mission_order_unchanged() {
     harness.run();
 
     // Start Pass 2 on the middle mission ("Beta mission") via its actions menu.
-    harness.get_by_label("Mission actions: Beta mission").click();
+    harness.get_by_label("Task actions: Beta mission").click();
     harness.run();
     harness.get_by_label("New Pass").click();
     harness.run();
@@ -1340,11 +1340,11 @@ fn sidebar_missions_support_drag_and_drop_reordering() {
 
     // Drag Gamma above Alpha directly by its card body.
     let gamma_card = harness
-        .get_by_label("Mission: Gamma mission (Example Repo, Active)")
+        .get_by_label("Task: Gamma mission (Example Repo, Active)")
         .rect()
         .center();
     let alpha_rect = harness
-        .get_by_label("Mission: Alpha mission (Example Repo, Active)")
+        .get_by_label("Task: Alpha mission (Example Repo, Active)")
         .rect();
     drag_pointer(
         &mut harness,
@@ -1362,11 +1362,11 @@ fn sidebar_missions_support_drag_and_drop_reordering() {
 
     // Drag Gamma back below Beta.
     let gamma_card = harness
-        .get_by_label("Mission: Gamma mission (Example Repo, Active)")
+        .get_by_label("Task: Gamma mission (Example Repo, Active)")
         .rect()
         .center();
     let beta_card_rect = harness
-        .get_by_label("Mission: Beta mission (Example Repo, Active)")
+        .get_by_label("Task: Beta mission (Example Repo, Active)")
         .rect();
     drag_pointer(
         &mut harness,
@@ -1424,10 +1424,10 @@ fn sidebar_series_card_is_fully_clickable_and_draggable() {
     // Click on the series card's body area (repo pill row / margin, not on the title or pass rows)
     // and verify it opens the latest pass (Pass 2).
     let series_rect = harness
-        .get_by_label("Mission series: Series mission (Example Repo, 2 passes, Active)")
+        .get_by_label("Task series: Series mission (Example Repo, 2 passes, Active)")
         .rect();
     let pass1_rect = harness
-        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .get_by_label("Task: Series mission — Pass 1 (Example Repo, Active)")
         .rect();
     let body_click_pos = egui::pos2(series_rect.left() + 24.0, pass1_rect.top() - 10.0);
     harness.event(egui::Event::PointerMoved(body_click_pos));
@@ -1450,20 +1450,20 @@ fn sidebar_series_card_is_fully_clickable_and_draggable() {
 
     // Clicking a specific pass sub-row still selects that pass.
     harness
-        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .get_by_label("Task: Series mission — Pass 1 (Example Repo, Active)")
         .click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(pass1_id));
 
     // Dragging the series card from its body area below Other mission reorders the whole series.
     let series_rect = harness
-        .get_by_label("Mission series: Series mission (Example Repo, 2 passes, Active)")
+        .get_by_label("Task series: Series mission (Example Repo, 2 passes, Active)")
         .rect();
     let pass1_rect = harness
-        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .get_by_label("Task: Series mission — Pass 1 (Example Repo, Active)")
         .rect();
     let other_rect = harness
-        .get_by_label("Mission: Other mission (Example Repo, Active)")
+        .get_by_label("Task: Other mission (Example Repo, Active)")
         .rect();
     drag_pointer(
         &mut harness,
@@ -1476,11 +1476,11 @@ fn sidebar_series_card_is_fully_clickable_and_draggable() {
 
     // Dragging the series card starting from a pass sub-row back above Other mission also works.
     let pass1_center = harness
-        .get_by_label("Mission: Series mission — Pass 1 (Example Repo, Active)")
+        .get_by_label("Task: Series mission — Pass 1 (Example Repo, Active)")
         .rect()
         .center();
     let other_rect = harness
-        .get_by_label("Mission: Other mission (Example Repo, Active)")
+        .get_by_label("Task: Other mission (Example Repo, Active)")
         .rect();
     drag_pointer(
         &mut harness,
@@ -1781,7 +1781,7 @@ fn clicking_missions_saves_and_restores_wizard_step_without_auto_jumping() {
 
     // Clicking Mission B must NOT auto-jump to Step 2 just because repo_id is set.
     harness
-        .get_by_label("Mission: Beta Mission (Example Repo, Active)")
+        .get_by_label("Task: Beta Mission (Example Repo, Active)")
         .click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(b_id));
@@ -1810,7 +1810,7 @@ fn clicking_missions_saves_and_restores_wizard_step_without_auto_jumping() {
 
     // Click back to Mission A -> restores Mission A's Step 1.
     harness
-        .get_by_label("Mission: Alpha Mission (Example Repo, Active)")
+        .get_by_label("Task: Alpha Mission (Example Repo, Active)")
         .click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(a_id));
@@ -1821,7 +1821,7 @@ fn clicking_missions_saves_and_restores_wizard_step_without_auto_jumping() {
 
     // Click back to Mission B -> restores Mission B's saved Step 2.
     harness
-        .get_by_label("Mission: Beta Mission (Example Repo, Active)")
+        .get_by_label("Task: Beta Mission (Example Repo, Active)")
         .click();
     harness.run();
     assert_eq!(harness.state().selected_mission_id, Some(b_id));
@@ -1928,8 +1928,8 @@ fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
     harness.run();
 
     // Series header has its own top-level actions menu.
-    assert!(harness.query_by_label("Mission actions: Series Mission").is_some());
-    harness.get_by_label("Mission actions: Series Mission").click();
+    assert!(harness.query_by_label("Task actions: Series Mission").is_some());
+    harness.get_by_label("Task actions: Series Mission").click();
     harness.run();
     assert!(harness.query_by_label("Mark Done").is_some());
     assert!(harness.query_by_label("New Pass").is_some());
@@ -1941,7 +1941,7 @@ fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
     harness.get_by_label("Rename").click();
     harness.run();
     harness.state_mut().left_rail_state.rename_buf = "Renamed Series".into();
-    harness.get_by_label("Save mission name").click();
+    harness.get_by_label("Save task name").click();
     harness.run();
     assert!(
         harness
@@ -1955,7 +1955,7 @@ fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
 
     // Individual pass menu has pass-scoped actions only (no Rename / New Pass).
     harness
-        .get_by_label("Mission actions: Renamed Series — Pass 1")
+        .get_by_label("Task actions: Renamed Series — Pass 1")
         .click();
     harness.run();
     assert!(harness.query_by_label("Mark Done").is_some());
@@ -1987,7 +1987,7 @@ fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
     );
 
     // Deleting the whole Second Series from its header menu removes all its passes.
-    harness.get_by_label("Mission actions: Second Series").click();
+    harness.get_by_label("Task actions: Second Series").click();
     harness.run();
     harness.get_by_label("Delete").click();
     harness.run();
@@ -2034,7 +2034,7 @@ fn deleting_last_pass_keeps_mission_active_even_when_remaining_passes_are_done()
 
     // Delete Pass 2 via its pass-scoped actions menu.
     harness
-        .get_by_label("Mission actions: Multi Pass Mission — Pass 2")
+        .get_by_label("Task actions: Multi Pass Mission — Pass 2")
         .click();
     harness.run();
     harness.get_by_label("Delete Pass").click();
@@ -2054,11 +2054,11 @@ fn deleting_last_pass_keeps_mission_active_even_when_remaining_passes_are_done()
     // Mission stays visible in Active and its menu offers "Mark Done".
     assert!(
         harness
-            .query_by_label("Mission: Multi Pass Mission (Example Repo, Active)")
+            .query_by_label("Task: Multi Pass Mission (Example Repo, Active)")
             .is_some()
     );
     harness
-        .get_by_label("Mission actions: Multi Pass Mission")
+        .get_by_label("Task actions: Multi Pass Mission")
         .click();
     harness.run();
     assert!(
@@ -2104,7 +2104,7 @@ fn marking_all_passes_done_individually_does_not_mark_mission_done() {
 
     // Mark Pass 2 Done from the pass-scoped menu.
     harness
-        .get_by_label("Mission actions: Pass Status Independent — Pass 2")
+        .get_by_label("Task actions: Pass Status Independent — Pass 2")
         .click();
     harness.run();
     harness.get_by_label("Mark Done").click();
@@ -2124,14 +2124,14 @@ fn marking_all_passes_done_individually_does_not_mark_mission_done() {
     assert!(
         harness
             .query_by_label(
-                "Mission series: Pass Status Independent (Example Repo, 2 passes, Active)"
+                "Task series: Pass Status Independent (Example Repo, 2 passes, Active)"
             )
             .is_some()
     );
 
     // Marking the mission series Done explicitly completes the mission.
     harness
-        .get_by_label("Mission actions: Pass Status Independent")
+        .get_by_label("Task actions: Pass Status Independent")
         .click();
     harness.run();
     harness.get_by_label("Mark Done").click();

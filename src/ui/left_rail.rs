@@ -419,13 +419,13 @@ pub fn render_left_rail(
             // 1. Primary CTA Button: + New PR
             let new_pr_resp = ui
                 .add(
-                    StyledButton::new(tokens, "+ New Mission", ButtonTone::Primary)
+                    StyledButton::new(tokens, "+ New Task", ButtonTone::Primary)
                         .font_size(13.0)
                         .strong()
                         .corner_radius(9)
                         .min_size(egui::vec2(ui.available_width(), 36.0)),
                 )
-                .on_hover_text(format!("New Mission ({})", shortcut_label("N")));
+                .on_hover_text(format!("New Task ({})", shortcut_label("N")));
             claim_focus_slot(ui, &new_pr_resp, FOCUS_SLOT_NEW_PR_BTN);
             if new_pr_resp.clicked() {
                 actions.new_pr_review = true;
@@ -433,9 +433,9 @@ pub fn render_left_rail(
 
             ui.add_space(12.0);
 
-            // 2. Missions header + compact filter chips (Active, Done, All)
+            // 2. Tasks header + compact filter chips (Active, Done, All)
             ui.label(
-                RichText::new("Missions")
+                RichText::new("Tasks")
                     .size(11.0)
                     .strong()
                     .color(tokens.text_muted),
@@ -592,7 +592,7 @@ pub fn render_left_rail(
                             });
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
-                                    sel_mission.display_label(playbooks, "New Mission");
+                                    sel_mission.display_label(playbooks, "New Task");
                                 let sel_group = all_groups
                                     .iter()
                                     .find(|g| g.group_key == sel_mission.group_key());
@@ -736,7 +736,7 @@ pub fn render_left_rail(
                                     0.85,
                                 );
                                 let pin_acc_label =
-                                    format!("Current mission (hidden by filter): {title_text}");
+                                    format!("Current task (hidden by filter): {title_text}");
                                 pin_resp.widget_info(|| {
                                     egui::WidgetInfo::selected(
                                         egui::Role::Button,
@@ -810,15 +810,15 @@ pub fn render_left_rail(
                                 if show_shelf {
                                     ui.add_space(8.0);
                                     ui.label(
-                                        RichText::new("No active missions")
+                                        RichText::new("No active tasks")
                                             .size(11.5)
                                             .color(tokens.text_muted),
                                     );
                                 } else {
                                     let empty_msg = match filter {
-                                        SidebarFilter::Active => "No active missions",
-                                        SidebarFilter::Done => "No done missions",
-                                        SidebarFilter::All => "No missions",
+                                        SidebarFilter::Active => "No active tasks",
+                                        SidebarFilter::Done => "No done tasks",
+                                        SidebarFilter::All => "No tasks",
                                     };
                                     ui.add_space(20.0);
                                     ui.vertical_centered(|ui| {
@@ -900,7 +900,7 @@ pub fn render_left_rail(
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
                                 let is_done = group.is_done();
                                 let is_snoozed = group.is_snoozed_at(now);
-                                let title_text = mission.display_label(playbooks, "New Mission");
+                                let title_text = mission.display_label(playbooks, "New Task");
                                 let is_fast = mission.is_fast_mode();
                                 let attached_repo_name = mission.attached_repo_display_name();
                                 let attached_target = mission.attached_target_badge_and_label();
@@ -973,7 +973,7 @@ pub fn render_left_rail(
                                         let edit_resp = ui.add(
                                             egui::TextEdit::singleline(&mut state.rename_buf)
                                                 .id_salt(("left_rail_pr_rename", mission.id))
-                                                .hint_text("Mission name...")
+                                                .hint_text("Task name...")
                                                 .desired_width(f32::INFINITY)
                                                 .margin(Margin::symmetric(6, 3)),
                                         );
@@ -981,7 +981,7 @@ pub fn render_left_rail(
                                             egui::WidgetInfo::labeled(
                                                 egui::Role::TextInput,
                                                 ui.is_enabled(),
-                                                "Mission name",
+                                                "Task name",
                                             )
                                         });
                                         enhance_standard_focus(ui, &edit_resp, 5, tokens);
@@ -1015,7 +1015,7 @@ pub fn render_left_rail(
                                                         .font_size(10.5)
                                                         .corner_radius(6)
                                                         .padding(egui::vec2(7.0, 2.0))
-                                                        .accessible_label("Cancel mission rename"),
+                                                        .accessible_label("Cancel task rename"),
                                                     )
                                                     .clicked()
                                                 {
@@ -1035,7 +1035,7 @@ pub fn render_left_rail(
                                                         .selected(true)
                                                         .corner_radius(6)
                                                         .padding(egui::vec2(8.0, 2.0))
-                                                        .accessible_label("Save mission name"),
+                                                        .accessible_label("Save task name"),
                                                     )
                                                     .clicked()
                                                 {
@@ -1404,10 +1404,10 @@ pub fn render_left_rail(
 
                                 let card_acc_label = if let Some((badge, label)) = &attached_target {
                                     format!(
-                                        "Mission: {title_text} ({repo_name}, {badge} {label}, {status_text})"
+                                        "Task: {title_text} ({repo_name}, {badge} {label}, {status_text})"
                                     )
                                 } else {
-                                    format!("Mission: {title_text} ({repo_name}, {status_text})")
+                                    format!("Task: {title_text} ({repo_name}, {status_text})")
                                 };
                                 card_resp.widget_info(|| {
                                     egui::WidgetInfo::selected(
@@ -1745,7 +1745,7 @@ fn render_mission_series_card(
     let now = Timestamp::now();
     let now_zoned = ZonedDateTime::now();
     let latest = group.latest_pass();
-    let title_text = latest.display_label(playbooks, "New Mission");
+    let title_text = latest.display_label(playbooks, "New Task");
     let group_has_selected =
         displayed_mission_id.is_some_and(|sel| group.passes.iter().any(|m| m.id == sel));
     let renaming_in_group = state
@@ -1893,7 +1893,7 @@ fn render_mission_series_card(
                     let edit_resp = ui.add(
                         egui::TextEdit::singleline(&mut state.rename_buf)
                             .id_salt(("left_rail_series_rename", group.group_key))
-                            .hint_text("Mission name...")
+                            .hint_text("Task name...")
                             .desired_width(f32::INFINITY)
                             .margin(Margin::symmetric(6, 3)),
                     );
@@ -1901,7 +1901,7 @@ fn render_mission_series_card(
                         egui::WidgetInfo::labeled(
                             egui::Role::TextInput,
                             ui.is_enabled(),
-                            "Mission name",
+                            "Task name",
                         )
                     });
                     enhance_standard_focus(ui, &edit_resp, 5, tokens);
@@ -1927,7 +1927,7 @@ fn render_mission_series_card(
                                         .font_size(10.5)
                                         .corner_radius(6)
                                         .padding(egui::vec2(7.0, 2.0))
-                                        .accessible_label("Cancel mission rename"),
+                                        .accessible_label("Cancel task rename"),
                                 )
                                 .clicked()
                             {
@@ -1945,7 +1945,7 @@ fn render_mission_series_card(
                                     .selected(true)
                                     .corner_radius(6)
                                     .padding(egui::vec2(8.0, 2.0))
-                                    .accessible_label("Save mission name"),
+                                    .accessible_label("Save task name"),
                                 )
                                 .clicked()
                             {
@@ -2269,7 +2269,7 @@ fn render_mission_series_card(
                 paint_left_accent_bar(ui.painter(), sub_resp.rect, tokens.accent_primary, sel_t);
 
                 let pass_acc_label = format!(
-                    "Mission: {title_text} — {pass_label} ({repo_name}, {pass_status_text})"
+                    "Task: {title_text} — {pass_label} ({repo_name}, {pass_status_text})"
                 );
                 sub_resp.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -2507,7 +2507,7 @@ fn render_mission_series_card(
         "Active"
     };
     let series_acc_label = format!(
-        "Mission series: {title_text} ({repo_name}, {} passes, {series_status_text})",
+        "Task series: {title_text} ({repo_name}, {} passes, {series_status_text})",
         group.passes.len()
     );
     if renaming_in_group.is_none() {
@@ -2710,7 +2710,7 @@ fn pr_actions_menu_trigger(
     let (_, rect) = ui.allocate_space(desired);
     let resp = ui.interact(rect, id, Sense::click());
     let enabled = ui.is_enabled();
-    let acc_label = format!("Mission actions: {title_text}");
+    let acc_label = format!("Task actions: {title_text}");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &acc_label));
     ui.ctx().accesskit_node_builder(resp.id, |builder| {
         builder.set_expanded(is_open);
@@ -2776,7 +2776,7 @@ fn pr_actions_menu_trigger(
             );
         });
     }
-    resp.on_hover_text("Mission actions")
+    resp.on_hover_text("Task actions")
 }
 
 fn paint_clock_icon(
@@ -2866,7 +2866,7 @@ fn render_snoozed_section_header(
                 .text_color(tokens.text_muted)
                 .corner_radius(6)
                 .padding(egui::vec2(6.0, 3.0))
-                .accessible_label(format!("Snoozed missions ({count})")),
+                .accessible_label(format!("Snoozed tasks ({count})")),
         );
         ui.ctx().accesskit_node_builder(resp.id, |builder| {
             builder.set_expanded(state.snoozed_section_expanded);
@@ -2968,7 +2968,7 @@ fn snooze_menu_trigger(
     let (_, rect) = ui.allocate_space(desired);
     let resp = ui.interact(rect, id, Sense::click());
     let enabled = ui.is_enabled();
-    let acc_label = format!("Snooze mission: {title_text}");
+    let acc_label = format!("Snooze task: {title_text}");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &acc_label));
     ui.ctx().accesskit_node_builder(resp.id, |builder| {
         builder.set_expanded(is_open);
@@ -3045,7 +3045,7 @@ fn snooze_menu_trigger(
             .unwrap_or_else(|| "Snoozed".to_string());
         format!("{phrase} — click to change or wake")
     } else {
-        "Snooze mission".to_string()
+        "Snooze task".to_string()
     };
     resp.on_hover_text(hover_text)
 }
@@ -3643,7 +3643,7 @@ fn render_pr_actions_menu_popup(
 
     ctx.accesskit_node_builder(menu_area_id, |builder| {
         builder.set_role(egui::accesskit::Role::Menu);
-        builder.set_label(format!("Mission actions menu: {menu_title}"));
+        builder.set_label(format!("Task actions menu: {menu_title}"));
     });
 
     if let Some(origin) = toggle_done_origin {
@@ -3715,10 +3715,10 @@ fn render_pr_actions_menu_popup(
                 DeleteTarget::MissionSeries {
                     series_key: group_key,
                 },
-                "Delete mission?",
+                "Delete task?",
                 menu_title,
                 format!(
-                    "Permanently removes this mission and all {pass_count} passes."
+                    "Permanently removes this task and all {pass_count} passes."
                 ),
             )
             .with_restore_focus(trigger_id)
@@ -3733,9 +3733,9 @@ fn render_pr_actions_menu_popup(
         } else {
             DeleteRequest::new(
                 DeleteTarget::Mission { mission_id },
-                "Delete mission?",
+                "Delete task?",
                 menu_title,
-                "Permanently removes this mission and its requirements.",
+                "Permanently removes this task and its requirements.",
             )
             .with_restore_focus(trigger_id)
         };

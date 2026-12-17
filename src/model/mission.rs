@@ -391,7 +391,7 @@ impl Mission {
     pub fn duplicated(&self, playbooks: &[Playbook]) -> Self {
         let mut duplicate = self.clone();
         duplicate.id = Uuid::new_v4();
-        duplicate.title = format!("{} (Copy)", self.display_label(playbooks, "New Mission"));
+        duplicate.title = format!("{} (Copy)", self.display_label(playbooks, "New Task"));
         duplicate.status = MissionStatus::Queued;
         duplicate.mission_done = Some(false);
         duplicate.last_mission_file = None;
@@ -498,7 +498,7 @@ impl Mission {
 
     pub fn from_report_findings(&self, report: &AgentReport, playbooks: &[Playbook]) -> Self {
         let mut follow_up = self.duplicated(playbooks);
-        follow_up.title = format!("Follow-up: {}", self.display_label(playbooks, "Mission"));
+        follow_up.title = format!("Follow-up: {}", self.display_label(playbooks, "Task"));
         let (checks, references, summary) = extract_report_follow_up_items(report);
         follow_up.extra_checks = checks;
         for reference in references {
@@ -533,7 +533,7 @@ impl Mission {
             && let Some(repo) = self.inline_repo.as_ref()
             && !repo.name.trim().is_empty()
         {
-            return format!("{} Mission", repo.name.trim());
+            return format!("{} Task", repo.name.trim());
         }
         if !self.pr_ref.trim().is_empty() {
             let trimmed = self.pr_ref.trim();
@@ -546,7 +546,7 @@ impl Mission {
             return self.branch.trim().to_string();
         }
         if let Some(name) = self.attached_repo_display_name() {
-            return format!("{name} Mission");
+            return format!("{name} Task");
         }
         fallback.to_string()
     }

@@ -256,7 +256,7 @@ pub fn render_command_palette(
             // Search input + clickable ESC button
             ui.horizontal(|ui| {
                 let edit = egui::TextEdit::singleline(&mut state.query)
-                    .hint_text("Search missions, repos, playbooks, actions...")
+                    .hint_text("Search tasks, repos, playbooks, actions...")
                     .desired_width(515.0)
                     .margin(Margin::symmetric(10, 8))
                     .lock_focus(true);
@@ -328,7 +328,7 @@ pub fn render_command_palette(
                         prepared.content_ui.horizontal(|ui| {
                             let cat_color = match entry.category {
                                 "APP" | "ACTION" => tokens.accent_primary,
-                                "MISSION" => tokens.accent_sky,
+                                "TASK" => tokens.accent_sky,
                                 "REPO" => tokens.accent_mint,
                                 "TEMPLATE" => tokens.accent_amber,
                                 _ => tokens.text_secondary,
@@ -523,8 +523,8 @@ fn build_entries(
         },
         PaletteEntry {
             category: "APP",
-            title: "Missions".to_string(),
-            subtitle: "Missions".to_string(),
+            title: "Tasks".to_string(),
+            subtitle: "Tasks".to_string(),
             action: PaletteAction::GoToMissions,
         },
         PaletteEntry {
@@ -541,7 +541,7 @@ fn build_entries(
         },
         PaletteEntry {
             category: "ACTION",
-            title: "New Mission".to_string(),
+            title: "New Task".to_string(),
             subtitle: shortcut_label("N"),
             action: PaletteAction::NewPrReview,
         },
@@ -553,7 +553,7 @@ fn build_entries(
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Duplicate Mission".to_string(),
+            title: "Duplicate Task".to_string(),
             subtitle: String::new(),
             action: PaletteAction::DuplicateCurrentPr,
         },
@@ -571,7 +571,7 @@ fn build_entries(
         },
         PaletteEntry {
             category: "ACTION",
-            title: "Toggle Mission Done".to_string(),
+            title: "Toggle Task Done".to_string(),
             subtitle: shortcut_label("D"),
             action: PaletteAction::MarkMissionDone,
         },
@@ -645,7 +645,7 @@ fn build_entries(
     }
 
     for m in &data.missions {
-        let base_title = m.display_label(&data.playbooks, "New Mission");
+        let base_title = m.display_label(&data.playbooks, "New Task");
         let title = if m.is_follow_up_pass() {
             format!("{base_title} (Pass {})", m.effective_pass_number())
         } else {
@@ -669,7 +669,7 @@ fn build_entries(
             None => status.to_string(),
         };
         out.push(PaletteEntry {
-            category: "MISSION",
+            category: "TASK",
             title,
             subtitle,
             action: PaletteAction::SelectMission(m.id),

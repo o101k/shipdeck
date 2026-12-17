@@ -88,7 +88,7 @@ impl WorktreeLaunchContext {
             })
             .unwrap_or_default();
 
-        let mission_title = mission.display_label(playbooks, "Mission");
+        let mission_title = mission.display_label(playbooks, "Task");
 
         Some(Self {
             target_path,

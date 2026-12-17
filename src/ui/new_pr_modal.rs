@@ -120,7 +120,7 @@ pub fn render_new_pr_modal(
             ui.set_width(440.0);
 
             ui.label(
-                RichText::new("New Mission")
+                RichText::new("New Task")
                     .size(16.0)
                     .family(semibold_family())
                     .color(tokens.text_primary),
@@ -162,7 +162,7 @@ pub fn render_new_pr_modal(
                         tokens,
                         tokens.accent_mint,
                         "Fast Mode",
-                        "One-off mission: type repo context and requirements inline.",
+                        "One-off task: type repo context and requirements inline.",
                         target_content_h,
                     );
                     fast_natural_h = natural_h;

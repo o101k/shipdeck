@@ -56,7 +56,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
                             .corner_radius(12)
                             .inner_margin(Margin::same(16))
                             .idle_fill(tokens.bg_surface),
-                        "Open Missions",
+                        "Open Tasks",
                         |ui| {
                             let (icon_rect, _) =
                                 ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
@@ -65,7 +65,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
                             ui.add_space(12.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Missions")
+                                    RichText::new("Tasks")
                                         .size(16.0)
                                         .family(semibold_family())
                                         .color(tokens.text_primary),
@@ -76,7 +76,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
 
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("Mission briefs, playbooks & multi-pass tracking.")
+                                    RichText::new("Task briefs, playbooks & multi-pass tracking.")
                                         .size(12.5)
                                         .color(tokens.text_secondary),
                                 )

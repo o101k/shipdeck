@@ -148,7 +148,7 @@ impl OutputTab {
         match self {
             Self::OneLiner => "One-Liner",
             Self::FullPrompt => "Full Prompt",
-            Self::MissionMarkdown => "Mission .md",
+            Self::MissionMarkdown => "Task .md",
         }
     }
 }
