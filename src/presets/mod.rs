@@ -67,21 +67,6 @@ pub fn starter_playbooks_catalog() -> Vec<Playbook> {
         },
         Playbook {
             id: Uuid::new_v4(),
-            name: "Create Pull Request".into(),
-            slug: "create-pull-request".into(),
-            description: "Implement or polish changes, verify checks, and open a clean PR.".into(),
-            category: "Ship".into(),
-            instructions: "Complete the scoped changes on a clean branch, run relevant verification checks, ensure the diff is focused, and prepare or open a pull request with a clear summary and test plan.".into(),
-            checklist: vec![
-                "Keep the branch diff focused on the requested scope.".into(),
-                "Run relevant tests, lint, and build checks and record exact results.".into(),
-                "Write a clear PR title, summary of changes, and verification notes.".into(),
-            ],
-            fresh_review: true,
-            output_notes: "Include the branch/PR link, summary of changes, and exact verification results.".into(),
-        },
-        Playbook {
-            id: Uuid::new_v4(),
             name: "Root-Cause Bugfix".into(),
             slug: "root-cause-bugfix".into(),
             description: "Prove the cause, reproduce the bug, then make the smallest clean fix.".into(),

@@ -13,7 +13,7 @@
 2. **Plan** — Start with requirements and checks, then add carried checks, focus areas, an optional playbook, scope boundaries, starting files, and execution preferences.
 3. **Prompt** — Review the concise one-liner, complete prompt, or generated Markdown brief. Copy the prompt, save the brief, and optionally include ShipDeck report-back instructions.
 
-**Playbooks** are opt-in reusable methodologies and checklists, not agent roles or execution plans. The five starter playbooks are Feature Build, Create Pull Request, Root-Cause Bugfix, Adversarial PR Review, and Safe Refactor. A playbook can default missions to one independent fresh-context review pass; that preference can be changed per mission.
+**Playbooks** are opt-in reusable methodologies and checklists, not agent roles or execution plans. The four starter playbooks are Feature Build, Root-Cause Bugfix, Adversarial PR Review, and Safe Refactor. A playbook can default missions to one independent fresh-context review pass; that preference can be changed per mission.
 
 Use the sidebar to switch between **Repos** and **Playbooks**. Repository exports always produce lean, evergreen `AGENTS.md` or Cursor rule files; task-specific playbooks can be exported as Claude Skills.
 

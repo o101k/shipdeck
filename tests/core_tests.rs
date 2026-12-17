@@ -272,15 +272,13 @@ fn legacy_squaddeck_data_dir_migrates_non_destructively_to_shipdeck() {
 fn starter_playbooks_and_focus_chips_are_role_free_and_opt_in() {
     assert!(seed_initial_data().playbooks.is_empty());
     let playbooks = starter_playbooks_catalog();
-    assert_eq!(playbooks.len(), 5);
+    assert_eq!(playbooks.len(), 4);
     assert_eq!(playbooks[0].name, "Feature Build");
     assert!(playbooks[0].fresh_review);
-    assert_eq!(playbooks[1].name, "Create Pull Request");
-    assert!(playbooks[1].fresh_review);
-    assert_eq!(playbooks[2].name, "Root-Cause Bugfix");
-    assert_eq!(playbooks[3].name, "Adversarial PR Review");
-    assert!(!playbooks[3].fresh_review);
-    assert_eq!(playbooks[4].name, "Safe Refactor");
+    assert_eq!(playbooks[1].name, "Root-Cause Bugfix");
+    assert_eq!(playbooks[2].name, "Adversarial PR Review");
+    assert!(!playbooks[2].fresh_review);
+    assert_eq!(playbooks[3].name, "Safe Refactor");
     assert!(
         playbooks
             .iter()
