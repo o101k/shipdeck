@@ -153,7 +153,7 @@ jobs:
             echo "__RELEASE_TITLE_EOF__"
           } >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.meta.outputs.should_release == 'true'
         with:
           name: release-notes
@@ -209,7 +209,7 @@ jobs:
           mkdir -p artifacts
           ditto -c -k --sequesterRsrc --keepParent dist/ShipDeck.app "artifacts/shipdeck-${TAG}-macos-arm64.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64
           path: artifacts/shipdeck-*-macos-arm64.zip
@@ -271,7 +271,7 @@ jobs:
           chmod +x "${STAGE_DIR}/shipdeck"
           tar -czf "artifacts/${STAGE_DIR}.tar.gz" "${STAGE_DIR}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64
           path: artifacts/shipdeck-*-linux-x86_64.tar.gz
@@ -287,18 +287,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: release-meta
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: 'macos-*'
           path: release-assets
           merge-multiple: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: 'linux-*'
           path: release-assets
