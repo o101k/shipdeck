@@ -462,6 +462,7 @@ fn mission_duplicate_and_follow_up_carry_the_useful_plan_context() {
     let playbook = sample_playbook();
     let mission = Mission {
         title: "Original".into(),
+        repo_id: Some(Uuid::new_v4()),
         playbook_id: Some(playbook.id),
         fresh_review: true,
         plan_before_editing: true,
@@ -487,6 +488,13 @@ fn mission_duplicate_and_follow_up_carry_the_useful_plan_context() {
     assert_eq!(next.reference_files, mission.reference_files);
     assert_eq!(next.carried_checks[0].text, "Verify the result.");
     assert_eq!(next.series_id, Some(series));
+
+    let copy = next.duplicated(std::slice::from_ref(&playbook));
+    assert_eq!(copy.pass_number, 1);
+    assert_eq!(copy.series_id, None);
+    assert_eq!(copy.repo_id, next.repo_id);
+    assert_eq!(copy.playbook_id, next.playbook_id);
+    assert_eq!(copy.carried_checks[0].text, "Verify the result.");
 }
 
 #[test]

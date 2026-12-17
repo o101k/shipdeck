@@ -401,6 +401,7 @@ impl Mission {
         duplicate.snoozed_until = None;
         duplicate.reports.clear();
         duplicate.series_id = None;
+        duplicate.pass_number = 1;
         duplicate.last_step = None;
         duplicate.inline_repo = self.inline_repo.as_ref().map(|repo| {
             let mut repo = repo.clone();
