@@ -443,38 +443,63 @@ fn paint_brand_mark(
             tokens.is_dark,
         );
     }
-    let bg = blend_color(
-        tokens.accent_primary,
-        lighten_color(tokens.accent_primary, 0.14),
-        hover_t,
-    );
-    painter.rect_filled(rect, radius, bg);
-    let inner = rect.shrink(5.0);
-    let bar = Rect::from_min_max(inner.min, Pos2::new(inner.right(), inner.top() + 3.0));
-    painter.rect_filled(bar, CornerRadius::same(1), tokens.accent_sky);
 
-    let cx = rect.center().x;
-    let cy = rect.center().y + 1.5;
-    let upper_tri = vec![
-        Pos2::new(cx + 2.6, inner.top() + 4.5),
-        Pos2::new(cx - 4.0, cy + 0.6),
-        Pos2::new(cx + 1.2, cy + 0.6),
-    ];
-    let lower_tri = vec![
-        Pos2::new(cx - 1.2, cy - 0.8),
-        Pos2::new(cx + 4.0, cy - 0.8),
-        Pos2::new(cx - 2.6, inner.bottom()),
+    let base_bg = egui::Color32::from_rgb(0x15, 0x17, 0x28);
+    let bg = blend_color(base_bg, lighten_color(base_bg, 0.14), hover_t);
+    let rim = blend_color(tokens.accent_primary, tokens.accent_sky, 0.30 + 0.25 * hover_t);
+    painter.rect(
+        rect,
+        radius,
+        bg,
+        Stroke::new(1.0, rim),
+        egui::StrokeKind::Inside,
+    );
+
+    let sx = rect.width() / 24.0;
+    let sy = rect.height() / 24.0;
+    let pt = |x: f32, y: f32| Pos2::new(rect.left() + x * sx, rect.top() + y * sy);
+
+    // Origami ship sail (crisp white)
+    let sail = vec![pt(6.8, 5.6), pt(14.0, 9.5), pt(9.8, 12.1)];
+    painter.add(egui::Shape::convex_polygon(
+        sail,
+        egui::Color32::from_rgb(0xF6, 0xF9, 0xFF),
+        Stroke::NONE,
+    ));
+
+    // Origami ship hull — front shaded facet & bright bow facet
+    let hull_left = vec![pt(4.5, 12.6), pt(10.2, 12.1), pt(7.6, 15.6)];
+    let hull_right = vec![
+        pt(10.2, 12.1),
+        pt(19.6, 8.6),
+        pt(16.4, 13.6),
+        pt(7.6, 15.6),
     ];
     painter.add(egui::Shape::convex_polygon(
-        upper_tri,
-        egui::Color32::WHITE,
+        hull_left,
+        egui::Color32::from_rgb(0xC2, 0xD6, 0xE6),
         Stroke::NONE,
     ));
     painter.add(egui::Shape::convex_polygon(
-        lower_tri,
-        egui::Color32::WHITE,
+        hull_right,
+        egui::Color32::from_rgb(0xE2, 0xEE, 0xF6),
         Stroke::NONE,
     ));
+
+    // Parallel angled deck bars (violet + sky cyan) with rounded caps
+    let bar_w = (1.65 * sx.min(sy)).clamp(1.2, 2.4);
+    let cap_r = bar_w * 0.5;
+    let violet_a = pt(6.2, 17.8);
+    let violet_b = pt(15.6, 15.5);
+    painter.line_segment([violet_a, violet_b], Stroke::new(bar_w, tokens.accent_primary));
+    painter.circle_filled(violet_a, cap_r, tokens.accent_primary);
+    painter.circle_filled(violet_b, cap_r, tokens.accent_primary);
+
+    let sky_a = pt(7.7, 20.1);
+    let sky_b = pt(14.2, 18.5);
+    painter.line_segment([sky_a, sky_b], Stroke::new(bar_w, tokens.accent_sky));
+    painter.circle_filled(sky_a, cap_r, tokens.accent_sky);
+    painter.circle_filled(sky_b, cap_r, tokens.accent_sky);
 
     if let Some(p) = click_pulse(
         ui.ctx(),

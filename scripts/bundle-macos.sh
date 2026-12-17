@@ -103,23 +103,21 @@ PLIST
 TMP_ICON_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_ICON_DIR}" "${STAGING_BUNDLE}"' EXIT
 
-PPM_PATH="${TMP_ICON_DIR}/AppIcon.ppm"
-"${MACOS_DIR}/shipdeck" --export-icon "${PPM_PATH}"
+MASTER_ICON_PNG="${ROOT_DIR}/assets/icon/AppIcon.png"
+if [[ ! -f "${MASTER_ICON_PNG}" ]]; then
+    echo "Missing master icon asset: ${MASTER_ICON_PNG}" >&2
+    exit 1
+fi
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    echo "==> Generating AppIcon.icns via sips & iconutil..."
+    echo "==> Generating AppIcon.icns from 1024px PNG via sips & iconutil..."
     ICONSET_DIR="${TMP_ICON_DIR}/AppIcon.iconset"
     mkdir -p "${ICONSET_DIR}"
 
-    BASE_PNG="${TMP_ICON_DIR}/AppIcon_512.png"
-    sips -s format png "${PPM_PATH}" --out "${BASE_PNG}" >/dev/null
-
     for sz in 16 32 128 256 512; do
-        sips -z "${sz}" "${sz}" "${BASE_PNG}" --out "${ICONSET_DIR}/icon_${sz}x${sz}.png" >/dev/null
-        if [[ "${sz}" -le 256 ]]; then
-            sz2=$((sz * 2))
-            sips -z "${sz2}" "${sz2}" "${BASE_PNG}" --out "${ICONSET_DIR}/icon_${sz}x${sz}@2x.png" >/dev/null
-        fi
+        sips -z "${sz}" "${sz}" "${MASTER_ICON_PNG}" --out "${ICONSET_DIR}/icon_${sz}x${sz}.png" >/dev/null
+        sz2=$((sz * 2))
+        sips -z "${sz2}" "${sz2}" "${MASTER_ICON_PNG}" --out "${ICONSET_DIR}/icon_${sz}x${sz}@2x.png" >/dev/null
     done
 
     iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns"
@@ -127,8 +125,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     echo "==> Ad-hoc signing ${APP_BUNDLE}..."
     codesign --force --deep --sign - "${STAGING_BUNDLE}"
 else
-    echo "==> Non-macOS host detected; copying AppIcon.ppm into Resources (run on macOS for .icns + codesign)."
-    cp "${PPM_PATH}" "${RESOURCES_DIR}/AppIcon.ppm"
+    echo "==> Non-macOS host detected; copying AppIcon.png into Resources (run on macOS for .icns + codesign)."
+    cp "${MASTER_ICON_PNG}" "${RESOURCES_DIR}/AppIcon.png"
 fi
 
 rm -rf "${APP_BUNDLE}"
