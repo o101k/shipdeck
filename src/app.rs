@@ -1632,7 +1632,7 @@ impl ShipDeckApp {
         self.dirty = true;
         let (toast_message, toast_color) = if report.is_some() {
             (
-                format!("Started Fix Pass {next_pass_num}: {label}"),
+                format!("Started Follow-up Pass {next_pass_num}: {label}"),
                 tokens.accent_mint,
             )
         } else {

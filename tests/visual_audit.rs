@@ -146,7 +146,7 @@ fn playbooks_view_and_missions_shell_render_without_agent_builder_widgets() {
     assert!(harness.query_by_label("+ New Playbook").is_some());
     assert!(
         harness
-            .query_by_label("Default to an independent read-only review pass over the final diff")
+            .query_by_label("Default to an independent final self-review pass over the changes")
             .is_some()
     );
     assert!(harness.query_by_label("Expected Summary").is_some());

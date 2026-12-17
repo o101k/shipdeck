@@ -1953,7 +1953,7 @@ pub fn calm_status_label(status: MissionStatus) -> &'static str {
     match status {
         MissionStatus::Queued => "To Do",
         MissionStatus::Dispatched => "Sent",
-        MissionStatus::Reviewing => "Reviewing",
+        MissionStatus::Reviewing => "Reported",
         MissionStatus::Done => "Done",
     }
 }

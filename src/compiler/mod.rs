@@ -112,7 +112,7 @@ pub fn substitute_vars(input: &str, mission: &Mission, repo: Option<&RepoProfile
             .unwrap_or("the repo's default base branch")
     };
     let pr_ref = if mission.pr_ref.trim().is_empty() {
-        "the current PR / changes"
+        "the current task / changes"
     } else {
         mission.pr_ref.trim()
     };

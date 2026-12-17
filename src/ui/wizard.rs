@@ -2908,7 +2908,7 @@ fn render_local_repo_attachment_section(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let base_lbl =
-                            optional_field_label(ui, tokens, "Compare against base", 11.5, false);
+                            optional_field_label(ui, tokens, "Base branch", 11.5, false);
                         let base_hint = info
                             .default_base_branch
                             .as_deref()
@@ -3259,7 +3259,7 @@ fn render_origin_worktree_panel(
                     !is_mutating,
                     egui::TextEdit::singleline(&mut state.wt_branch_query)
                         .id_salt(("wizard_wt_branch_query", mission.id))
-                        .hint_text("origin branch (e.g. feat/my-pr)")
+                        .hint_text("origin branch (e.g. feat/my-branch)")
                         .desired_width((ui.available_width() - 196.0).max(140.0))
                         .margin(Margin::symmetric(9, 5)),
                 );
@@ -4342,7 +4342,7 @@ fn render_step3_copy(
                         "Include report-back",
                     )
                     .on_hover_text(
-                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with structured verdicts, findings, or blockers.",
+                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, outcome, findings, or blockers.",
                     );
                 enhance_checkbox_focus(ui, &report_cb, tokens);
                 if report_cb.changed() {
@@ -5017,7 +5017,7 @@ fn render_log_report_body(
                     enhance_standard_focus(ui, &agent_resp, 6, tokens);
 
                     let verdict_lbl = ui.label(
-                        RichText::new("Verdict:")
+                        RichText::new("Outcome:")
                             .size(11.5)
                             .color(tokens.text_secondary),
                     );
@@ -5050,7 +5050,7 @@ fn render_log_report_body(
                     .add(
                         egui::TextEdit::multiline(&mut state.draft_report_summary)
                             .id_salt(("wizard_report_summary", mission.id))
-                            .hint_text("Paste agent verdict summary or verification result...")
+                            .hint_text("Paste what was done, changed, verified, or found...")
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
                             .margin(Margin::symmetric(8, 5)),
@@ -5272,7 +5272,7 @@ fn render_agent_reports_card(
                                 .add(
                                     StyledButton::new(
                                         tokens,
-                                        "Create Fix Pass",
+                                        "Create Follow-up Pass",
                                         ButtonTone::SoftAccent(tokens.accent_amber),
                                     )
                                     .font_size(11.5)
