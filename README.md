@@ -13,6 +13,8 @@
 2. **Plan** — Start with requirements and checks, then add carried checks, focus areas, an optional playbook, scope boundaries, starting files, and execution preferences.
 3. **Prompt** — Review the concise one-liner, complete prompt, or generated Markdown brief. Copy the prompt, save the brief, and optionally include ShipDeck report-back instructions.
 
+Write requirements as observable outcomes, such as “After reopening a task, its checklist still shows completed items.” The brief asks for evidence and any verification gaps. Configure permissions, sandboxing, hooks, and required CI checks in your tools and repository.
+
 **Playbooks** are opt-in reusable methodologies and checklists, not agent roles or execution plans. The four starter playbooks are Feature Build, Root-Cause Bugfix, Adversarial PR Review, and Safe Refactor. A playbook can default tasks to one independent fresh-context review pass; that preference can be changed per task.
 
 Use the sidebar to switch between **Repos** and **Playbooks**. Repository exports always produce lean, evergreen `AGENTS.md` or Cursor rule files; task-specific playbooks can be exported as Claude Skills.

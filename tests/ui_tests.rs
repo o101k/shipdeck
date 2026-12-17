@@ -656,6 +656,20 @@ fn playbooks_guardrails_fresh_review_report_and_repo_lesson_flow() {
     harness.run();
     let compiled = harness.state().compiled_selected().expect("compiled prompt");
     assert!(compiled.mission_md.contains("Fresh-Context Review"));
+    assert!(compiled.mission_md.contains("Add a regression test."));
+    assert!(compiled.mission_md.contains("Summarize changes and checks."));
+    assert!(compiled.mission_md.contains("actual user flow"));
+    assert!(compiled.full_prompt.starts_with(compiled.mission_md.trim_end()));
+    assert!(compiled.one_liner.contains("report what you verified"));
+    for (tab, preview) in [
+        ("Short", &compiled.one_liner),
+        ("Full", &compiled.full_prompt),
+        (".md File", &compiled.mission_md),
+    ] {
+        harness.get_by_label(tab).click();
+        harness.run();
+        assert!(harness.query_by_value(preview.as_str()).is_some(), "{tab}");
+    }
     assert!(compiled.mission_md.contains("report-inbox"));
     assert!(compiled.mission_md.contains("[[findings]]"));
     assert!(!compiled.mission_md.contains("shipdeck report --mission"));
@@ -698,6 +712,7 @@ fn attach_local_repo_worktree_picker_sidebar_badge_and_prompt() {
         title: "Attached mission".into(),
         attached_repo_path: Some(repo_path.clone()),
         attached_repo_name: "attached-repo".into(),
+        attached_tech_stack: vec!["Auto-detected stack".into()],
         worktree_path: Some(worktree_path.clone()),
         branch: "feature/attached".into(),
         attached_agents_files: vec!["AGENTS.md".into()],
@@ -716,6 +731,9 @@ fn attach_local_repo_worktree_picker_sidebar_badge_and_prompt() {
     assert!(harness.query_by_label("WT").is_some() || harness.query_by_label("feature/attached").is_some());
     let compiled = harness.state().compiled_selected().expect("compiled prompt");
     assert!(compiled.mission_md.contains("feature/attached"));
+    assert!(!compiled.mission_md.contains("Auto-detected stack"));
+    assert!(compiled.full_prompt.contains("actual user flow"));
+    assert!(compiled.one_liner.contains("feature/attached"));
     assert!(compiled.mission_md.contains("AGENTS.md"));
     assert!(compiled.mission_md.contains(".github/workflows/ci.yml"));
 }

@@ -16,13 +16,14 @@ pub fn render_one_liner(
             nonempty(&profile.name).or_else(|| nonempty(&profile.slug))
         })
         .or_else(|| mission.attached_repo_display_name())
-        .unwrap_or("target repo");
+        .map(|name| format!(" in {name}"))
+        .unwrap_or_default();
 
     let pr_ref = mission.pr_ref.trim();
     let branch = mission.branch.trim();
     let base = nonempty(&mission.base_branch)
         .or_else(|| repo.and_then(|profile| nonempty(&profile.default_base_branch)));
-    let target_desc = if !pr_ref.is_empty() && !branch.is_empty() {
+    let target = if !pr_ref.is_empty() && !branch.is_empty() {
         format!("{pr_ref} ({branch})")
     } else if !pr_ref.is_empty() {
         pr_ref.to_string()
@@ -34,10 +35,13 @@ pub fn render_one_liner(
             _ => format!("branch {branch}"),
         }
     } else {
-        nonempty(&mission.title).unwrap_or("this task").to_string()
+        String::new()
     };
 
     let mut tags = Vec::new();
+    if !target.is_empty() {
+        tags.push(target);
+    }
     if mission.is_follow_up_pass() {
         tags.push("Follow-up".to_string());
     }
@@ -65,50 +69,15 @@ pub fn render_one_liner(
                 .join(", ")
         ));
     }
-    let requirements = mission
-        .extra_checks
-        .iter()
-        .filter(|check| !check.trim().is_empty())
-        .count();
-    if requirements > 0 {
-        if mission.is_follow_up_pass() || mission.active_carried_check_count() > 0 {
-            tags.push(format!("New: {requirements}"));
-        } else {
-            tags.push(format!("Requirements: {requirements}"));
-        }
-    }
-    let carried = mission.active_carried_check_count();
-    if carried > 0 {
-        tags.push(format!("Carried: {carried}"));
-    }
-    let non_goals = mission
-        .non_goals
-        .iter()
-        .filter(|goal| !goal.trim().is_empty())
-        .count();
-    if non_goals > 0 {
-        tags.push(format!("Non-goals: {non_goals}"));
-    }
-
     let tag_clause = if tags.is_empty() {
         String::new()
     } else {
         format!(" [{}]", tags.join(" | "))
     };
-    let auto_detect_hint = if pr_ref.is_empty()
-        && branch.is_empty()
-        && repo.is_none()
-        && !mission.has_attached_local_repo()
-    {
-        " Auto-detect the repository, branch, and relevant changes from this workspace."
-    } else {
-        ""
-    };
     let raw = format!(
-        "Read {} for {} in {}.{auto_detect_hint}{tag_clause}",
+        "Read `{}` for “{}”{repo_label}. Follow the brief and report what you verified.{tag_clause}",
         mission_file_path.display(),
-        target_desc,
-        repo_label,
+        nonempty(&mission.title).unwrap_or("Untitled Task"),
     );
     substitute_vars(&raw, mission, repo)
 }

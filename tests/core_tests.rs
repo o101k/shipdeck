@@ -358,7 +358,7 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
     let short_id: String = mission.id.to_string().chars().take(8).collect();
     let expected_report_path = inbox_dir.join(format!("report-{short_id}.toml"));
     assert!(compiled.mission_md.contains(&expected_report_path.display().to_string()));
-    assert!(compiled.mission_md.contains("No CLI tool is required"));
+    assert!(compiled.mission_md.contains("Outcome, verification results, and gaps."));
     assert!(!compiled.mission_md.contains("shipdeck report --task"));
     assert!(!compiled.mission_md.contains("shipdeck report --mission"));
     assert!(compiled.mission_md.contains(&format!("task_id = \"{}\"", mission.id)));
@@ -381,6 +381,8 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
     }
     assert!(compiled.one_liner.starts_with("Read "));
     assert!(!compiled.one_liner.contains("[Follow-up"));
+    assert!(compiled.one_liner.contains("Improve review output"));
+    assert!(compiled.one_liner.contains("#42 (feature/review)"));
     assert!(compiled.one_liner.contains("Playbook: Feature Build"));
     assert!(compiled.one_liner.contains("Fresh review"));
     assert!(!compiled.one_liner.contains("orchestrator"));
@@ -406,8 +408,17 @@ fn mission_compiler_omits_execution_notes_when_no_knob_is_active() {
         Timestamp::now(),
     );
     assert!(!compiled.mission_md.contains("## Execution Notes"));
-    assert!(compiled.mission_md.contains("workspace"));
-    assert!(compiled.one_liner.contains("Auto-detect"));
+    assert!(!compiled.mission_md.contains("## Context"));
+    assert!(compiled.mission_md.contains("Keep the change focused."));
+    assert!(compiled.one_liner.contains(&compiled.mission_file_path.display().to_string()));
+    assert!(compiled.one_liner.contains("report what you verified"));
+    assert!(!compiled.one_liner.contains("Requirements:"));
+    for prompt in [&compiled.mission_md, &compiled.full_prompt] {
+        assert_eq!(prompt.matches("## Verification").count(), 1);
+        assert!(prompt.contains("pass/fail test"));
+        assert!(prompt.contains("actual user flow"));
+        assert!(prompt.contains("expected and observed results and any gaps"));
+    }
 }
 
 #[test]
@@ -746,7 +757,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         &std::env::temp_dir(),
         Timestamp::now(),
     );
-    assert!(fallback.mission_md.contains(".github/workflows/ci.yml"));
+    assert_eq!(fallback.mission_md.matches(".github/workflows/ci.yml").count(), 1);
     no_context.attached_ci_workflows.clear();
     let generic_fallback = compile_mission(
         &no_context,
@@ -758,7 +769,7 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         Timestamp::now(),
     );
     assert!(generic_fallback.mission_md.contains(
-        "Run the repository's relevant checks (tests, lint, typecheck, or build as applicable)."
+        "Check the requested outcome"
     ));
 }
 
@@ -877,6 +888,8 @@ fn general_work_mission_compiles_without_pr_review_assumptions() {
         &std::env::temp_dir(),
         Timestamp::now(),
     );
+    assert!(next_prompt.one_liner.contains("Follow-up"));
+    assert!(next_prompt.full_prompt.contains("[Verify Fix]"));
     assert!(next_prompt.mission_md.contains("[Verify Fix]"));
     assert!(!next_prompt.mission_md.contains("This issue is settled."));
 }
