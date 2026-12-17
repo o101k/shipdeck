@@ -388,7 +388,71 @@ impl Mission {
         playbooks.iter().find(|playbook| playbook.id == playbook_id)
     }
 
-    pub fn duplicated(&self, playbooks: &[Playbook]) -> Self {
+    /// Resolve any selected pass to its whole task. Keep the latest settings.
+    pub fn duplicate_task(
+        missions: &[Self],
+        selected: Uuid,
+        playbooks: &[Playbook],
+    ) -> Option<Self> {
+        let key = missions.iter().find(|m| m.id == selected)?.group_key();
+        let mut passes: Vec<_> = missions.iter().filter(|m| m.group_key() == key).collect();
+        passes.sort_by_key(|m| (m.effective_pass_number(), m.created_at));
+        let latest = passes.last()?;
+        let mut copy = latest.duplicated(playbooks);
+        if passes.len() == 1 && latest.series_id.is_none() && !latest.is_follow_up_pass() {
+            return Some(copy);
+        }
+
+        fn add(items: &mut Vec<String>, value: &str) {
+            let value = value.trim();
+            if !value.is_empty() && !items.iter().any(|item| item == value) {
+                items.push(value.to_owned());
+            }
+        }
+
+        copy.extra_checks.clear();
+        copy.active_chip_ids.clear();
+        copy.non_goals.clear();
+        copy.reference_files.clear();
+        copy.carried_checks.clear();
+        copy.carried_notes.clear();
+        copy.pass_handoff_note.clear();
+        copy.since_ref.clear();
+        let mut notes = Vec::new();
+        for pass in passes {
+            for check in &pass.carried_checks {
+                add(&mut copy.extra_checks, &check.text);
+            }
+            for check in &pass.extra_checks {
+                add(&mut copy.extra_checks, check);
+            }
+            for chip in &pass.active_chip_ids {
+                add(&mut copy.active_chip_ids, chip);
+            }
+            for goal in &pass.non_goals {
+                add(&mut copy.non_goals, goal);
+            }
+            for file in &pass.reference_files {
+                add(&mut copy.reference_files, file);
+            }
+            for note in &pass.carried_notes {
+                add(&mut notes, &note.text);
+            }
+            add(&mut notes, &pass.combined_note());
+        }
+        copy.notes = notes.join("\n\n");
+        Some(copy)
+    }
+
+    fn combined_note(&self) -> String {
+        [self.pass_handoff_note.trim(), self.notes.trim()]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn duplicated(&self, playbooks: &[Playbook]) -> Self {
         let mut duplicate = self.clone();
         duplicate.id = Uuid::new_v4();
         duplicate.title = format!("{} (Copy)", self.display_label(playbooks, "New Task"));
@@ -401,6 +465,7 @@ impl Mission {
         duplicate.snoozed_until = None;
         duplicate.reports.clear();
         duplicate.series_id = None;
+        duplicate.pass_number = 1;
         duplicate.last_step = None;
         duplicate.inline_repo = self.inline_repo.as_ref().map(|repo| {
             let mut repo = repo.clone();
@@ -436,15 +501,8 @@ impl Mission {
             .filter(|note| !note.text.trim().is_empty())
             .cloned()
             .collect();
-        let handoff = self.pass_handoff_note.trim();
-        let notes = self.notes.trim();
-        let previous_note = match (handoff.is_empty(), notes.is_empty()) {
-            (false, false) => Some(format!("{handoff}\n{notes}")),
-            (false, true) => Some(handoff.to_string()),
-            (true, false) => Some(notes.to_string()),
-            (true, true) => None,
-        };
-        if let Some(text) = previous_note {
+        let text = self.combined_note();
+        if !text.is_empty() {
             carried_notes.push(CarriedNote {
                 from_pass: previous_pass,
                 text,

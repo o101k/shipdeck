@@ -1959,7 +1959,8 @@ fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
         .click();
     harness.run();
     assert!(harness.query_by_label("Mark Done").is_some());
-    assert!(harness.query_by_label("Duplicate Pass").is_some());
+    assert!(harness.query_by_label("Duplicate Pass").is_none());
+    assert!(harness.query_by_label("Duplicate").is_none());
     assert!(harness.query_by_label("Delete Pass").is_some());
     assert!(harness.query_by_label("Rename").is_none());
     assert!(harness.query_by_label("New Pass").is_none());
