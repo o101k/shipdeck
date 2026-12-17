@@ -7,7 +7,10 @@ use egui::{
 use jiff::{Timestamp, ZonedDateTime};
 use uuid::Uuid;
 
-use crate::model::{AgentReport, Mission, MissionStatus, Playbook, RepoProfile, ReportVerdict};
+use crate::model::{
+    AgentReport, Mission, MissionStatus, Playbook, RepoProfile, ReportVerdict,
+    is_mission_group_done,
+};
 use crate::snooze::{
     SnoozePreset, format_snoozed_until_phrase, is_indefinite_snooze, pick_snooze_preset,
     resolve_snooze_presets, snooze_wake_label,
@@ -42,46 +45,62 @@ struct SidebarGroup<'a> {
 
 impl<'a> SidebarGroup<'a> {
     fn has_active(&self) -> bool {
-        self.passes
-            .iter()
-            .any(|m| m.status != MissionStatus::Done)
+        !self.is_done()
     }
 
-    fn all_done(&self) -> bool {
-        self.passes
-            .iter()
-            .all(|m| m.status == MissionStatus::Done)
+    fn is_done(&self) -> bool {
+        is_mission_group_done(self.passes.iter().copied())
     }
 
     fn matches_filter(&self, filter: SidebarFilter) -> bool {
         match filter {
             SidebarFilter::Active => self.has_active(),
-            SidebarFilter::Done => self.all_done(),
+            SidebarFilter::Done => self.is_done(),
             SidebarFilter::All => true,
         }
     }
 
-    /// True when the group has active passes and every one is currently snoozed.
+    /// True when the mission is active and currently snoozed.
     fn is_snoozed_at(&self, now: Timestamp) -> bool {
-        self.has_active()
-            && self
-                .passes
-                .iter()
-                .filter(|m| m.status != MissionStatus::Done)
-                .all(|m| m.is_snoozed_at(now))
+        if self.is_done() {
+            return false;
+        }
+        let mut any_open_pass = false;
+        let mut all_open_snoozed = true;
+        let mut any_pass_snoozed = false;
+        for pass in &self.passes {
+            let snoozed = pass.snoozed_until.is_some_and(|until| until > now);
+            if snoozed {
+                any_pass_snoozed = true;
+            }
+            if pass.status != MissionStatus::Done {
+                any_open_pass = true;
+                if !snoozed {
+                    all_open_snoozed = false;
+                }
+            }
+        }
+        if any_open_pass {
+            all_open_snoozed
+        } else {
+            any_pass_snoozed
+        }
     }
 
-    /// True when the group has at least one active, unsnoozed pass.
+    /// True when the group is active and not snoozed.
     fn is_unsnoozed_active_at(&self, now: Timestamp) -> bool {
         self.has_active() && !self.is_snoozed_at(now)
     }
 
-    /// Earliest wake time among currently snoozed passes in this group.
+    /// Earliest wake time among currently snoozed passes in this active group.
     fn earliest_snooze_until(&self, now: Timestamp) -> Option<Timestamp> {
+        if self.is_done() {
+            return None;
+        }
         self.passes
             .iter()
-            .filter(|m| m.is_snoozed_at(now))
             .filter_map(|m| m.snoozed_until)
+            .filter(|until| *until > now)
             .min()
     }
 
@@ -428,7 +447,7 @@ pub fn render_left_rail(
                 .iter()
                 .filter(|g| g.is_unsnoozed_active_at(now))
                 .count();
-            let done_count = all_groups.iter().filter(|g| g.all_done()).count();
+            let done_count = all_groups.iter().filter(|g| g.is_done()).count();
             let all_count = all_groups.len();
 
             ui.horizontal(|ui| {
@@ -574,8 +593,17 @@ pub fn render_left_rail(
                             if let Some(sel_mission) = hidden_selected {
                                 let title_text =
                                     sel_mission.display_label(playbooks, "New Mission");
-                                let is_open_done = sel_mission.status == MissionStatus::Done;
-                                let is_open_snoozed = sel_mission.is_snoozed_at(now);
+                                let sel_group = all_groups
+                                    .iter()
+                                    .find(|g| g.group_key == sel_mission.group_key());
+                                let is_open_done = sel_group.map_or_else(
+                                    || is_mission_group_done(std::iter::once(sel_mission)),
+                                    SidebarGroup::is_done,
+                                );
+                                let is_open_snoozed = sel_group.map_or_else(
+                                    || sel_mission.is_snoozed_at(now),
+                                    |g| g.is_snoozed_at(now),
+                                );
                                 let open_group = if is_open_snoozed {
                                     "Snoozed"
                                 } else if is_open_done {
@@ -745,15 +773,15 @@ pub fn render_left_rail(
                                     state.close_menu();
                                     state.close_snooze_menu();
                                     state.expand_series(sel_mission.group_key());
-                                    let group_all_done = all_groups
+                                    let group_done = all_groups
                                         .iter()
                                         .find(|g| g.group_key == sel_mission.group_key())
-                                        .map_or(is_open_done, SidebarGroup::all_done);
+                                        .map_or(is_open_done, SidebarGroup::is_done);
                                     if is_open_snoozed {
                                         *filter = SidebarFilter::Active;
                                         state.snoozed_section_expanded = true;
                                     } else {
-                                        *filter = if group_all_done {
+                                        *filter = if group_done {
                                             SidebarFilter::Done
                                         } else {
                                             SidebarFilter::Active
@@ -870,8 +898,8 @@ pub fn render_left_rail(
                                 // displayed in the central panel (not when viewing Repos / Playbooks).
                                 let is_selected = displayed_mission_id == Some(mission.id);
                                 let is_renaming = state.renaming_mission_id == Some(mission.id);
-                                let is_done = mission.status == MissionStatus::Done;
-                                let is_snoozed = mission.is_snoozed_at(now);
+                                let is_done = group.is_done();
+                                let is_snoozed = group.is_snoozed_at(now);
                                 let title_text = mission.display_label(playbooks, "New Mission");
                                 let is_fast = mission.is_fast_mode();
                                 let attached_repo_name = mission.attached_repo_display_name();
@@ -1771,7 +1799,13 @@ fn render_mission_series_card(
             break;
         }
     }
-    let group_snooze_target_id = group_snooze_target_id.or(latest_active_id);
+    let group_snooze_target_id = if group.is_done() {
+        None
+    } else {
+        group_snooze_target_id
+            .or(latest_active_id)
+            .or(Some(latest.id))
+    };
     let mut group_menu_slot: Option<egui::Rect> = None;
     let mut group_snooze_slot: Option<egui::Rect> = None;
     let mut child_interacted = false;
@@ -2465,7 +2499,7 @@ fn render_mission_series_card(
     );
 
     let card_resp = card_scope.response;
-    let series_status_text = if group.all_done() {
+    let series_status_text = if group.is_done() {
         "Done"
     } else if group.is_snoozed_at(now) {
         "Snoozed"
@@ -3413,22 +3447,21 @@ fn render_pr_actions_menu_popup(
         _ => None,
     };
 
-    let is_done = if let Some(group_key) = series_group_key {
-        let mut any = false;
-        let mut all_done = true;
-        for m in missions.iter().filter(|m| m.group_key() == group_key) {
-            any = true;
-            if m.status != MissionStatus::Done {
-                all_done = false;
-                break;
-            }
-        }
-        any && all_done
-    } else {
+    let is_done = if is_pass_scope {
         missions
             .iter()
             .find(|m| m.id == mission_id)
             .is_some_and(|m| m.status == MissionStatus::Done)
+    } else {
+        let group_key = series_group_key.or_else(|| {
+            missions
+                .iter()
+                .find(|m| m.id == mission_id)
+                .map(Mission::group_key)
+        });
+        group_key.is_some_and(|key| {
+            is_mission_group_done(missions.iter().filter(|m| m.group_key() == key))
+        })
     };
     let (toggle_label, toggle_accent) = if is_done {
         ("Reopen", tokens.accent_amber)
@@ -3621,8 +3654,15 @@ fn render_pr_actions_menu_popup(
         }
         if let Some(group_key) = series_group_key {
             actions.toggle_series_done = Some((group_key, origin));
-        } else {
+        } else if is_pass_scope {
             actions.toggle_mission_done = Some((mission_id, origin));
+        } else {
+            let group_key = missions
+                .iter()
+                .find(|m| m.id == mission_id)
+                .map(Mission::group_key)
+                .unwrap_or(mission_id);
+            actions.toggle_series_done = Some((group_key, origin));
         }
         return;
     }
@@ -3643,11 +3683,11 @@ fn render_pr_actions_menu_popup(
                 .find(|g| g.group_key == m.group_key())
                 .is_some_and(|g| g.matches_filter(*filter));
             if !group_matches {
-                let all_done = groups
+                let group_done = groups
                     .iter()
                     .find(|g| g.group_key == m.group_key())
-                    .is_some_and(SidebarGroup::all_done);
-                *filter = if all_done {
+                    .is_some_and(SidebarGroup::is_done);
+                *filter = if group_done {
                     SidebarFilter::Done
                 } else {
                     SidebarFilter::Active

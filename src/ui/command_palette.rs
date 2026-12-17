@@ -5,7 +5,7 @@ use egui::{
 use uuid::Uuid;
 
 use crate::fuzzy::fuzzy_match;
-use crate::model::MissionStatus;
+use crate::model::{MissionStatus, is_mission_group_done_in};
 use crate::open_in::is_open_target_available;
 use crate::storage::AppData;
 use crate::updater::UpdateCandidate;
@@ -651,7 +651,15 @@ fn build_entries(
         } else {
             base_title
         };
-        let status = if m.status == MissionStatus::Done {
+        let is_multi_pass = data
+            .missions
+            .iter()
+            .filter(|other| other.group_key() == m.group_key())
+            .count()
+            > 1;
+        let status = if is_mission_group_done_in(&data.missions, m.group_key())
+            || (is_multi_pass && m.status == MissionStatus::Done)
+        {
             "Done"
         } else {
             "Active"

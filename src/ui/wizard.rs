@@ -11,6 +11,7 @@ use crate::compiler::CompiledMission;
 use crate::model::{
     AgentReport, CarriedDisposition, FindingSeverity, FocusChip, Mission, MissionStatus,
     OpenTarget, OpenTargetKind, OutputTab, Playbook, RepoProfile, ReportVerdict,
+    is_mission_group_done_in,
 };
 use crate::open_in::{
     LaunchOutcome, WorktreeLaunchContext, is_open_target_available, launch_open_target,
@@ -775,7 +776,7 @@ pub fn render_wizard(
         let has_active_prs = data
             .missions
             .iter()
-            .any(|m| m.status != MissionStatus::Done);
+            .any(|m| !is_mission_group_done_in(&data.missions, m.group_key()));
         let (heading, message) = if has_active_prs {
             (
                 "No mission selected",
@@ -4376,7 +4377,8 @@ fn render_step3_copy(
     ui.add_space(10.0);
 
     // Bottom Completion Card (with collapsible Log Report & Save Lesson tools so Mark Done stays above the fold)
-    let is_done = data.missions[m_idx].status == MissionStatus::Done;
+    let group_key = data.missions[m_idx].group_key();
+    let is_done = is_mission_group_done_in(&data.missions, group_key);
     section_card(ui, tokens, |ui| {
         ui.horizontal(|ui| {
             if ui

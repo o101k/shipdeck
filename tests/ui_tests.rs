@@ -8,7 +8,7 @@ use uuid::Uuid;
 use shipdeck::app::{ActiveApp, MainView};
 use shipdeck::model::{
     AgentReport, CarriedNote, Mission, MissionMode, MissionStatus, Playbook, RepoProfile,
-    ReportFinding, ReportVerdict,
+    ReportFinding, ReportVerdict, is_mission_group_done_in,
 };
 use shipdeck::storage::{AppData, StorageManager};
 use shipdeck::ui::find_in_page::MatchRegion;
@@ -2001,4 +2001,143 @@ fn sidebar_series_header_menu_and_pass_menu_have_scoped_actions() {
             .iter()
             .all(|m| m.group_key() != second_series_id)
     );
+}
+
+#[test]
+fn deleting_last_pass_keeps_mission_active_even_when_remaining_passes_are_done() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+
+    // Legacy-style multi-pass mission (mission_done = None) where Pass 1 is already Done
+    // and Pass 2 is the active latest pass.
+    let mut pass1 = Mission {
+        title: "Multi Pass Mission".into(),
+        repo_id: Some(repo_id),
+        status: MissionStatus::Done,
+        pass_number: 1,
+        mission_done: None,
+        ..Default::default()
+    };
+    let series_id = pass1.id;
+    pass1.series_id = Some(series_id);
+    let mut pass2 = pass1.create_next_pass(2, series_id);
+    pass2.mission_done = None;
+    let pass1_id = pass1.id;
+    let pass2_id = pass2.id;
+
+    data.missions = vec![pass1, pass2];
+    data.settings.selected_mission_id = Some(pass2_id);
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    // Delete Pass 2 via its pass-scoped actions menu.
+    harness
+        .get_by_label("Mission actions: Multi Pass Mission — Pass 2")
+        .click();
+    harness.run();
+    harness.get_by_label("Delete Pass").click();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    harness.run_steps(2);
+
+    let state = harness.state();
+    assert_eq!(state.data.missions.len(), 1);
+    assert_eq!(state.data.missions[0].id, pass1_id);
+    assert_eq!(state.data.missions[0].status, MissionStatus::Done);
+    assert_eq!(state.data.missions[0].mission_done, Some(false));
+    assert!(!is_mission_group_done_in(&state.data.missions, series_id));
+    assert_eq!(state.sidebar_filter, SidebarFilter::Active);
+    assert_eq!(state.selected_mission_id, Some(pass1_id));
+
+    // Mission stays visible in Active and its menu offers "Mark Done".
+    assert!(
+        harness
+            .query_by_label("Mission: Multi Pass Mission (Example Repo, Active)")
+            .is_some()
+    );
+    harness
+        .get_by_label("Mission actions: Multi Pass Mission")
+        .click();
+    harness.run();
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Mark Done")
+            .is_some()
+    );
+
+    // Explicitly marking the mission Done moves it to Done.
+    harness.get_by_label("Mark Done").click();
+    harness.run_steps(2);
+    assert!(is_mission_group_done_in(
+        &harness.state().data.missions,
+        series_id
+    ));
+    assert_eq!(harness.state().data.missions[0].mission_done, Some(true));
+}
+
+#[test]
+fn marking_all_passes_done_individually_does_not_mark_mission_done() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let repo_id = data.repos[0].id;
+
+    let mut pass1 = Mission {
+        title: "Pass Status Independent".into(),
+        repo_id: Some(repo_id),
+        status: MissionStatus::Done,
+        mission_done: Some(false),
+        pass_number: 1,
+        ..Default::default()
+    };
+    let series_id = pass1.id;
+    pass1.series_id = Some(series_id);
+    let pass2 = pass1.create_next_pass(2, series_id);
+    let pass2_id = pass2.id;
+
+    data.missions = vec![pass1, pass2];
+    data.settings.selected_mission_id = Some(pass2_id);
+
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.run();
+
+    // Mark Pass 2 Done from the pass-scoped menu.
+    harness
+        .get_by_label("Mission actions: Pass Status Independent — Pass 2")
+        .click();
+    harness.run();
+    harness.get_by_label("Mark Done").click();
+    harness.run_steps(2);
+
+    // Every pass is now Done, yet the mission itself remains Active.
+    let state = harness.state();
+    assert!(
+        state
+            .data
+            .missions
+            .iter()
+            .all(|m| m.status == MissionStatus::Done)
+    );
+    assert!(!is_mission_group_done_in(&state.data.missions, series_id));
+    assert_eq!(state.sidebar_filter, SidebarFilter::Active);
+    assert!(
+        harness
+            .query_by_label(
+                "Mission series: Pass Status Independent (Example Repo, 2 passes, Active)"
+            )
+            .is_some()
+    );
+
+    // Marking the mission series Done explicitly completes the mission.
+    harness
+        .get_by_label("Mission actions: Pass Status Independent")
+        .click();
+    harness.run();
+    harness.get_by_label("Mark Done").click();
+    harness.run_steps(2);
+    assert!(is_mission_group_done_in(
+        &harness.state().data.missions,
+        series_id
+    ));
 }
