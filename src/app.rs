@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -10,6 +11,7 @@ use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
 use crate::model::{
     AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile, ThemeMode,
+    is_mission_group_done_in, is_mission_group_snoozed_at,
 };
 use crate::open_in::WorktreeLaunchContext;
 use crate::presets::focus_chips_catalog;
@@ -138,7 +140,7 @@ impl ShipDeckApp {
             .or_else(|| {
                 data.missions
                     .iter()
-                    .find(|m| m.status != MissionStatus::Done)
+                    .find(|m| !is_mission_group_done_in(&data.missions, m.group_key()))
                     .map(|m| m.id)
             });
         data.settings.selected_mission_id = selected_mission_id;
@@ -152,13 +154,7 @@ impl ShipDeckApp {
             .and_then(|id| data.missions.iter().find(|m| m.id == id))
         {
             Some(sel) => {
-                let group_key = sel.group_key();
-                let all_done = data
-                    .missions
-                    .iter()
-                    .filter(|m| m.group_key() == group_key)
-                    .all(|m| m.status == MissionStatus::Done);
-                if all_done {
+                if is_mission_group_done_in(&data.missions, sel.group_key()) {
                     SidebarFilter::Done
                 } else {
                     SidebarFilter::Active
@@ -281,7 +277,7 @@ impl ShipDeckApp {
             .data
             .missions
             .iter()
-            .filter(|m| m.status != MissionStatus::Done)
+            .filter(|m| !is_mission_group_done_in(&self.data.missions, m.group_key()))
             .filter_map(|m| m.snoozed_until)
             .filter(|until| *until > now && !is_indefinite_snooze(*until))
             .min();
@@ -968,14 +964,9 @@ impl ShipDeckApp {
     fn sync_sidebar_filter_for_mission(&mut self, id: Uuid) {
         if let Some(m) = self.data.missions.iter().find(|m| m.id == id) {
             let group_key = m.group_key();
-            let group_all_done = self
-                .data
-                .missions
-                .iter()
-                .filter(|other| other.group_key() == group_key)
-                .all(|other| other.status == MissionStatus::Done);
+            let group_done = is_mission_group_done_in(&self.data.missions, group_key);
             self.left_rail_state.expand_series(group_key);
-            match (self.sidebar_filter, group_all_done) {
+            match (self.sidebar_filter, group_done) {
                 (SidebarFilter::Active, true) => self.sidebar_filter = SidebarFilter::Done,
                 (SidebarFilter::Done, false) => self.sidebar_filter = SidebarFilter::Active,
                 _ => {}
@@ -1101,8 +1092,8 @@ impl ShipDeckApp {
                 self.main_view = MainView::Wizard(step);
             }
         }
-        if let Some((id, origin)) = actions.toggle_mission_done {
-            self.action_toggle_done_for_mission(ctx, id, tokens, Some(origin));
+        if let Some((id, _origin)) = actions.toggle_mission_done {
+            self.action_toggle_done_for_pass(id, tokens);
         }
         if let Some((group_key, origin)) = actions.toggle_series_done {
             self.action_toggle_done_for_series(ctx, group_key, tokens, Some(origin));
@@ -1198,24 +1189,42 @@ impl ShipDeckApp {
                 else {
                     return;
                 };
+                let group_key = self.data.missions[removed_pos].group_key();
+                let was_group_done = is_mission_group_done_in(&self.data.missions, group_key);
                 self.data.missions.remove(removed_pos);
 
+                // Preserve the mission's own Done/Active status on any remaining passes
+                // in the series so deleting the last active pass does not implicitly move
+                // the mission to Done just because earlier passes are marked Done.
+                let mut remaining_in_group_pos: Option<usize> = None;
+                for (idx, m) in self.data.missions.iter_mut().enumerate() {
+                    if m.group_key() == group_key {
+                        m.mission_done = Some(was_group_done);
+                        remaining_in_group_pos = Some(idx);
+                    }
+                }
+
                 let filter = self.sidebar_filter;
-                let matches_filter = |m: &Mission| match filter {
-                    SidebarFilter::Active => m.status != MissionStatus::Done,
-                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                let matches_filter = |missions: &[Mission], m: &Mission| match filter {
+                    SidebarFilter::Active => !is_mission_group_done_in(missions, m.group_key()),
+                    SidebarFilter::Done => is_mission_group_done_in(missions, m.group_key()),
                     SidebarFilter::All => true,
                 };
 
                 if self.selected_mission_id == Some(mission_id) {
-                    let next_visible = self.data.missions[removed_pos..]
-                        .iter()
-                        .chain(self.data.missions[..removed_pos].iter())
-                        .find(|m| matches_filter(m))
+                    let next_visible = remaining_in_group_pos
+                        .and_then(|idx| self.data.missions.get(idx))
+                        .filter(|m| matches_filter(&self.data.missions, m))
+                        .or_else(|| {
+                            self.data.missions[removed_pos..]
+                                .iter()
+                                .chain(self.data.missions[..removed_pos].iter())
+                                .find(|m| matches_filter(&self.data.missions, m))
+                        })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
-                                            self.wizard_state.reset_step2_editors();
+                    self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
                         self.set_selected_mission(Some(next_id));
@@ -1229,7 +1238,11 @@ impl ShipDeckApp {
                         }
                     }
                 }
-                let has_visible_prs = self.data.missions.iter().any(matches_filter);
+                let has_visible_prs = self
+                    .data
+                    .missions
+                    .iter()
+                    .any(|m| matches_filter(&self.data.missions, m));
                 if !has_visible_prs {
                     request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
                 } else {
@@ -1276,9 +1289,9 @@ impl ShipDeckApp {
                 self.data.missions.retain(|m| m.group_key() != series_key);
 
                 let filter = self.sidebar_filter;
-                let matches_filter = |m: &Mission| match filter {
-                    SidebarFilter::Active => m.status != MissionStatus::Done,
-                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                let matches_filter = |missions: &[Mission], m: &Mission| match filter {
+                    SidebarFilter::Active => !is_mission_group_done_in(missions, m.group_key()),
+                    SidebarFilter::Done => is_mission_group_done_in(missions, m.group_key()),
                     SidebarFilter::All => true,
                 };
 
@@ -1287,7 +1300,7 @@ impl ShipDeckApp {
                     let next_visible = self.data.missions[split..]
                         .iter()
                         .chain(self.data.missions[..split].iter())
-                        .find(|m| matches_filter(m))
+                        .find(|m| matches_filter(&self.data.missions, m))
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
@@ -1305,7 +1318,11 @@ impl ShipDeckApp {
                         }
                     }
                 }
-                let has_visible_prs = self.data.missions.iter().any(matches_filter);
+                let has_visible_prs = self
+                    .data
+                    .missions
+                    .iter()
+                    .any(|m| matches_filter(&self.data.missions, m));
                 if !has_visible_prs {
                     request_focus_slot(ctx, FOCUS_SLOT_NEW_PR_BTN);
                 } else {
@@ -1490,6 +1507,7 @@ impl ShipDeckApp {
             repo_id: None,
             playbook_id: None,
             status: MissionStatus::Queued,
+            mission_done: Some(false),
             mode,
             created_at: Timestamp::now(),
             inline_repo: if mode.is_fast() {
@@ -1568,6 +1586,11 @@ impl ShipDeckApp {
 
         self.data.missions[clicked_idx].series_id = Some(series_id);
         self.data.missions[latest_idx].series_id = Some(series_id);
+        for mission in &mut self.data.missions {
+            if mission.group_key() == series_id {
+                mission.mission_done = Some(false);
+            }
+        }
         if self.data.missions[latest_idx].status != MissionStatus::Done {
             self.data.missions[latest_idx].status = MissionStatus::Done;
             self.data.missions[latest_idx].completed_at = Some(Timestamp::now());
@@ -1753,25 +1776,54 @@ impl ShipDeckApp {
         let Some(m_id) = self.selected_mission_id else {
             return;
         };
-        self.action_toggle_done_for_mission(ctx, m_id, tokens, burst_origin);
+        let Some(group_key) = self
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == m_id)
+            .map(Mission::group_key)
+        else {
+            return;
+        };
+        self.action_toggle_done_for_series(ctx, group_key, tokens, burst_origin);
     }
 
-    fn action_toggle_done_for_mission(
-        &mut self,
-        ctx: &egui::Context,
-        mission_id: Uuid,
-        tokens: &ThemeTokens,
-        burst_origin: Option<Pos2>,
-    ) {
+    fn action_toggle_done_for_pass(&mut self, mission_id: Uuid, tokens: &ThemeTokens) {
         let Some(pos) = self.data.missions.iter().position(|m| m.id == mission_id) else {
             return;
         };
-        let target = if self.data.missions[pos].status == MissionStatus::Done {
-            MissionStatus::Queued
+        let group_key = self.data.missions[pos].group_key();
+        let was_pass_done = self.data.missions[pos].status == MissionStatus::Done;
+        if was_pass_done {
+            self.data.missions[pos].status = MissionStatus::Queued;
+            self.data.missions[pos].completed_at = None;
+            for m in &mut self.data.missions {
+                if m.group_key() == group_key {
+                    m.mission_done = Some(false);
+                }
+            }
+            let label = self.data.missions[pos].display_label(&self.data.playbooks, "Mission");
+            self.feedback
+                .push_toast(format!("Reopened: {label}"), tokens.accent_sky);
+            if self.selected_mission_id == Some(mission_id)
+                && self.sidebar_filter == SidebarFilter::Done
+            {
+                self.sidebar_filter = SidebarFilter::Active;
+            }
         } else {
-            MissionStatus::Done
-        };
-        self.set_mission_status(ctx, pos, target, tokens, burst_origin);
+            let was_group_done = is_mission_group_done_in(&self.data.missions, group_key);
+            for m in &mut self.data.missions {
+                if m.group_key() == group_key {
+                    m.mission_done = Some(was_group_done);
+                }
+            }
+            self.data.missions[pos].status = MissionStatus::Done;
+            self.data.missions[pos].completed_at = Some(Timestamp::now());
+            let pass_num = self.data.missions[pos].effective_pass_number();
+            self.feedback
+                .push_toast(format!("Pass {pass_num} done"), tokens.accent_mint);
+        }
+        self.dirty = true;
     }
 
     fn action_toggle_done_for_series(
@@ -1792,11 +1844,12 @@ impl ShipDeckApp {
         if group_indices.is_empty() {
             return;
         }
-        let all_done = group_indices
-            .iter()
-            .all(|&idx| self.data.missions[idx].status == MissionStatus::Done);
-        if all_done {
-            // Reopen the latest pass in the series so the mission returns to Active.
+        let group_done = is_mission_group_done_in(&self.data.missions, group_key);
+        if group_done {
+            // Reopen the mission and its latest pass so the mission returns to Active.
+            for &idx in &group_indices {
+                self.data.missions[idx].mission_done = Some(false);
+            }
             let latest_idx = group_indices
                 .iter()
                 .copied()
@@ -1809,7 +1862,7 @@ impl ShipDeckApp {
             return;
         }
 
-        // Mark all active passes in the series as Done.
+        // Mark the mission (and any open passes in it) as Done.
         let now = Timestamp::now();
         let group_ids: Vec<Uuid> = group_indices
             .iter()
@@ -1824,6 +1877,7 @@ impl ShipDeckApp {
             })
             .unwrap_or(group_indices[0]);
         for &idx in &group_indices {
+            self.data.missions[idx].mission_done = Some(true);
             if self.data.missions[idx].status != MissionStatus::Done {
                 self.data.missions[idx].status = MissionStatus::Done;
                 self.data.missions[idx].completed_at = Some(now);
@@ -1863,7 +1917,10 @@ impl ShipDeckApp {
             let next_active = self.data.missions[latest_idx + 1..]
                 .iter()
                 .chain(self.data.missions[..latest_idx].iter())
-                .find(|m| m.status != MissionStatus::Done && !m.is_snoozed_at(now))
+                .find(|m| {
+                    !is_mission_group_done_in(&self.data.missions, m.group_key())
+                        && !is_mission_group_snoozed_at(&self.data.missions, m.group_key(), now)
+                })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
             self.wizard_state.new_extra_check.clear();
@@ -1909,6 +1966,7 @@ impl ShipDeckApp {
                 }
             }
             MissionStatus::Done => {
+                self.data.missions[idx].mission_done = Some(true);
                 self.data.missions[idx].completed_at = Some(Timestamp::now());
                 self.data.missions[idx].snoozed_until = None;
                 if self.left_rail_state.open_snooze_menu_mission_id == Some(mission_id) {
@@ -1938,7 +1996,14 @@ impl ShipDeckApp {
                     let next_active = self.data.missions[idx + 1..]
                         .iter()
                         .chain(self.data.missions[..idx].iter())
-                        .find(|m| m.status != MissionStatus::Done && !m.is_snoozed_at(now))
+                        .find(|m| {
+                            !is_mission_group_done_in(&self.data.missions, m.group_key())
+                                && !is_mission_group_snoozed_at(
+                                    &self.data.missions,
+                                    m.group_key(),
+                                    now,
+                                )
+                        })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
                     self.wizard_state.new_extra_check.clear();
@@ -1965,6 +2030,12 @@ impl ShipDeckApp {
             }
             MissionStatus::Queued | MissionStatus::Reviewing => {
                 if was_done {
+                    let group_key = self.data.missions[idx].group_key();
+                    for m in &mut self.data.missions {
+                        if m.group_key() == group_key {
+                            m.mission_done = Some(false);
+                        }
+                    }
                     self.data.missions[idx].completed_at = None;
                     let label = self.data.missions[idx]
                         .display_label(&self.data.playbooks, "Mission");
@@ -2014,7 +2085,7 @@ impl ShipDeckApp {
 
         let shared_with_active = self.data.missions.iter().any(|other| {
             other.id != mission_id
-                && other.status != MissionStatus::Done
+                && !is_mission_group_done_in(&self.data.missions, other.group_key())
                 && other
                     .worktree_path
                     .as_ref()
@@ -2064,8 +2135,11 @@ impl ShipDeckApp {
         let group_key = self.data.missions[idx].group_key();
         let label = self.data.missions[idx].display_label(&self.data.playbooks, "Mission");
 
+        if is_mission_group_done_in(&self.data.missions, group_key) {
+            return;
+        }
         for mission in &mut self.data.missions {
-            if mission.group_key() == group_key && mission.status != MissionStatus::Done {
+            if mission.group_key() == group_key {
                 mission.snoozed_until = Some(snoozed_until);
             }
         }
@@ -2114,7 +2188,10 @@ impl ShipDeckApp {
             let next_active = self.data.missions[idx + 1..]
                 .iter()
                 .chain(self.data.missions[..idx].iter())
-                .find(|m| m.status != MissionStatus::Done && !m.is_snoozed_at(now))
+                .find(|m| {
+                    !is_mission_group_done_in(&self.data.missions, m.group_key())
+                        && !is_mission_group_snoozed_at(&self.data.missions, m.group_key(), now)
+                })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
             self.wizard_state.new_extra_check.clear();
@@ -2182,11 +2259,19 @@ impl ShipDeckApp {
         let mut woke_any = false;
         let mut cleared_stale_done = false;
 
+        let done_groups: HashSet<Uuid> = self
+            .data
+            .missions
+            .iter()
+            .map(Mission::group_key)
+            .filter(|&key| is_mission_group_done_in(&self.data.missions, key))
+            .collect();
+
         for mission in &mut self.data.missions {
             let Some(until) = mission.snoozed_until else {
                 continue;
             };
-            if mission.status == MissionStatus::Done {
+            if done_groups.contains(&mission.group_key()) {
                 mission.snoozed_until = None;
                 cleared_stale_done = true;
                 continue;
@@ -2793,8 +2878,8 @@ impl ShipDeckApp {
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }
-                if nm.status == MissionStatus::Done
-                    && old.status != MissionStatus::Done
+                if is_mission_group_done_in(&new_missions, nm.group_key())
+                    && !is_mission_group_done_in(&self.data.missions, old.group_key())
                     && newly_done_title.is_none()
                 {
                     newly_done_title = Some(label());
@@ -2815,8 +2900,12 @@ impl ShipDeckApp {
                 .missions
                 .iter()
                 .find(|m| match filter {
-                    SidebarFilter::Active => m.status != MissionStatus::Done,
-                    SidebarFilter::Done => m.status == MissionStatus::Done,
+                    SidebarFilter::Active => {
+                        !is_mission_group_done_in(&self.data.missions, m.group_key())
+                    }
+                    SidebarFilter::Done => {
+                        is_mission_group_done_in(&self.data.missions, m.group_key())
+                    }
                     SidebarFilter::All => true,
                 })
                 .map(|m| m.id);

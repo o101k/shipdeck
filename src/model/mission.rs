@@ -142,6 +142,14 @@ pub struct Mission {
     pub repo_id: Option<Uuid>,
     pub playbook_id: Option<Uuid>,
     pub status: MissionStatus,
+    /// Internal mission-level completion status shared across passes in a series.
+    ///
+    /// Kept separate from per-pass `status` so that completing or deleting passes
+    /// does not automatically mark the mission itself Done. `None` preserves
+    /// backward compatibility with legacy persisted stores (falling back to
+    /// whether all passes in the group have `status == MissionStatus::Done`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_done: Option<bool>,
     pub active_chip_ids: Vec<String>,
     pub extra_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -203,6 +211,7 @@ impl Default for Mission {
             repo_id: None,
             playbook_id: None,
             status: MissionStatus::Queued,
+            mission_done: None,
             active_chip_ids: Vec::new(),
             extra_checks: Vec::new(),
             non_goals: Vec::new(),
@@ -245,7 +254,10 @@ impl Mission {
     }
 
     pub fn is_snoozed_at(&self, now: Timestamp) -> bool {
-        self.status != MissionStatus::Done && self.snoozed_until.is_some_and(|until| until > now)
+        !self
+            .mission_done
+            .unwrap_or(self.status == MissionStatus::Done)
+            && self.snoozed_until.is_some_and(|until| until > now)
     }
 
     pub fn is_snoozed(&self) -> bool {
@@ -381,6 +393,7 @@ impl Mission {
         duplicate.id = Uuid::new_v4();
         duplicate.title = format!("{} (Copy)", self.display_label(playbooks, "New Mission"));
         duplicate.status = MissionStatus::Queued;
+        duplicate.mission_done = Some(false);
         duplicate.last_mission_file = None;
         duplicate.created_at = Timestamp::now();
         duplicate.dispatched_at = None;
@@ -441,6 +454,7 @@ impl Mission {
         let mut next = self.clone();
         next.id = Uuid::new_v4();
         next.status = MissionStatus::Queued;
+        next.mission_done = Some(false);
         next.extra_checks.clear();
         next.notes.clear();
         next.last_mission_file = None;
@@ -531,6 +545,69 @@ impl Mission {
             return format!("{name} Mission");
         }
         fallback.to_string()
+    }
+}
+
+/// Returns whether a mission group (all passes sharing a `group_key`) is marked Done.
+///
+/// Uses the explicit `mission_done` flag when set on any pass in the group (an explicit
+/// `Some(false)` keeps the mission Active even when every pass has `MissionStatus::Done`).
+/// Falls back to checking whether all passes have `MissionStatus::Done` for legacy stores
+/// that predate `mission_done`.
+pub fn is_mission_group_done<'a>(passes: impl IntoIterator<Item = &'a Mission>) -> bool {
+    let mut any = false;
+    let mut explicit_done: Option<bool> = None;
+    let mut all_passes_done = true;
+
+    for pass in passes {
+        any = true;
+        if pass.status != MissionStatus::Done {
+            all_passes_done = false;
+        }
+        match pass.mission_done {
+            Some(false) => explicit_done = Some(false),
+            Some(true) if explicit_done.is_none() => explicit_done = Some(true),
+            _ => {}
+        }
+    }
+
+    if !any {
+        return false;
+    }
+    explicit_done.unwrap_or(all_passes_done)
+}
+
+/// Convenience wrapper for `is_mission_group_done` over a full missions slice.
+pub fn is_mission_group_done_in(missions: &[Mission], group_key: Uuid) -> bool {
+    is_mission_group_done(missions.iter().filter(|m| m.group_key() == group_key))
+}
+
+/// Returns whether an active mission group is currently snoozed at `now`.
+pub fn is_mission_group_snoozed_at(missions: &[Mission], group_key: Uuid, now: Timestamp) -> bool {
+    if is_mission_group_done_in(missions, group_key) {
+        return false;
+    }
+    let mut any_open_pass = false;
+    let mut all_open_snoozed = true;
+    let mut any_pass_snoozed = false;
+
+    for pass in missions.iter().filter(|m| m.group_key() == group_key) {
+        let snoozed = pass.snoozed_until.is_some_and(|until| until > now);
+        if snoozed {
+            any_pass_snoozed = true;
+        }
+        if pass.status != MissionStatus::Done {
+            any_open_pass = true;
+            if !snoozed {
+                all_open_snoozed = false;
+            }
+        }
+    }
+
+    if any_open_pass {
+        all_open_snoozed
+    } else {
+        any_pass_snoozed
     }
 }
 
