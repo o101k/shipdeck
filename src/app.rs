@@ -1120,7 +1120,7 @@ impl ShipDeckApp {
                 }
                 self.dirty = true;
                 let msg = if new_title.is_empty() {
-                    "Mission name cleared".to_string()
+                    "Task name cleared".to_string()
                 } else {
                     format!("Renamed: {new_title}")
                 };
@@ -1249,7 +1249,7 @@ impl ShipDeckApp {
                     request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
                 }
                 self.dirty = true;
-                self.feedback.push_toast("Mission deleted", tokens.accent_coral);
+                self.feedback.push_toast("Task deleted", tokens.accent_coral);
             }
             DeleteTarget::MissionSeries { series_key } => {
                 let group_ids: Vec<Uuid> = self
@@ -1329,7 +1329,7 @@ impl ShipDeckApp {
                     request_focus_slot(ctx, FOCUS_SLOT_FIRST_PR_CARD);
                 }
                 self.dirty = true;
-                self.feedback.push_toast("Mission deleted", tokens.accent_coral);
+                self.feedback.push_toast("Task deleted", tokens.accent_coral);
             }
             DeleteTarget::ExtraCheck { mission_id, index } => {
                 if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
@@ -1531,9 +1531,9 @@ impl ShipDeckApp {
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
         self.dirty = true;
         if mode.is_fast() {
-            self.feedback.push_toast("New Fast Mission", tokens.accent_mint);
+            self.feedback.push_toast("New Fast Task", tokens.accent_mint);
         } else {
-            self.feedback.push_toast("New Mission", tokens.accent_sky);
+            self.feedback.push_toast("New Task", tokens.accent_sky);
         }
     }
 
@@ -1607,7 +1607,7 @@ impl ShipDeckApp {
             None => latest_snapshot.create_next_pass(next_pass_num, series_id),
         };
         let new_id = next_mission.id;
-        let label = next_mission.display_label(&self.data.playbooks, "Mission");
+        let label = next_mission.display_label(&self.data.playbooks, "Task");
 
         // Insert the new pass right after the existing passes of this series so
         // the mission stays in its exact sidebar position instead of jumping to
@@ -1802,7 +1802,7 @@ impl ShipDeckApp {
                     m.mission_done = Some(false);
                 }
             }
-            let label = self.data.missions[pos].display_label(&self.data.playbooks, "Mission");
+            let label = self.data.missions[pos].display_label(&self.data.playbooks, "Task");
             self.feedback
                 .push_toast(format!("Reopened: {label}"), tokens.accent_sky);
             if self.selected_mission_id == Some(mission_id)
@@ -2038,7 +2038,7 @@ impl ShipDeckApp {
                     }
                     self.data.missions[idx].completed_at = None;
                     let label = self.data.missions[idx]
-                        .display_label(&self.data.playbooks, "Mission");
+                        .display_label(&self.data.playbooks, "Task");
                     self.feedback
                         .push_toast(format!("Reopened: {label}"), tokens.accent_sky);
                     if is_selected && self.sidebar_filter == SidebarFilter::Done {
@@ -2097,7 +2097,7 @@ impl ShipDeckApp {
             worktree_path.display()
         );
         if shared_with_active {
-            description.push_str(" Other active missions also target this worktree.");
+            description.push_str(" Other active tasks also target this worktree.");
         }
 
         self.confirm_modal.open(
@@ -2133,7 +2133,7 @@ impl ShipDeckApp {
             return;
         };
         let group_key = self.data.missions[idx].group_key();
-        let label = self.data.missions[idx].display_label(&self.data.playbooks, "Mission");
+        let label = self.data.missions[idx].display_label(&self.data.playbooks, "Task");
 
         if is_mission_group_done_in(&self.data.missions, group_key) {
             return;
@@ -2227,7 +2227,7 @@ impl ShipDeckApp {
             return;
         };
         let group_key = self.data.missions[idx].group_key();
-        let label = self.data.missions[idx].display_label(&self.data.playbooks, "Mission");
+        let label = self.data.missions[idx].display_label(&self.data.playbooks, "Task");
 
         for mission in &mut self.data.missions {
             if mission.group_key() == group_key {
@@ -2293,7 +2293,7 @@ impl ShipDeckApp {
                 .iter()
                 .find(|m| m.group_key() == group_key)
             {
-                let label = mission.display_label(&self.data.playbooks, "Mission");
+                let label = mission.display_label(&self.data.playbooks, "Task");
                 self.feedback
                     .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
             }
@@ -2348,7 +2348,7 @@ impl ShipDeckApp {
                     focus_handled = true;
                 } else {
                     self.feedback
-                        .push_toast("Select a mission first", tokens.accent_amber);
+                        .push_toast("Select a task first", tokens.accent_amber);
                 }
             }
             PaletteAction::DuplicateCurrentPr => {
@@ -2359,7 +2359,7 @@ impl ShipDeckApp {
                     focus_handled = true;
                 } else {
                     self.feedback
-                        .push_toast("Select a mission first", tokens.accent_amber);
+                        .push_toast("Select a task first", tokens.accent_amber);
                 }
             }
             PaletteAction::CopyPromptAndWrite => {
@@ -2497,7 +2497,7 @@ impl ShipDeckApp {
                 {
                     if m.is_fast_mode() {
                         self.feedback
-                            .push_toast("Fast missions use inline repo", tokens.accent_amber);
+                            .push_toast("Fast tasks use inline repo", tokens.accent_amber);
                     } else {
                         m.repo_id = Some(repo_id);
                         m.playbook_id = default_playbook.map(|(playbook_id, _)| playbook_id);
@@ -2516,7 +2516,7 @@ impl ShipDeckApp {
                 {
                     if m.is_fast_mode() {
                         self.feedback
-                            .push_toast("Fast missions use inline repo context", tokens.accent_amber);
+                            .push_toast("Fast tasks use inline repo context", tokens.accent_amber);
                     } else {
                         m.playbook_id = Some(playbook_id);
                         if let Some(playbook) = self
@@ -2563,7 +2563,7 @@ impl ShipDeckApp {
                     }
                     (_, None) => {
                         self.feedback.push_toast(
-                            "Select a worktree or repo on the active mission first.",
+                            "Select a worktree or repo on the active task first.",
                             tokens.accent_amber,
                         );
                     }
@@ -2874,7 +2874,7 @@ impl ShipDeckApp {
         let mut newly_done_title: Option<String> = None;
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || nm.display_label(&self.data.playbooks, "Mission");
+                let label = || nm.display_label(&self.data.playbooks, "Task");
                 if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
                     new_report_title = Some(label());
                 }

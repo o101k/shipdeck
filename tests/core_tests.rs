@@ -344,7 +344,7 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
         Timestamp::now(),
     );
 
-    assert!(compiled.mission_md.starts_with("# Mission: Improve review output"));
+    assert!(compiled.mission_md.starts_with("# Task: Improve review output"));
     assert!(compiled.mission_md.contains("## Goals & Requirements"));
     assert!(compiled.mission_md.contains("[Verify Fix] Verify token redaction."));
     assert!(compiled.mission_md.contains("## Starting Files & Entrypoints"));
@@ -359,8 +359,9 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
     let expected_report_path = inbox_dir.join(format!("report-{short_id}.toml"));
     assert!(compiled.mission_md.contains(&expected_report_path.display().to_string()));
     assert!(compiled.mission_md.contains("No CLI tool is required"));
+    assert!(!compiled.mission_md.contains("shipdeck report --task"));
     assert!(!compiled.mission_md.contains("shipdeck report --mission"));
-    assert!(compiled.mission_md.contains(&format!("mission_id = \"{}\"", mission.id)));
+    assert!(compiled.mission_md.contains(&format!("task_id = \"{}\"", mission.id)));
     assert!(compiled.mission_md.contains("complete | needs_follow_up | note | blocked"));
     assert!(compiled.mission_md.contains("blocker | major | minor | nit | info"));
     assert!(compiled.mission_md.contains("[[findings]]"));
@@ -932,8 +933,31 @@ fn report_cli_locks_storage_and_snooze_features_remain_persisted() {
     ];
     let output = run_report_command(&storage, &args).expect("submit structured report");
     assert!(output.contains("Attached Needs Follow-up report"));
+    assert!(output.contains(&format!("to task {}", mission.id)));
     assert!(!storage.missions_lock_path().exists());
+
+    // Also verify the primary `--task` flag and `task_id` TOML key work alongside `--mission` / `mission_id`.
+    let task_flag_args = vec![
+        "--task".into(),
+        mission.id.to_string(),
+        "--verdict".into(),
+        "complete".into(),
+        "--summary".into(),
+        "Follow-up verified".into(),
+    ];
+    let task_output = run_report_command(&storage, &task_flag_args).expect("submit with --task");
+    assert!(task_output.contains("Attached Complete report"));
+
+    let (parsed_id, parsed_report) = shipdeck::report_cli::parse_inbox_report_toml(&format!(
+        "task_id = \"{}\"\nverdict = \"complete\"\nsummary = \"Task TOML works\"\n",
+        mission.id
+    ))
+    .expect("parse task_id TOML");
+    assert_eq!(parsed_id, mission.id.to_string());
+    assert_eq!(parsed_report.summary, "Task TOML works");
+
     let persisted = storage.load_missions().expect("load reported mission");
+    assert_eq!(persisted[0].reports.len(), 2);
     assert_eq!(persisted[0].reports[0].agent, "Agent");
     assert_eq!(persisted[0].reports[0].findings[0].severity, FindingSeverity::Major);
     assert_eq!(
@@ -1060,11 +1084,11 @@ fn report_verdict_and_mission_ref_support_generic_and_pr_workflows() {
         pr_ref: "#123".into(),
         ..Default::default()
     };
-    assert_eq!(pr_mission.display_label(&[], "New Mission"), "PR #123");
+    assert_eq!(pr_mission.display_label(&[], "New Task"), "PR #123");
 
     let task_mission = Mission {
         pr_ref: "ENG-456".into(),
         ..Default::default()
     };
-    assert_eq!(task_mission.display_label(&[], "New Mission"), "ENG-456");
+    assert_eq!(task_mission.display_label(&[], "New Task"), "ENG-456");
 }

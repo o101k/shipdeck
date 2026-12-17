@@ -188,7 +188,7 @@ pub fn render_simple_repos(
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Save repository defaults (paths, verification commands, guidelines) to reuse across missions.\nYou can also run a Fast Mode mission without saving any repo first.",
+                        "Save repository defaults (paths, verification commands, guidelines) to reuse across tasks.\nYou can also run a Fast Mode task without saving any repo first.",
                     )
                     .size(12.5)
                     .color(tokens.text_secondary),
@@ -588,10 +588,10 @@ pub fn render_simple_repos(
                     let agents_cb = ui
                         .checkbox(
                             &mut repo.has_agents_md,
-                            "Repo already has AGENTS.md / CLAUDE.md (keep mission briefs concise)",
+                            "Repo already has AGENTS.md / CLAUDE.md (keep task briefs concise)",
                         )
                         .on_hover_text(
-                            "When enabled, compiled mission briefs reference the repo's AGENTS.md instead of repeating full conventions.",
+                            "When enabled, compiled task briefs reference the repo's AGENTS.md instead of repeating full conventions.",
                         );
                     enhance_checkbox_focus(ui, &agents_cb, tokens);
                     if agents_cb.changed() {
@@ -1560,7 +1560,7 @@ pub fn render_simple_repos(
                                         DeleteTarget::Repo { repo_id: sel_id },
                                         "Delete repo?",
                                         display_name,
-                                        "Linked missions keep their requirements.",
+                                        "Linked tasks keep their requirements.",
                                     )
                                     .with_restore_focus(del_resp.id)
                                     .with_restore_focus_slot(FOCUS_SLOT_DELETE_REPO),

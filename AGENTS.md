@@ -4,7 +4,7 @@ Guidelines for coding agents working in this repository.
 
 ## Architecture
 
-ShipDeck is a pure-Rust `eframe` / `egui` desktop workbench. Its primary work area is the **Missions** workbench, which compiles concise, requirements-first prompts and tracks follow-up passes.
+ShipDeck is a pure-Rust `eframe` / `egui` desktop workbench. Its primary work area is the **Tasks** workbench, which compiles concise, requirements-first prompts and tracks follow-up passes.
 
 Reusable task guidance is stored as **Playbooks**. A playbook has plain-English instructions, a checklist, an optional expected summary format, and a `fresh_review` default. Do not reintroduce role/persona routing, subagent squads, execution waves, model hints, autonomy levels, or dispatch-style knobs.
 
@@ -24,14 +24,14 @@ Models and storage live under `src/model/` and `src/storage/`. The current envel
 - Debug and release builds resolve to `ShipDeck-dev` and `ShipDeck`, respectively.
 - Data directory precedence is `--data-dir` > `SHIPDECK_DATA_DIR` > `SQUADDECK_DATA_DIR` > platform default.
 - Existing legacy `SquadDeck` directories are migrated non-destructively when the new target contains no stores.
-- TOML and mission Markdown writes use the atomic storage helpers.
+- TOML and task Markdown writes use the atomic storage helpers.
 - Existing stores are snapshotted once per day under `backups/YYYY-MM-DD/`; keep the newest dated folders without deleting non-date folders.
 - `persist_now` writes only stores changed by `DirtyStores::diff`.
 - `missions.toml` mutations use `.missions.lock`, merge external `AgentReport`s, and ingest valid report-inbox files.
 
 ## Prompt Compiler
 
-Keep generated prompts focused on task context, requirements, scope, repository conventions, and verification. `AGENTS.md` and Cursor rule exports are evergreen repo profiles only; Claude Skill exports are playbook-specific. Preserve supported `{{...}}` repository and mission substitutions.
+Keep generated prompts focused on task context, requirements, scope, repository conventions, and verification. `AGENTS.md` and Cursor rule exports are evergreen repo profiles only; Claude Skill exports are playbook-specific. Preserve supported `{{...}}` repository and task substitutions.
 
 ## Verification and Conventions
 

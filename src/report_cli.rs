@@ -16,6 +16,7 @@ use crate::storage::StorageManager;
 #[serde(default)]
 pub struct InboxReportPayload {
     pub id: Option<Uuid>,
+    #[serde(alias = "task_id")]
     pub mission_id: String,
     pub agent: String,
     pub verdict: String,
@@ -157,14 +158,14 @@ fn parse_file_and_line(spec: &str) -> (Option<String>, Option<u32>) {
 pub fn find_mission_index(missions: &[Mission], mission_query: &str) -> Result<usize, String> {
     let query = mission_query.trim().to_ascii_lowercase();
     if query.is_empty() {
-        return Err("Mission ID is required (pass --mission <uuid>)".to_string());
+        return Err("Task ID is required (pass --task <uuid>)".to_string());
     }
 
     if let Ok(exact_id) = Uuid::parse_str(&query) {
         return missions
             .iter()
             .position(|m| m.id == exact_id)
-            .ok_or_else(|| format!("Mission {exact_id} not found"));
+            .ok_or_else(|| format!("Task {exact_id} not found"));
     }
 
     let matches: Vec<usize> = missions
@@ -175,10 +176,10 @@ pub fn find_mission_index(missions: &[Mission], mission_query: &str) -> Result<u
         .collect();
 
     match matches.len() {
-        0 => Err(format!("No mission matching ID prefix '{query}'")),
+        0 => Err(format!("No task matching ID prefix '{query}'")),
         1 => Ok(matches[0]),
         n => Err(format!(
-            "Mission ID prefix '{query}' is ambiguous ({n} matches); provide more characters"
+            "Task ID prefix '{query}' is ambiguous ({n} matches); provide more characters"
         )),
     }
 }
@@ -244,10 +245,13 @@ pub fn run_report_command(storage: &StorageManager, args: &[String]) -> Result<S
 
         if matches!(arg, "-h" | "--help") {
             return Ok(report_usage());
-        } else if matches!(arg, "--mission" | "-m") {
+        } else if matches!(arg, "--task" | "-t" | "--mission" | "-m") {
             mission_query = next_val(arg, i)?;
             i += 2;
-        } else if let Some(val) = arg.strip_prefix("--mission=") {
+        } else if let Some(val) = arg
+            .strip_prefix("--task=")
+            .or_else(|| arg.strip_prefix("--mission="))
+        {
             mission_query = val.to_string();
             i += 1;
         } else if matches!(arg, "--agent" | "-a") {
@@ -351,7 +355,7 @@ pub fn run_report_command(storage: &StorageManager, args: &[String]) -> Result<S
     let finding_count = report.findings.len();
     let mission_id = attach_report_to_storage(storage, &resolved_mission, report)?;
     Ok(format!(
-        "Attached {verdict_label} report ({finding_count} finding(s)) to mission {mission_id}"
+        "Attached {verdict_label} report ({finding_count} finding(s)) to task {mission_id}"
     ))
 }
 
@@ -359,7 +363,7 @@ pub fn report_usage() -> String {
     "Usage: shipdeck [--data-dir <PATH>] report [options]\n\
      \n\
      Options:\n\
-     \x20 -m, --mission <UUID>       Target mission UUID (or unique prefix)\n\
+     \x20 -t, --task <UUID>          Target task UUID (or unique prefix; alias: --mission)\n\
      \x20 -a, --agent <NAME>         Agent or role name (default: Agent)\n\
      \x20 -v, --verdict <OUTCOME>    complete | needs_follow_up | note | blocked\n\
      \x20 -s, --summary <TEXT>       Concise report summary\n\

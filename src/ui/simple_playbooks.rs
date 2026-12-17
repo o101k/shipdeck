@@ -423,7 +423,7 @@ pub fn render_simple_playbooks(
                                 } else {
                                     playbook.name.trim()
                                 },
-                                "Missions keep their other settings, but this playbook will no longer be available.",
+                                "Tasks keep their other settings, but this playbook will no longer be available.",
                             ));
                         }
                     });

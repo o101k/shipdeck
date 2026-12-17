@@ -779,18 +779,18 @@ pub fn render_wizard(
             .any(|m| !is_mission_group_done_in(&data.missions, m.group_key()));
         let (heading, message) = if has_active_prs {
             (
-                "No mission selected",
-                "Select a mission from the sidebar or start a new one.",
+                "No task selected",
+                "Select a task from the sidebar or start a new one.",
             )
         } else if data.missions.is_empty() {
             (
-                "No active missions",
-                "Start a new mission directly in Fast Mode, or set up saved Repos and Playbooks first.",
+                "No active tasks",
+                "Start a new task directly in Fast Mode, or set up saved Repos and Playbooks first.",
             )
         } else {
             (
-                "No active missions",
-                "All missions are done. Start a new one or view Done in the sidebar.",
+                "No active tasks",
+                "All tasks are done. Start a new one or view Done in the sidebar.",
             )
         };
         ui.add_space(48.0);
@@ -807,7 +807,7 @@ pub fn render_wizard(
                 ui.label(RichText::new(message).size(12.5).color(tokens.text_muted));
                 ui.add_space(14.0);
                 let start_resp = ui.add(
-                    StyledButton::new(tokens, "Start a Mission", ButtonTone::Primary)
+                    StyledButton::new(tokens, "Start a Task", ButtonTone::Primary)
                         .font_size(13.5)
                         .strong()
                         .corner_radius(9)
@@ -856,7 +856,7 @@ pub fn render_wizard(
         return actions;
     };
 
-    let active_pr_title = data.missions[m_idx].display_label(&data.playbooks, "New Mission");
+    let active_pr_title = data.missions[m_idx].display_label(&data.playbooks, "New Task");
     let active_pr_is_fast = data.missions[m_idx].is_fast_mode();
     let active_pr_repo = data.missions[m_idx]
         .resolve_repo(&data.repos)
@@ -2175,7 +2175,7 @@ fn render_step1_fast_repo(
                 }
 
                 let pr_lbl =
-                    optional_field_label(&mut cols[1], tokens, "Mission Title", 12.0, true);
+                    optional_field_label(&mut cols[1], tokens, "Task Title", 12.0, true);
                 cols[1].add_space(3.0);
                 let pr_resp = cols[1]
                     .add(
@@ -2416,7 +2416,7 @@ fn render_local_repo_attachment_section(
                             .padding(egui::vec2(8.0, 3.0))
                             .accessible_label("Detach local repo folder"),
                     )
-                    .on_hover_text("Remove attached local folder from this mission")
+                    .on_hover_text("Remove attached local folder from this task")
                     .clicked()
                 {
                     mission.clear_attached_local_repo();
@@ -2635,7 +2635,7 @@ fn render_local_repo_attachment_section(
                     ui.add_space(8.0);
                     let heading = if info.worktrees.len() > 1 {
                         format!(
-                            "Choose target for this mission ({} detected)",
+                            "Choose target for this task ({} detected)",
                             info.worktrees.len()
                         )
                     } else {
@@ -4458,7 +4458,7 @@ fn render_step3_copy(
                 if is_done
                     && ui
                         .add(
-                            StyledButton::new(tokens, "+ Next Mission", ButtonTone::Primary)
+                            StyledButton::new(tokens, "+ Next Task", ButtonTone::Primary)
                                 .font_size(12.5)
                                 .strong()
                                 .corner_radius(9)

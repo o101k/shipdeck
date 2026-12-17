@@ -150,7 +150,7 @@ pub fn render_custom_snooze_modal(
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new("Choose when this mission returns to your active list.")
+                    RichText::new("Choose when this task returns to your active list.")
                         .size(12.0)
                         .color(tokens.text_secondary),
                 )

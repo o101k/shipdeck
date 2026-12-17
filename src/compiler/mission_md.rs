@@ -13,13 +13,13 @@ pub fn render_mission_markdown(
     active_chips: &[&FocusChip],
     report_inbox_dir: &Path,
 ) -> String {
-    let title = nonempty(&mission.title).unwrap_or("Untitled Mission");
-    let mut out = format!("# Mission: {title}\n\n");
+    let title = nonempty(&mission.title).unwrap_or("Untitled Task");
+    let mut out = format!("# Task: {title}\n\n");
     let mut context = String::new();
 
     if mission.is_follow_up_pass() {
         context.push_str(&format!(
-            "Follow-up pass {} of this mission. Preserve completed work and focus on remaining requirements.\n\n",
+            "Follow-up pass {} of this task. Preserve completed work and focus on remaining requirements.\n\n",
             mission.effective_pass_number()
         ));
     }
@@ -253,7 +253,7 @@ pub fn render_mission_markdown(
         let report_path = report_inbox_dir.join(format!("report-{short_id}.toml"));
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "When complete, write a TOML report file to:\n\n`{}`\n\nNo CLI tool is required — ShipDeck watches this folder and ingests the report automatically (create the directory if it does not exist).\n\n```toml\nmission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Short summary of what was done, changed, or found.\"\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nInclude file and line references where relevant; do not claim checks passed unless they were run. If you cannot write to that path, include this summary and findings in your final response instead.\n",
+            "When complete, write a TOML report file to:\n\n`{}`\n\nNo CLI tool is required — ShipDeck watches this folder and ingests the report automatically (create the directory if it does not exist).\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Short summary of what was done, changed, or found.\"\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nInclude file and line references where relevant; do not claim checks passed unless they were run. If you cannot write to that path, include this summary and findings in your final response instead.\n",
             report_path.display(),
             mission.id,
         ));

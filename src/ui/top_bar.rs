@@ -117,8 +117,8 @@ pub fn render_top_bar(
                             for (label, acc_label, target_app, accent) in [
                                 ("Apps", "Apps", ActiveApp::Home, tokens.accent_primary),
                                 (
-                                    "Missions",
-                                    "Switch to Missions",
+                                    "Tasks",
+                                    "Switch to Tasks",
                                     ActiveApp::Missions,
                                     tokens.accent_primary,
                                 ),
