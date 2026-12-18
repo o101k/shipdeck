@@ -414,6 +414,9 @@ fn mission_compiler_omits_execution_notes_when_no_knob_is_active() {
     assert!(compiled.one_liner.contains("report what you verified"));
     assert!(!compiled.one_liner.contains("Requirements:"));
     for prompt in [&compiled.mission_md, &compiled.full_prompt] {
+        assert_eq!(prompt.matches("## Autonomy and delegation").count(), 1);
+        assert!(prompt.contains("Use subagents at your discretion"));
+        assert!(prompt.contains("Retain responsibility for overall coherence, integration, and final verification"));
         assert_eq!(prompt.matches("## Verification").count(), 1);
         assert!(prompt.contains("pass/fail test"));
         assert!(prompt.contains("actual user flow"));

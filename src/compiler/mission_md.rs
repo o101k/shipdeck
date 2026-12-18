@@ -234,6 +234,8 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
+    out.push_str("## Autonomy and delegation\n\nUse subagents at your discretion when doing so would materially improve the quality, completeness, or efficiency of the result. Favor parallelizing independent work, exploration, and critical verification. Avoid unnecessary delegation and coordination overhead. Retain responsibility for overall coherence, integration, and final verification.\n\n");
+
     out.push_str("## Verification\n\nCheck the requested outcome with a pass/fail test, the actual user flow, or equivalent evidence. Report expected and observed results and any gaps.\n\n");
 
     if mission.include_report_instructions {
