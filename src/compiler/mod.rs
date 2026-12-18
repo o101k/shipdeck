@@ -14,6 +14,8 @@ pub mod one_liner;
 pub use agents_md::render_agents_md;
 pub use harness_export::{render_claude_skill, render_cursor_rule};
 
+const VERIFICATION_GUIDANCE: &str = "Consider the repository checks relevant to this change. Use your judgment to choose which apply and what additional verification is useful.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMission {
     pub one_liner: String,

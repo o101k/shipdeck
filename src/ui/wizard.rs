@@ -33,7 +33,7 @@ use super::motion::{
     entrance_progress, paint_pulsing_status_dot, transition_progress, with_slide_fade,
 };
 use super::rich_editor::{
-    RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
+    RichEditorConfig, render_rich_markdown, rich_text_editor,
     starts_with_structured_block,
 };
 use super::sortable_list::{SortableList, apply_reorder, remap_index_after_reorder};
@@ -149,7 +149,7 @@ pub struct WizardState {
     pub draft_report_verdict: ReportVerdict,
     pub draft_report_summary: String,
     pub draft_report_finding: String,
-    pub knowledge: super::repo_knowledge::KnowledgeEditor,
+    pub verification: super::verification::VerificationEditor,
     pub attached_repo_path_buf: String,
     attached_repo_buf_mission: Option<Uuid>,
     attached_git_cache_key: Option<(Uuid, PathBuf)>,
@@ -1939,37 +1939,7 @@ fn render_step1_repo(
                     );
 
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for label in [
-                            "+ Run tests",
-                            "+ Lint & types",
-                            "+ Build check",
-                            "+ Verify migrations",
-                        ] {
-                            let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                            let has_phrase = state
-                                .new_repo_guidance
-                                .to_lowercase()
-                                .contains(&phrase.to_lowercase());
-                            if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
-                                && !has_phrase
-                            {
-                                let trimmed = state
-                                    .new_repo_guidance
-                                    .trim()
-                                    .trim_end_matches(';')
-                                    .trim_end();
-                                if trimmed.is_empty() {
-                                    state.new_repo_guidance = phrase.to_string();
-                                } else if is_multiline_or_block_markdown(trimmed) {
-                                    state.new_repo_guidance = format!("{trimmed}\n- {phrase}");
-                                } else {
-                                    state.new_repo_guidance = format!("{trimmed}; {phrase}");
-                                }
-                            }
-                        }
-                    });
+                    super::verification::quick_checks(ui, tokens, &mut state.new_repo_guidance);
 
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2190,54 +2160,9 @@ fn render_step1_fast_repo(
             });
 
             ui.add_space(12.0);
-            optional_field_label(ui, tokens, "Context & Verification", 12.0, true);
-            ui.add_space(4.0);
-            if rich_text_editor(
-                ui,
-                tokens,
-                ("wizard_fast_repo_guidance", mission_id),
-                &mut repo.verification_notes,
-                RichEditorConfig::new("Tests, lint, key conventions...", 4)
-                    .with_accessible_label("Fast Repo Verification Guidance"),
-            )
-            .changed
-            {
-                actions.dirty = true;
-            }
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for label in [
-                    "+ Run tests",
-                    "+ Lint & types",
-                    "+ Build check",
-                    "+ Verify migrations",
-                ] {
-                    let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                    let has_phrase = repo
-                        .verification_notes
-                        .to_lowercase()
-                        .contains(&phrase.to_lowercase());
-                    if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
-                        && !has_phrase
-                    {
-                        let trimmed = repo
-                            .verification_notes
-                            .trim()
-                            .trim_end_matches(';')
-                            .trim_end();
-                        if trimmed.is_empty() {
-                            repo.verification_notes = phrase.to_string();
-                        } else if is_multiline_or_block_markdown(trimmed) {
-                            repo.verification_notes = format!("{trimmed}\n- {phrase}");
-                        } else {
-                            repo.verification_notes = format!("{trimmed}; {phrase}");
-                        }
-                        actions.dirty = true;
-                    }
-                }
-            });
+            actions.dirty |= state.verification.show(
+                ui, tokens, repo, &mut [], Some((mission_id, true)),
+            );
         }
 
         ui.add_space(12.0);
@@ -4339,7 +4264,7 @@ fn render_step3_copy(
                         "Include report-back",
                     )
                     .on_hover_text(
-                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, outcome, findings, or blockers.",
+                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, findings and an optional suggestion for a reusable verification check.",
                     );
                 enhance_checkbox_focus(ui, &report_cb, tokens);
                 if report_cb.changed() {
@@ -4462,7 +4387,7 @@ fn render_step3_copy(
             };
             if let Some(repo) = repo {
                 ui.separator();
-                actions.dirty |= state.knowledge.show(
+                actions.dirty |= state.verification.show(
                     ui, tokens, repo, &mut mission.reports, Some((mission_id, inline)),
                 );
             }

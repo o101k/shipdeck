@@ -729,7 +729,6 @@ fn repo_profile_has_content(repo: &RepoProfile) -> bool {
         || !repo.verification_notes.trim().is_empty()
         || !repo.environment_constraints.trim().is_empty()
         || repo.has_agents_md
-        || !repo.knowledge.is_empty()
         || !repo.conventions.trim().is_empty()
         || !repo.architecture_notes.trim().is_empty()
         || !repo.tech_stack.is_empty()
@@ -825,6 +824,12 @@ pub struct ReportFinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationSuggestion {
+    pub check: String,
+    pub replaces: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentReport {
     pub id: Uuid,
@@ -832,7 +837,7 @@ pub struct AgentReport {
     pub agent: String,
     pub verdict: ReportVerdict,
     pub summary: String,
-    pub repo_lesson: Option<String>,
+    pub suggested_verification: Option<VerificationSuggestion>,
     pub findings: Vec<ReportFinding>,
 }
 
@@ -844,7 +849,7 @@ impl Default for AgentReport {
             agent: String::new(),
             verdict: ReportVerdict::Comment,
             summary: String::new(),
-            repo_lesson: None,
+            suggested_verification: None,
             findings: Vec::new(),
         }
     }

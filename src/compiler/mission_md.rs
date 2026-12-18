@@ -238,12 +238,19 @@ pub fn render_mission_markdown(
 
     out.push_str("## Verification\n\nCheck the requested outcome with a pass/fail test, the actual user flow, or equivalent evidence. Report expected and observed results and any gaps.\n\n");
 
+    if let Some(notes) = repo.map(|r| r.verification_notes.trim()).filter(|s| !s.is_empty()) {
+        out.push_str(super::VERIFICATION_GUIDANCE);
+        out.push_str(&format!("\n\n{notes}\n\n"));
+    }
+
     if mission.include_report_instructions {
-        let lesson_hint = if repo.is_some() {
+        let verification_hint = if repo.is_some() {
             r#"
-# Optionally suggest one new, verified repo fact useful for future tasks.
-# Uncomment only if useful. Skip secrets, one-off decisions and personal preferences.
-# repo_lesson = "...""#
+# Optional: suggest one reusable repository check based on evidence, especially a check
+# that caught a regression or would have caught a follow-up issue. Say when it applies.
+# Omit duplicates and one-offs. For an update, copy the exact old check into replaces.
+# For a new check, omit replaces. Skip this field if nothing useful came up.
+# suggested_verification = { check = "...", replaces = "..." }"#
         } else {
             ""
         };
@@ -251,7 +258,7 @@ pub fn render_mission_markdown(
         let report_path = report_inbox_dir.join(format!("report-{short_id}.toml"));
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"{lesson_hint}\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
+            "Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"{verification_hint}\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
             report_path.display(),
             mission.id,
         ));
@@ -361,21 +368,8 @@ fn append_repo_context(out: &mut String, repo: &RepoProfile, mission: &Mission) 
     .filter(|(_, command)| !command.is_empty())
     .map(|(name, command)| format!("{name}: `{command}`"))
     .collect::<Vec<_>>();
-    if !repo.verification_notes.trim().is_empty() {
-        out.push_str(&format!(
-            "- **Verification notes:** {}\n",
-            repo.verification_notes.trim()
-        ));
-    }
     if !commands.is_empty() {
         out.push_str(&format!("- **Verification commands:** {}\n", commands.join("; ")));
-    }
-    // The checked-in AGENTS.md may predate locally saved knowledge.
-    if !repo.knowledge.is_empty() {
-        out.push_str("\n### Repo Knowledge\n\n");
-        for fact in &repo.knowledge {
-            out.push_str(&format!("- {}\n", substitute_vars(fact, mission, Some(repo))));
-        }
     }
     if !repo.has_agents_md {
         if !repo.conventions.trim().is_empty() {

@@ -14,12 +14,12 @@ use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, animated_disclosure, transition_progress, with_slide_fade,
 };
-use super::rich_editor::{RichEditorConfig, is_multiline_or_block_markdown, rich_text_editor};
+use super::rich_editor::{RichEditorConfig, rich_text_editor};
 use super::theme::ThemeTokens;
 use super::widgets::{
     ButtonTone, StyledButton, claim_focus_slot, claim_form_entry_focus,
     consume_escape_in_workspace, enhance_checkbox_focus, enhance_standard_focus,
-    optional_field_label, optional_tag, pill_chip, request_focus_slot, right_aligned_horizontal,
+    optional_field_label, optional_tag, request_focus_slot, right_aligned_horizontal,
     section_card,
 };
 
@@ -42,7 +42,7 @@ pub fn make_blank_repo() -> RepoProfile {
 #[derive(Default)]
 pub struct SimpleReposState {
     pub selected_repo_id: Option<Uuid>,
-    pub knowledge: super::repo_knowledge::KnowledgeEditor,
+    pub verification: super::verification::VerificationEditor,
     pub advanced_open: bool,
     pub new_stack_tag: String,
     pub new_sensitive_path: String,
@@ -403,59 +403,7 @@ pub fn render_simple_repos(
 
                 ui.add_space(12.0);
 
-                // Row 2: Verification + 1-click chips
-                optional_field_label(ui, tokens, "Verification", 12.0, true);
-                ui.add_space(4.0);
-                if rich_text_editor(
-                    ui,
-                    tokens,
-                    ("repo_verification_notes", repo.id),
-                    &mut repo.verification_notes,
-                    RichEditorConfig::new("Tests, lint, types, migrations...", 4)
-                        .with_accessible_label("Verification Guidance"),
-                )
-                .changed
-                {
-                    actions.dirty = true;
-                }
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    for label in [
-                        "+ Run tests",
-                        "+ Lint & types",
-                        "+ Build check",
-                        "+ Verify migrations",
-                        "+ UI/E2E smoke",
-                    ] {
-                        let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                        let already_has = repo
-                            .verification_notes
-                            .to_lowercase()
-                            .contains(&phrase.to_lowercase());
-                        if pill_chip(ui, tokens, label, already_has, tokens.accent_mint).clicked()
-                            && !already_has
-                        {
-                            let trimmed = repo
-                                .verification_notes
-                                .trim()
-                                .trim_end_matches(';')
-                                .trim_end();
-                            if trimmed.is_empty() {
-                                repo.verification_notes = phrase.to_string();
-                            } else if is_multiline_or_block_markdown(trimmed) {
-                                repo.verification_notes = format!("{trimmed}\n- {phrase}");
-                            } else {
-                                repo.verification_notes = format!("{trimmed}; {phrase}");
-                            }
-                            actions.dirty = true;
-                        }
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                actions.dirty |= state.knowledge.show(ui, tokens, repo, &mut [], None);
+                actions.dirty |= state.verification.show(ui, tokens, repo, &mut [], None);
                 ui.add_space(12.0);
 
                 // Row 3: Guidelines
