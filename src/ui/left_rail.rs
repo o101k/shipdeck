@@ -473,7 +473,7 @@ pub fn render_left_rail(
                         .selected(is_active)
                         .managed_selected_bg(true)
                         .corner_radius(12)
-                        .padding(egui::vec2(9.0, 4.0)),
+                        .padding(egui::vec2(6.0, 3.0)),
                     );
                     if is_active {
                         active_rect = Some(f_resp.rect);
@@ -633,7 +633,7 @@ pub fn render_left_rail(
                                 prepared
                                     .content_ui
                                     .set_min_width(prepared.content_ui.available_width());
-                                prepared.content_ui.horizontal(|ui| {
+                                chip_row(&mut prepared.content_ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(format!("Currently open ({open_group})"))
@@ -649,7 +649,6 @@ pub fn render_left_rail(
                                             tokens,
                                             report,
                                             sel_mission.reports.len(),
-                                            9.0,
                                         );
                                     }
                                 });
@@ -1048,8 +1047,8 @@ pub fn render_left_rail(
                                     prepared.content_ui.add_space(5.0);
 
                                     // Line 2: repo name pill
-                                    prepared.content_ui.horizontal(|ui| {
-                                        Frame::new()
+                                    chip_row(&mut prepared.content_ui, |ui| {
+                                        chip_frame()
                                             .fill(tokens.bg_input)
                                             .stroke(Stroke::new(
                                                 0.8,
@@ -1058,16 +1057,13 @@ pub fn render_left_rail(
                                                     if tokens.is_dark { 95 } else { 75 },
                                                 ),
                                             ))
-                                            .corner_radius(CornerRadius::same(5))
-                                            .inner_margin(Margin::symmetric(6, 2))
                                             .show(ui, |ui| {
                                                 ui.add(
-                                                    egui::Label::new(
+                                                    chip_label(
                                                         RichText::new(repo_name)
-                                                            .size(10.5)
                                                             .color(tokens.text_secondary),
                                                     )
-                                                    .selectable(false),
+                                                    .truncate(),
                                                 );
                                             });
                                     });
@@ -1170,7 +1166,7 @@ pub fn render_left_rail(
                                 prepared.content_ui.add_space(4.0);
 
                                 // Line 2: repo name pill + optional status badges
-                                prepared.content_ui.horizontal_wrapped(|ui| {
+                                chip_row(&mut prepared.content_ui, |ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
                                     let (pill_fill, pill_stroke, pill_text_col) = if is_fast {
                                         (
@@ -1179,7 +1175,7 @@ pub fn render_left_rail(
                                                 if tokens.is_dark { 26 } else { 18 },
                                             ),
                                             Stroke::new(
-                                                0.9,
+                                                0.8,
                                                 color_with_alpha(
                                                     tokens.accent_mint,
                                                     if tokens.is_dark { 125 } else { 105 },
@@ -1203,48 +1199,41 @@ pub fn render_left_rail(
                                                     ),
                                                 )
                                             } else {
-                                                Stroke::NONE
+                                                Stroke::new(0.8, Color32::TRANSPARENT)
                                             },
                                             tokens.text_secondary,
                                         )
                                     };
-                                    Frame::new()
+                                    chip_frame()
                                         .fill(pill_fill)
                                         .stroke(pill_stroke)
-                                        .corner_radius(CornerRadius::same(5))
-                                        .inner_margin(Margin::symmetric(6, 2))
                                         .show(ui, |ui| {
                                             ui.add(
-                                                egui::Label::new(
+                                                chip_label(
                                                     RichText::new(repo_name)
-                                                        .size(10.5)
                                                         .color(pill_text_col),
                                                 )
-                                                .selectable(false),
+                                                .truncate(),
                                             );
                                         });
                                     if is_fast && has_fast_repo_label {
-                                        Frame::new()
+                                        chip_frame()
                                             .fill(color_with_alpha(
                                                 tokens.accent_mint,
                                                 if tokens.is_dark { 30 } else { 20 },
                                             ))
-                                            .corner_radius(CornerRadius::same(5))
-                                            .inner_margin(Margin::symmetric(5, 2))
                                             .show(ui, |ui| {
                                                 ui.add(
-                                                    egui::Label::new(
+                                                    chip_label(
                                                         RichText::new("FAST")
-                                                            .size(9.5)
                                                             .strong()
                                                             .color(tokens.accent_mint),
-                                                    )
-                                                    .selectable(false),
+                                                    ),
                                                 );
                                             });
                                     }
                                     if mission.is_follow_up_pass() {
-                                        Frame::new()
+                                        chip_frame()
                                             .fill(color_with_alpha(
                                                 tokens.accent_primary,
                                                 if tokens.is_dark { 36 } else { 24 },
@@ -1256,20 +1245,16 @@ pub fn render_left_rail(
                                                     if tokens.is_dark { 135 } else { 110 },
                                                 ),
                                             ))
-                                            .corner_radius(CornerRadius::same(5))
-                                            .inner_margin(Margin::symmetric(5, 2))
                                             .show(ui, |ui| {
                                                 ui.add(
-                                                    egui::Label::new(
+                                                    chip_label(
                                                         RichText::new(format!(
                                                             "Pass {}",
                                                             mission.effective_pass_number()
                                                         ))
-                                                        .size(9.5)
                                                         .strong()
                                                         .color(tokens.accent_primary),
-                                                    )
-                                                    .selectable(false),
+                                                    ),
                                                 );
                                             });
                                     }
@@ -1280,7 +1265,6 @@ pub fn render_left_rail(
                                             until,
                                             now,
                                             &now_zoned,
-                                            10.5,
                                         );
                                     }
                                     if let Some(report) = mission.latest_report() {
@@ -1289,7 +1273,6 @@ pub fn render_left_rail(
                                             tokens,
                                             report,
                                             mission.reports.len(),
-                                            9.5,
                                         );
                                     }
                                 });
@@ -2043,55 +2026,48 @@ fn render_mission_series_card(
             }
 
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
+            chip_row(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-                Frame::new()
+                chip_frame()
                     .fill(if is_fast {
                         color_with_alpha(tokens.accent_mint, if tokens.is_dark { 26 } else { 18 })
                     } else {
                         tokens.bg_input
                     })
-                    .corner_radius(CornerRadius::same(5))
-                    .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.add(
-                            egui::Label::new(
+                            chip_label(
                                 RichText::new(repo_name)
-                                    .size(10.0)
                                     .color(if is_fast && !has_fast_repo_label {
                                         tokens.accent_mint
                                     } else {
                                         tokens.text_secondary
                                     }),
                             )
-                            .selectable(false),
+                            .truncate(),
                         );
                     });
                 if is_fast && has_fast_repo_label {
-                    Frame::new()
+                    chip_frame()
                         .fill(color_with_alpha(
                             tokens.accent_mint,
                             if tokens.is_dark { 30 } else { 20 },
                         ))
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(Margin::symmetric(5, 2))
                         .show(ui, |ui| {
                             ui.add(
-                                egui::Label::new(
+                                chip_label(
                                     RichText::new("FAST")
-                                        .size(9.0)
                                         .strong()
                                         .color(tokens.accent_mint),
-                                )
-                                .selectable(false),
+                                ),
                             );
                         });
                 }
                 if let Some(until) = group_snooze_until {
-                    render_snooze_badge(ui, tokens, until, now, &now_zoned, 10.0);
+                    render_snooze_badge(ui, tokens, until, now, &now_zoned);
                 }
                 if is_collapsed && let Some((report, count)) = group.latest_report() {
-                    render_report_verdict_badge(ui, tokens, report, count, 9.5);
+                    render_report_verdict_badge(ui, tokens, report, count);
                 }
             });
 
@@ -2225,7 +2201,6 @@ fn render_mission_series_card(
                                         tokens,
                                         report,
                                         pass.reports.len(),
-                                        9.0,
                                     );
                                 }
                             },
@@ -2799,17 +2774,41 @@ fn paint_clock_icon(
     );
 }
 
-fn render_snooze_badge(
+const CHIP_FONT_SIZE: f32 = 10.0;
+
+fn chip_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    // Start at content height instead of reserving space for a full-size button.
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 0.0),
+        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+        contents,
+    );
+}
+
+fn chip_label(text: RichText) -> egui::Label {
+    // Wrapped labels inherit the row height. Let the row wrap whole chips instead.
+    egui::Label::new(text.size(CHIP_FONT_SIZE))
+        .extend()
+        .selectable(false)
+}
+
+fn chip_frame() -> Frame {
+    Frame::new()
+        // Reserve the same space for outlined and unoutlined chips.
+        .stroke(Stroke::new(0.8, Color32::TRANSPARENT))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(Margin::symmetric(4, 1))
+}
+
+fn icon_chip(
     ui: &mut Ui,
     tokens: &ThemeTokens,
-    until: Timestamp,
-    now: Timestamp,
-    now_zoned: &ZonedDateTime,
-    text_size: f32,
-) {
-    let label = snooze_wake_label(until, now);
-    let accent = tokens.accent_amber;
-    let response = Frame::new()
+    label: &str,
+    accent: Color32,
+    icon_size: f32,
+    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2),
+) -> egui::Response {
+    chip_frame()
         .fill(color_with_alpha(
             accent,
             if tokens.is_dark { 34 } else { 22 },
@@ -2818,30 +2817,40 @@ fn render_snooze_badge(
             0.8,
             color_with_alpha(accent, if tokens.is_dark { 135 } else { 105 }),
         ))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(5, 2))
         .show(ui, |ui| {
+            // A horizontal row normally reserves button height, even for static labels.
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let (icon_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
+                    ui.allocate_exact_size(egui::Vec2::splat(icon_size), Sense::hover());
                 let label_resp = ui.add(
-                    egui::Label::new(
+                    chip_label(
                         RichText::new(label)
-                            .size(text_size)
                             .strong()
                             .color(accent),
-                    )
-                    .selectable(false),
+                    ),
                 );
-                // Paint the clock on the countdown text's midline so the icon
-                // and the digits stay optically aligned inside the chip.
                 let center =
                     egui::pos2(icon_rect.center().x, label_resp.rect.center().y);
-                paint_clock_icon(ui.painter(), center, 3.6, accent, 1.1);
+                paint_icon(ui.painter(), center);
             });
         })
-        .response;
+        .response
+}
+
+fn render_snooze_badge(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    until: Timestamp,
+    now: Timestamp,
+    now_zoned: &ZonedDateTime,
+) {
+    let label = snooze_wake_label(until, now);
+    let accent = tokens.accent_amber;
+    let response = icon_chip(ui, tokens, &label, accent, 9.0, |painter, center| {
+        paint_clock_icon(painter, center, 3.6, accent, 1.1);
+    });
     response.on_hover_text(format_snoozed_until_phrase(until, now_zoned));
 }
 
@@ -4027,40 +4036,12 @@ fn render_report_verdict_badge(
     tokens: &ThemeTokens,
     report: &AgentReport,
     total_reports: usize,
-    text_size: f32,
 ) {
     let accent = report_verdict_accent(tokens, report.verdict);
     let label = report.verdict.short_label();
-    let response = Frame::new()
-        .fill(color_with_alpha(
-            accent,
-            if tokens.is_dark { 34 } else { 22 },
-        ))
-        .stroke(Stroke::new(
-            0.8,
-            color_with_alpha(accent, if tokens.is_dark { 135 } else { 105 }),
-        ))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.5;
-                let (dot_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(5.5, 5.5), Sense::hover());
-                let label_resp = ui.add(
-                    egui::Label::new(
-                        RichText::new(label)
-                            .size(text_size)
-                            .strong()
-                            .color(accent),
-                    )
-                    .selectable(false),
-                );
-                let center = egui::pos2(dot_rect.center().x, label_resp.rect.center().y);
-                ui.painter().circle_filled(center, 2.3, accent);
-            });
-        })
-        .response;
+    let response = icon_chip(ui, tokens, label, accent, 5.5, |painter, center| {
+        painter.circle_filled(center, 2.3, accent);
+    });
     response.on_hover_text(format_report_hover_text(report, total_reports));
 }
 
@@ -4070,9 +4051,9 @@ fn render_attached_target_line(ui: &mut Ui, tokens: &ThemeTokens, badge: &str, l
     } else {
         tokens.accent_sky
     };
-    ui.horizontal(|ui| {
+    chip_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        Frame::new()
+        chip_frame()
             .fill(color_with_alpha(
                 accent,
                 if tokens.is_dark { 28 } else { 20 },
@@ -4081,18 +4062,14 @@ fn render_attached_target_line(ui: &mut Ui, tokens: &ThemeTokens, badge: &str, l
                 0.8,
                 color_with_alpha(accent, if tokens.is_dark { 115 } else { 95 }),
             ))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::symmetric(4, 1))
             .show(ui, |ui| {
                 ui.add(
-                    egui::Label::new(
+                    chip_label(
                         RichText::new(badge)
-                            .size(9.0)
                             .strong()
                             .monospace()
                             .color(accent),
-                    )
-                    .selectable(false),
+                    ),
                 );
             });
         ui.add(
@@ -4122,4 +4099,24 @@ fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> e
         paint_left_accent_bar(ui.painter(), resp.rect, tokens.accent_primary, active_t);
     }
     resp
+}
+
+#[test]
+fn sidebar_icon_chips_match_plain_chip_height() {
+    let output = egui::Context::default().run_ui(Default::default(), |ui| {
+        let tokens = ThemeTokens::dark();
+        ui.spacing_mut().interact_size.y = 32.0;
+        chip_row(ui, |ui| {
+            let plain = chip_frame().show(ui, |ui| {
+                ui.add(chip_label(RichText::new("FAST").strong()));
+            });
+            let height = plain.response.rect.height();
+            assert!(height < 20.0, "plain chip height {height}");
+            for size in [5.5, 9.0] {
+                let chip = icon_chip(ui, &tokens, "Done", tokens.accent_mint, size, |_, _| {});
+                assert!((chip.rect.height() - height).abs() < 1.0, "{height} vs {:?}", chip.rect);
+            }
+        });
+    });
+    output.drop_without_applying_deltas();
 }
