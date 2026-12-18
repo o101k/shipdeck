@@ -24,13 +24,6 @@ pub fn render_mission_markdown(
         ));
     }
 
-    if mission.pr_ref.trim().is_empty()
-        && mission.branch.trim().is_empty()
-        && repo.is_none()
-        && !mission.has_attached_local_repo()
-    {
-        context.push_str("Identify the current repository and relevant changes from the workspace before proceeding.\n\n");
-    }
     if !mission.pr_ref.trim().is_empty() {
         context.push_str(&format!("- **Reference:** {}\n", mission.pr_ref.trim()));
     }
@@ -207,7 +200,6 @@ pub fn render_mission_markdown(
     if let Some(repo) = repo {
         append_repo_context(&mut out, repo, mission);
     } else if !mission.attached_agents_files.is_empty()
-        || !mission.attached_tech_stack.is_empty()
         || !mission.attached_ci_workflows.is_empty()
     {
         out.push_str("## Repository Context\n\n");
@@ -215,12 +207,6 @@ pub fn render_mission_markdown(
             out.push_str(&format!("- **Repository:** {name}\n"));
         }
         append_instruction_files(&mut out, &mission.attached_agents_files);
-        if !mission.attached_tech_stack.is_empty() {
-            out.push_str(&format!(
-                "- **Tech stack:** {}\n",
-                mission.attached_tech_stack.join(", ")
-            ));
-        }
         if !mission.attached_ci_workflows.is_empty() {
             out.push_str(&format!(
                 "- **CI workflows:** {}\n",
@@ -237,7 +223,7 @@ pub fn render_mission_markdown(
             out.push_str("- **Plan First:** Present a concise plan and wait for confirmation before editing files.\n");
         }
         if mission.fresh_review {
-            out.push_str("- **Fresh-Context Review:** After edits and verification, perform one independent read-only review pass over the final diff in a fresh context (or isolated subagent) to catch regressions, missed edge cases, or unverified claims.\n");
+            out.push_str("- **Fresh-Context Review:** Review the final diff read-only in a fresh context for regressions and unmet requirements.\n");
         }
         if !budget.is_empty() {
             out.push_str(&format!(
@@ -248,12 +234,14 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
+    out.push_str("## Verification\n\nCheck the requested outcome with a pass/fail test, the actual user flow, or equivalent evidence. Report expected and observed results and any gaps.\n\n");
+
     if mission.include_report_instructions {
         let short_id: String = mission.id.to_string().chars().take(8).collect();
         let report_path = report_inbox_dir.join(format!("report-{short_id}.toml"));
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "When complete, write a TOML report file to:\n\n`{}`\n\nNo CLI tool is required — ShipDeck watches this folder and ingests the report automatically (create the directory if it does not exist).\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Short summary of what was done, changed, or found.\"\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nInclude file and line references where relevant; do not claim checks passed unless they were run. If you cannot write to that path, include this summary and findings in your final response instead.\n",
+            "Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
             report_path.display(),
             mission.id,
         ));
@@ -318,13 +306,8 @@ fn append_repo_context(out: &mut String, repo: &RepoProfile, mission: &Mission) 
     if !repo.remote_url.trim().is_empty() {
         out.push_str(&format!("- **Remote:** {}\n", repo.remote_url.trim()));
     }
-    let tech_stack = if repo.tech_stack.is_empty() {
-        &mission.attached_tech_stack
-    } else {
-        &repo.tech_stack
-    };
-    if !tech_stack.is_empty() {
-        out.push_str(&format!("- **Tech stack:** {}\n", tech_stack.join(", ")));
+    if !repo.tech_stack.is_empty() {
+        out.push_str(&format!("- **Tech stack:** {}\n", repo.tech_stack.join(", ")));
     }
     let mut instruction_files = mission.attached_agents_files.clone();
     if instruction_files.is_empty() && repo.has_agents_md {
@@ -377,26 +360,7 @@ fn append_repo_context(out: &mut String, repo: &RepoProfile, mission: &Mission) 
     if !commands.is_empty() {
         out.push_str(&format!("- **Verification commands:** {}\n", commands.join("; ")));
     }
-    if repo.verification_notes.trim().is_empty() && commands.is_empty() {
-        if mission.attached_ci_workflows.is_empty() {
-            out.push_str("- **Verification:** Run the repository's relevant checks (tests, lint, typecheck, or build as applicable).\n");
-        } else {
-            out.push_str(&format!(
-                "- **Verification:** Follow the attached CI workflows: {}.\n",
-                mission
-                    .attached_ci_workflows
-                    .iter()
-                    .map(|workflow| format!("`{workflow}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-    }
-    if repo.has_agents_md {
-        if !repo.conventions.trim().is_empty() || !repo.architecture_notes.trim().is_empty() {
-            out.push_str("\nFollow repository conventions and architecture guidance in the agent instruction files listed above; avoid duplicating that guidance here.\n");
-        }
-    } else {
+    if !repo.has_agents_md {
         if !repo.conventions.trim().is_empty() {
             out.push_str(&format!(
                 "\n### Conventions\n\n{}\n",
