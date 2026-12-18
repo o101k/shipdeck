@@ -567,13 +567,14 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     fs::write(
         &inbox,
         format!(
-            "mission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"request_changes\"\nsummary = \"One confirmed defect\"\n\n[[findings]]\nseverity = \"major\"\ntitle = \"Inline line number\"\nfile = \"src/input.rs:42\"\ndetails = \"Parsed from file:line.\"\n",
+            "mission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"request_changes\"\nsummary = \"One confirmed defect\"\nrepo_lesson = \"  Tests require Redis.  \"\n\n[[findings]]\nseverity = \"major\"\ntitle = \"Inline line number\"\nfile = \"src/input.rs:42\"\ndetails = \"Parsed from file:line.\"\n",
             mission.id
         ),
     )
     .expect("write report inbox item");
     assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
     assert!(!inbox.exists());
+    assert_eq!(missions[0].reports[0].repo_lesson.as_deref(), Some("Tests require Redis."));
     assert_eq!(missions[0].reports.len(), 1);
     assert_eq!(
         missions[0].reports[0].findings[0].file.as_deref(),

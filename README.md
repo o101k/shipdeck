@@ -23,6 +23,7 @@ Use the sidebar to switch between **Repos** and **Playbooks**. Repository export
 
 - **High-signal task compiler** — Prioritizes task context, requirements, focus, repository guidance, and verification. It avoids role routing, model policy, waves, and orchestration filler.
 - **Multi-pass tracking** — Carry requirements and notes forward, mark fixes for explicit verification, and keep related passes grouped.
+- **Repo Knowledge** — Use **+ Add** on the Prompt or Repos screen to save a reusable fact. Choose **Edit**, **Remove**, or **Undo** to maintain the list. With **Include report-back** enabled, agents can suggest a fact using a top-level `repo_lesson` string in their TOML report. Edit and save it or dismiss it. Saved facts appear in future briefs and new AGENTS.md and Cursor exports. Fast Mode keeps them with the inline repo.
 - **Structured agent reports** — Record findings in ShipDeck, drop a TOML file into `report-inbox`, or submit them with `shipdeck report --task <id> ...` (`--mission` is also accepted as an alias).
 - **Keyboard-first navigation** — Open the fuzzy Command Palette with `Cmd+K` / `Ctrl+K`.
 - **Storage safety** — Atomic TOML writes, daily backups, dirty-store saves, a task store lock (`.missions.lock`), and report-inbox ingestion.

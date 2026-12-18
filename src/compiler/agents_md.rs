@@ -20,6 +20,12 @@ pub fn render_agents_md(repo: &RepoProfile) -> String {
             repo.conventions.trim()
         ));
     }
+    if !repo.knowledge.is_empty() {
+        out.push_str("\n## Repo Knowledge\n\n");
+        for fact in &repo.knowledge {
+            out.push_str(&format!("- {fact}\n"));
+        }
+    }
     if !repo.architecture_notes.trim().is_empty() {
         out.push_str(&format!(
             "\n## Architecture\n\n{}\n",

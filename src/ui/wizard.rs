@@ -149,8 +149,7 @@ pub struct WizardState {
     pub draft_report_verdict: ReportVerdict,
     pub draft_report_summary: String,
     pub draft_report_finding: String,
-    pub save_lesson_open: bool,
-    pub lesson_draft: String,
+    pub knowledge: super::repo_knowledge::KnowledgeEditor,
     pub attached_repo_path_buf: String,
     attached_repo_buf_mission: Option<Uuid>,
     attached_git_cache_key: Option<(Uuid, PathBuf)>,
@@ -731,7 +730,6 @@ pub struct WizardActions {
     pub create_new_playbook: bool,
     pub edit_playbook: Option<Uuid>,
     pub create_fix_pass_from_report: Option<(Uuid, Uuid)>,
-    pub save_repo_lesson: Option<(Uuid, String)>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -752,7 +750,6 @@ impl WizardActions {
             create_new_playbook: false,
             edit_playbook: None,
             create_fix_pass_from_report: None,
-            save_repo_lesson: None,
             request_delete: None,
         }
     }
@@ -4354,7 +4351,6 @@ fn render_step3_copy(
 
     // Agent Reports card (shown when a mission has attached reports)
     let mission_id = data.missions[m_idx].id;
-    let has_repo_for_lesson = data.missions[m_idx].resolve_repo(&data.repos).is_some();
     if !data.missions[m_idx].reports.is_empty() {
         ui.add_space(10.0);
         let reports_t = transition_progress(
@@ -4376,7 +4372,7 @@ fn render_step3_copy(
 
     ui.add_space(10.0);
 
-    // Bottom Completion Card (with collapsible Log Report & Save Lesson tools so Mark Done stays above the fold)
+    // Bottom Completion Card (with actions first so Mark Done stays above the fold)
     let group_key = data.missions[m_idx].group_key();
     let is_done = is_mission_group_done_in(&data.missions, group_key);
     section_card(ui, tokens, |ui| {
@@ -4406,21 +4402,6 @@ fn render_step3_copy(
                 .clicked()
             {
                 state.add_report_open = !state.add_report_open;
-            }
-
-            if has_repo_for_lesson
-                && ui
-                    .add(
-                    StyledButton::new(tokens, "+ Save Repo Lesson", ButtonTone::Ghost)
-                            .disclosure_chevron(state.save_lesson_open)
-                            .font_size(11.5)
-                            .selected(state.save_lesson_open)
-                            .corner_radius(7)
-                            .padding(egui::vec2(8.0, 6.0)),
-                    )
-                    .clicked()
-            {
-                state.save_lesson_open = !state.save_lesson_open;
             }
 
             right_aligned_horizontal(ui, "wizard_step3_completion_actions", |ui| {
@@ -4471,48 +4452,20 @@ fn render_step3_copy(
             });
         });
 
-        if has_repo_for_lesson {
-            animated_disclosure(
-                ui,
-                ("wizard_save_lesson_disclosure", mission_id),
-                state.save_lesson_open,
-                |ui| {
-                    ui.add_space(10.0);
-                    let lesson_lbl =
-                        optional_field_label(ui, tokens, "Save Lesson to Repo", 11.5, false);
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let lesson_resp = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut state.lesson_draft)
-                                    .id_salt(("wizard_repo_lesson", mission_id))
-                                    .hint_text("Turn an agent mistake into a permanent repo rule...")
-                                    .desired_width((ui.available_width() - 96.0).max(180.0))
-                                    .margin(Margin::symmetric(8, 5)),
-                            )
-                            .labelled_by(lesson_lbl.id);
-                        enhance_standard_focus(ui, &lesson_resp, 6, tokens);
-                        let enter_lesson = lesson_resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let can_save = !state.lesson_draft.trim().is_empty();
-                        let save_clicked = ui
-                            .add_enabled(
-                                can_save,
-                                StyledButton::new(tokens, "Save Rule", ButtonTone::Secondary)
-                                    .font_size(11.5)
-                                    .corner_radius(7)
-                                    .min_size(egui::vec2(86.0, 28.0)),
-                            )
-                            .clicked();
-                        if (save_clicked || enter_lesson) && can_save {
-                            actions.save_repo_lesson =
-                                Some((mission_id, state.lesson_draft.trim().to_string()));
-                            state.lesson_draft.clear();
-                            state.save_lesson_open = false;
-                        }
-                    });
-                },
-            );
+        let mission = &mut data.missions[m_idx];
+        if let Some(id) = mission.resolve_repo(&data.repos).map(|repo| repo.id) {
+            let inline = mission.is_fast_mode();
+            let repo = if inline {
+                mission.inline_repo.as_mut()
+            } else {
+                data.repos.iter_mut().find(|repo| repo.id == id)
+            };
+            if let Some(repo) = repo {
+                ui.separator();
+                actions.dirty |= state.knowledge.show(
+                    ui, tokens, repo, &mut mission.reports, Some((mission_id, inline)),
+                );
+            }
         }
 
         render_log_report_body(ui, tokens, &mut data.missions[m_idx], state, actions);

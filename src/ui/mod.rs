@@ -8,6 +8,7 @@ pub mod motion;
 pub mod new_pr_modal;
 pub mod particles;
 pub mod ports_config;
+mod repo_knowledge;
 pub mod rich_editor;
 pub mod simple_repos;
 pub mod simple_playbooks;

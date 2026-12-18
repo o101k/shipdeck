@@ -42,6 +42,7 @@ pub fn make_blank_repo() -> RepoProfile {
 #[derive(Default)]
 pub struct SimpleReposState {
     pub selected_repo_id: Option<Uuid>,
+    pub knowledge: super::repo_knowledge::KnowledgeEditor,
     pub advanced_open: bool,
     pub new_stack_tag: String,
     pub new_sensitive_path: String,
@@ -452,6 +453,9 @@ pub fn render_simple_repos(
                     }
                 });
 
+                ui.add_space(12.0);
+
+                actions.dirty |= state.knowledge.show(ui, tokens, repo, &mut [], None);
                 ui.add_space(12.0);
 
                 // Row 3: Guidelines

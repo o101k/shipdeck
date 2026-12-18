@@ -21,6 +21,7 @@ pub struct InboxReportPayload {
     pub agent: String,
     pub verdict: String,
     pub summary: String,
+    pub repo_lesson: Option<String>,
     pub findings: Vec<InboxFindingPayload>,
 }
 
@@ -89,6 +90,9 @@ pub fn parse_inbox_report_toml(raw: &str) -> Result<(String, AgentReport), Strin
             payload.agent.trim().to_string()
         },
         verdict,
+        repo_lesson: payload.repo_lesson
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty()),
         summary: payload.summary.trim().to_string(),
         findings,
     };
@@ -322,6 +326,7 @@ pub fn run_report_command(storage: &StorageManager, args: &[String]) -> Result<S
                     agent.trim().to_string()
                 },
                 verdict,
+                repo_lesson: None,
                 summary: summary.trim().to_string(),
                 findings: Vec::new(),
             },

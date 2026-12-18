@@ -2160,3 +2160,81 @@ fn marking_all_passes_done_individually_does_not_mark_mission_done() {
         series_id
     ));
 }
+
+#[test]
+fn repo_knowledge_requires_approval_and_supports_inline_changes() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].has_agents_md = true;
+    data.missions[0].include_report_instructions = true;
+    data.missions[0].reports.push(AgentReport {
+        agent: "Reviewer".into(),
+        summary: "Verified tests".into(),
+        repo_lesson: Some("Tests require Redis.".into()),
+        ..Default::default()
+    });
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    let prompt = harness.state().compiled_selected().unwrap().mission_md;
+    assert!(prompt.contains("repo_lesson"));
+    assert!(!prompt.contains("Tests require Redis."));
+    assert!(harness.state().data.repos[0].knowledge.is_empty());
+
+    fn click(harness: &mut Harness<'_, ShipDeckApp>, label: &str) {
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+
+    click(&mut harness, "Save");
+    assert!(harness.state().data.missions[0].reports[0].repo_lesson.is_none());
+    assert!(harness.state().compiled_selected().unwrap().mission_md.contains("Tests require Redis."));
+    assert!(shipdeck::compiler::render_agents_md(&harness.state().data.repos[0]).contains("Tests require Redis."));
+
+    click(&mut harness, "Edit");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text("Integration tests require Redis.".into()));
+    harness.run();
+    click(&mut harness, "Save");
+    assert_eq!(harness.state().data.repos[0].knowledge, ["Integration tests require Redis."]);
+    click(&mut harness, "Remove");
+    assert!(harness.state().data.repos[0].knowledge.is_empty());
+    click(&mut harness, "Undo");
+    assert_eq!(harness.state().data.repos[0].knowledge.len(), 1);
+    click(&mut harness, "+ Add");
+    harness.input_mut().events.push(egui::Event::Text("Uses pnpm.".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].knowledge, ["Integration tests require Redis.", "Uses pnpm."]);
+}
+
+#[test]
+fn repo_knowledge_dismiss_leaves_inline_and_shared_repos_untouched() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let mission = &mut data.missions[0];
+    mission.mode = MissionMode::Fast;
+    mission.inline_repo = Some(RepoProfile {
+        name: "Inline repo".into(),
+        ..Default::default()
+    });
+    mission.reports.push(AgentReport {
+        agent: "Reviewer".into(),
+        summary: "Verified tests".into(),
+        repo_lesson: Some("A temporary workaround.".into()),
+        ..Default::default()
+    });
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    harness.get_by_label("Dismiss").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Dismiss").click();
+    harness.run();
+    let data = &harness.state().data;
+    assert!(data.missions[0].reports[0].repo_lesson.is_none());
+    assert!(data.missions[0].inline_repo.as_ref().unwrap().knowledge.is_empty());
+    assert!(data.repos[0].knowledge.is_empty());
+}

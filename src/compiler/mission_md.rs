@@ -239,11 +239,19 @@ pub fn render_mission_markdown(
     out.push_str("## Verification\n\nCheck the requested outcome with a pass/fail test, the actual user flow, or equivalent evidence. Report expected and observed results and any gaps.\n\n");
 
     if mission.include_report_instructions {
+        let lesson_hint = if repo.is_some() {
+            r#"
+# Optionally suggest one new, verified repo fact useful for future tasks.
+# Uncomment only if useful. Skip secrets, one-off decisions and personal preferences.
+# repo_lesson = "...""#
+        } else {
+            ""
+        };
         let short_id: String = mission.id.to_string().chars().take(8).collect();
         let report_path = report_inbox_dir.join(format!("report-{short_id}.toml"));
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
+            "Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"{lesson_hint}\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
             report_path.display(),
             mission.id,
         ));
@@ -361,6 +369,13 @@ fn append_repo_context(out: &mut String, repo: &RepoProfile, mission: &Mission) 
     }
     if !commands.is_empty() {
         out.push_str(&format!("- **Verification commands:** {}\n", commands.join("; ")));
+    }
+    // The checked-in AGENTS.md may predate locally saved knowledge.
+    if !repo.knowledge.is_empty() {
+        out.push_str("\n### Repo Knowledge\n\n");
+        for fact in &repo.knowledge {
+            out.push_str(&format!("- {}\n", substitute_vars(fact, mission, Some(repo))));
+        }
     }
     if !repo.has_agents_md {
         if !repo.conventions.trim().is_empty() {
