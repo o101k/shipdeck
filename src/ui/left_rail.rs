@@ -2818,9 +2818,8 @@ fn icon_chip(
             color_with_alpha(accent, if tokens.is_dark { 135 } else { 105 }),
         ))
         .show(ui, |ui| {
-            // A horizontal row normally reserves button height, even for static labels.
-            ui.spacing_mut().interact_size.y = 0.0;
-            ui.horizontal(|ui| {
+            // Use the frame bounds so the icon and label share the surrounding row center.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let (icon_rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(icon_size), Sense::hover());
@@ -4102,7 +4101,7 @@ fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> e
 }
 
 #[test]
-fn sidebar_icon_chips_match_plain_chip_height() {
+fn sidebar_icon_chips_align_with_plain_chips() {
     let output = egui::Context::default().run_ui(Default::default(), |ui| {
         let tokens = ThemeTokens::dark();
         ui.spacing_mut().interact_size.y = 32.0;
@@ -4110,11 +4109,16 @@ fn sidebar_icon_chips_match_plain_chip_height() {
             let plain = chip_frame().show(ui, |ui| {
                 ui.add(chip_label(RichText::new("FAST").strong()));
             });
-            let height = plain.response.rect.height();
-            assert!(height < 20.0, "plain chip height {height}");
+            let reference = plain.response.rect;
+            assert!(reference.height() < 20.0, "plain chip {reference:?}");
             for size in [5.5, 9.0] {
                 let chip = icon_chip(ui, &tokens, "Done", tokens.accent_mint, size, |_, _| {});
-                assert!((chip.rect.height() - height).abs() < 1.0, "{height} vs {:?}", chip.rect);
+                assert!(
+                    (chip.rect.top() - reference.top()).abs() < 0.5
+                        && (chip.rect.bottom() - reference.bottom()).abs() < 0.5,
+                    "plain {reference:?}, icon {:?}",
+                    chip.rect
+                );
             }
         });
     });
