@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use egui::{Id, TextEdit, Ui};
 use uuid::Uuid;
 
-use super::rich_editor::{RichEditorConfig, rich_text_editor};
+use super::check_list::{Change, CheckList, Kind};
+use super::sortable_list::apply_reorder;
 use super::theme::ThemeTokens;
-use super::widgets::{ButtonTone, StyledButton, enhance_standard_focus, pill_chip};
+use super::widgets::{ButtonTone, StyledButton, enhance_standard_focus};
 use crate::model::{AgentReport, RepoProfile, VerificationSuggestion};
 
 const PRESETS: [&str; 5] = [
@@ -36,24 +37,35 @@ fn key(text: &str) -> String {
 
 // Older quick-add buttons joined presets with semicolons. Only split known
 // preset lists so shell commands and free-form Markdown stay intact.
-fn rows(notes: &str) -> Vec<&str> {
-    let mut result = Vec::new();
+fn rows(notes: &str) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
     for line in notes.split('\n') {
         if line.contains("; ") && line.split("; ").all(|s| PRESETS.contains(&s)) {
-            result.extend(line.split("; "));
+            result.extend(line.split("; ").map(str::to_owned));
+        } else if line.starts_with("    ")
+            && let Some(previous) = result.last_mut()
+            && !previous.trim().is_empty()
+        {
+            previous.push('\n');
+            previous.push_str(line);
         } else {
-            result.push(line);
+            result.push(line.to_owned());
         }
     }
     result
 }
 
-fn duplicate(notes: &str, text: &str, except: Option<usize>) -> bool {
+fn display(row: &str) -> String {
+    content(row).replace("\n    ", "\n")
+}
+
+pub(super) fn valid_check(items: &[String], text: &str, except: Option<usize>) -> bool {
     let needle = key(text);
-    rows(notes)
-        .iter()
-        .enumerate()
-        .any(|(i, row)| Some(i) != except && key(row) == needle)
+    !needle.is_empty()
+        && !items
+            .iter()
+            .enumerate()
+            .any(|(i, row)| Some(i) != except && key(row) == needle)
 }
 
 fn append(notes: &mut String, text: &str) {
@@ -61,45 +73,16 @@ fn append(notes: &mut String, text: &str) {
         notes.push('\n');
     }
     notes.push_str("- ");
-    notes.push_str(content(text));
-}
-
-pub fn quick_checks(ui: &mut Ui, tokens: &ThemeTokens, notes: &mut String) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        for phrase in PRESETS {
-            let selected = duplicate(notes, phrase, None);
-            if pill_chip(
-                ui,
-                tokens,
-                &format!("+ {phrase}"),
-                selected,
-                tokens.accent_mint,
-            )
-            .clicked()
-                && !selected
-            {
-                append(notes, phrase);
-            }
-        }
-    });
+    notes.push_str(&text.trim().replace('\n', "\n    "));
 }
 
 #[derive(Default)]
 pub struct VerificationEditor {
     scope: Option<(Uuid, Option<Uuid>)>,
-    bulk: bool,
-    draft: Option<(Option<usize>, String)>,
+    checks: CheckList,
     suggestions: HashMap<Uuid, String>,
-    // Only undo a removal while the notes still match the post-removal version.
     removed: Option<(String, String)>,
     last_notes: String,
-}
-
-fn button<'a>(tokens: &'a ThemeTokens, text: &str) -> StyledButton<'a> {
-    StyledButton::new(tokens, text, ButtonTone::Secondary)
-        .font_size(12.0)
-        .min_size(egui::vec2(56.0, 30.0))
 }
 
 impl VerificationEditor {
@@ -119,116 +102,69 @@ impl VerificationEditor {
             };
         }
         let notes = &mut repo.verification_notes;
-        if self.last_notes != *notes {
-            self.draft = None;
-            self.removed = None;
-        }
-        let before = notes.clone();
-        let input_id = Id::unique(("verification", scope));
-        let add = ui
-            .horizontal_wrapped(|ui| {
-                ui.strong("Verification Guidance");
-                let add = ui
-                    .add_enabled(self.draft.is_none(), button(tokens, "+ Add"))
-                    .clicked();
-                if ui
-                    .add_enabled(
-                        self.draft.is_none(),
-                        button(tokens, if self.bulk { "List view" } else { "Edit all" }),
-                    )
-                    .clicked()
-                {
-                    self.bulk = !self.bulk;
-                }
-                add
-            })
-            .inner;
         if matches!(task, Some((_, true))) {
-            ui.weak("Saved to this task’s inline repo only.");
-        } else {
-            ui.weak(format!(
-                "Suggested checks for future tasks in {}.",
-                repo.name
-            ));
+            ui.weak("Checks apply to this task’s inline repo only.");
+        } else if task.is_some() {
+            ui.weak(format!("Checks for future tasks in {}.", repo.name));
         }
-
         let handled = self.review_suggestions(ui, tokens, reports, notes);
+        self.list(ui, tokens, Id::unique(("verification", scope)), notes) || handled
+    }
 
-        if self.bulk {
-            rich_text_editor(
-                ui,
-                tokens,
-                ("verification_notes", scope),
-                notes,
-                RichEditorConfig::new("One check per line", 4)
-                    .with_accessible_label("All verification checks"),
-            );
-        } else {
-            if let Some((index, text)) = &mut self.draft {
-                let (save, cancel) = edit_row(
-                    ui,
-                    tokens,
-                    input_id,
-                    text,
-                    notes,
-                    Edit::Manual(*index),
-                    true,
-                );
-                if save {
-                    apply(notes, *index, text);
-                }
-                if save || cancel {
-                    self.draft = None;
-                }
-            }
-            let mut remove = None;
-            let lines = rows(notes);
-            for (i, line) in lines.iter().enumerate() {
-                if content(line).is_empty() || matches!(self.draft, Some((Some(j), _)) if i == j) {
-                    continue;
-                }
-                ui.horizontal_top(|ui| {
-                    if ui
-                        .add_enabled(self.draft.is_none(), button(tokens, "Edit"))
-                        .clicked()
-                    {
-                        self.draft = Some((Some(i), content(line).to_owned()));
-                        ui.memory_mut(|m| m.request_focus(input_id));
-                    }
-                    if ui
-                        .add_enabled(self.draft.is_none(), button(tokens, "Remove"))
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    ui.add(egui::Label::new(content(line)).wrap());
-                });
-            }
-            if let Some(i) = remove {
-                let mut lines = lines;
-                let deleted = content(lines.remove(i)).to_owned();
-                self.removed = Some((notes.clone(), deleted));
-                *notes = lines.join("\n");
-            }
+    pub fn commit_draft(&mut self, notes: &mut String) {
+        if valid_check(&rows(notes), &self.checks.draft, None) {
+            append(notes, &self.checks.draft);
         }
+    }
 
-        if add {
-            self.bulk = false;
-            self.draft = Some((None, String::new()));
-            ui.memory_mut(|m| m.request_focus(input_id));
-        }
-        if task.is_none() || matches!(task, Some((_, true))) {
-            ui.add_space(4.0);
-            quick_checks(ui, tokens, notes);
-        }
-        if *notes != before && self.removed.as_ref().is_some_and(|(old, _)| old != &before) {
+    pub fn list(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &ThemeTokens,
+        scope: Id,
+        notes: &mut String,
+    ) -> bool {
+        if self.last_notes != *notes {
+            self.checks.cancel_edit();
             self.removed = None;
+        }
+        let mut raw = rows(notes);
+        let indices: Vec<_> = (0..raw.len())
+            .filter(|&i| !raw[i].trim().is_empty())
+            .collect();
+        let items: Vec<_> = indices.iter().map(|&i| display(&raw[i])).collect();
+        let result = self
+            .checks
+            .show(ui, tokens, scope, &items, Kind::Verification);
+        if let Some(text) = result.copy {
+            ui.ctx().copy_text(text);
+        }
+        let mut changed = false;
+        if let Some(change) = result.change {
+            changed = true;
+            self.removed = None;
+            match change {
+                Change::Add(text) => append(notes, &text),
+                Change::Edit(i, text) => apply(notes, Some(indices[i]), &text),
+                Change::Remove(i, _) => {
+                    self.checks.on_removed(i);
+                    self.removed = Some((notes.clone(), items[i].clone()));
+                    raw.remove(indices[i]);
+                    *notes = raw.join("\n");
+                }
+                Change::Reorder(mut event) => {
+                    event.from = indices[event.from];
+                    event.to = indices[event.to];
+                    apply_reorder(&mut raw, event);
+                    *notes = raw.join("\n");
+                }
+            }
         }
         if let Some((old, deleted)) = &self.removed {
             let undo = ui
                 .horizontal_wrapped(|ui| {
                     let undo = ui
-                        .add_enabled(self.draft.is_none(), button(tokens, "Undo"))
+                        .add(StyledButton::new(tokens, "Undo", ButtonTone::Secondary))
                         .clicked();
                     ui.weak(format!("Removed “{deleted}”"));
                     undo
@@ -236,11 +172,13 @@ impl VerificationEditor {
                 .inner;
             if undo {
                 notes.clone_from(old);
+                self.checks.cancel_edit();
                 self.removed = None;
+                changed = true;
             }
         }
         self.last_notes.clone_from(notes);
-        handled || *notes != before
+        changed
     }
 
     fn review_suggestions(
@@ -256,7 +194,8 @@ impl VerificationEditor {
             let Some(suggestion) = &report.suggested_verification else {
                 continue;
             };
-            if duplicate(notes, &suggestion.check, None) || !seen.insert(suggestion_key(suggestion))
+            if !valid_check(&rows(notes), &suggestion.check, None)
+                || !seen.insert(suggestion_key(suggestion))
             {
                 continue;
             }
@@ -290,12 +229,10 @@ impl VerificationEditor {
                 } else {
                     Edit::Add
                 },
-                !stale && self.draft.is_none(),
+                !stale && self.checks.editing.is_none(),
             );
             if save {
                 apply(notes, target, text);
-                self.bulk = false;
-                self.draft = None;
             }
             if save || dismiss {
                 handled = Some(suggestion_key(suggestion));
@@ -330,24 +267,23 @@ fn suggestion_key(s: &VerificationSuggestion) -> (String, Option<String>) {
 fn apply(notes: &mut String, index: Option<usize>, text: &str) {
     if let Some(i) = index {
         let mut lines = rows(notes);
-        let row = lines[i];
+        let row = &lines[i];
         let old = content(row);
         let start = row.trim_end().len() - old.len();
         let replacement = format!(
             "{}{}{}",
             &row[..start],
-            content(text),
+            text.trim().replace('\n', "\n    "),
             &row[start + old.len()..]
         );
-        lines[i] = &replacement;
+        lines[i] = replacement;
         *notes = lines.join("\n");
     } else {
-        append(notes, text);
+        append(notes, content(text));
     }
 }
 
 enum Edit {
-    Manual(Option<usize>),
     Add,
     Update,
 }
@@ -361,17 +297,11 @@ fn edit_row(
     edit: Edit,
     enabled: bool,
 ) -> (bool, bool) {
-    let (action, except) = match edit {
-        Edit::Manual(index) => ("Save", index),
-        Edit::Add => ("Add check", None),
-        Edit::Update => ("Update check", None),
+    let action = match edit {
+        Edit::Add => "Add check",
+        Edit::Update => "Update check",
     };
-    let manual = matches!(edit, Edit::Manual(_));
-    let label = ui.strong(if manual {
-        "Verification check"
-    } else {
-        "Suggested verification"
-    });
+    let label = ui.strong("Suggested verification");
     let input = ui
         .add(
             TextEdit::singleline(text)
@@ -385,7 +315,7 @@ fn edit_row(
         input.scroll_to_me(None);
     }
     let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let duplicate = !text.trim().is_empty() && duplicate(notes, text, except);
+    let duplicate = !text.trim().is_empty() && !valid_check(&rows(notes), text, None);
     let valid = enabled && !key(text).is_empty() && !duplicate && !text.contains(['\r', '\n']);
     ui.horizontal_wrapped(|ui| {
         let save = ui
@@ -395,7 +325,7 @@ fn edit_row(
             )
             .clicked();
         let cancel = ui
-            .add(button(tokens, if manual { "Cancel" } else { "Dismiss" }))
+            .add(StyledButton::new(tokens, "Dismiss", ButtonTone::Secondary))
             .clicked();
         if duplicate {
             ui.weak("Already saved");
@@ -410,6 +340,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multiline_checks_survive_reopening_and_editing() {
+        let mut notes = String::new();
+        let check = "Check the UI\n\n- Light theme\n- Dark theme";
+        append(&mut notes, check);
+        append(&mut notes, "Run lint");
+        assert_eq!(rows(&notes).len(), 2);
+        assert_eq!(display(&rows(&notes)[0]), check);
+        apply(&mut notes, Some(0), "Run tests\nCheck output");
+        assert_eq!(display(&rows(&notes)[0]), "Run tests\nCheck output");
+        assert_eq!(display(&rows(&notes)[1]), "Run lint");
+    }
+
+    #[test]
     fn edit_preserves_other_lines_and_command_separators() {
         let mut notes = "## Local checks\n\n- Run `cd ui; pnpm test`\n  * Run lint\n".to_owned();
         assert_eq!(rows(&notes).len(), 5);
@@ -418,6 +361,6 @@ mod tests {
             notes,
             "## Local checks\n\n- Run `cd ui; pnpm test`\n  * Run clippy\n"
         );
-        assert!(duplicate(&notes, " Run  CLIPPY. ", None));
+        assert!(!valid_check(&rows(&notes), " Run  CLIPPY. ", None));
     }
 }

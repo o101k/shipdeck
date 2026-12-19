@@ -1165,7 +1165,7 @@ impl ShipDeckApp {
                         })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
@@ -1245,7 +1245,7 @@ impl ShipDeckApp {
                         .find(|m| matches_filter(&self.data.missions, m))
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
@@ -1279,7 +1279,7 @@ impl ShipDeckApp {
                 {
                     m.extra_checks.remove(index);
                     if self.selected_mission_id == Some(mission_id) {
-                        self.wizard_state.on_extra_check_removed(index);
+                        self.wizard_state.checks.on_removed(index);
                     }
                     self.dirty = true;
                     self.feedback
@@ -1467,7 +1467,7 @@ impl ShipDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
@@ -1567,7 +1567,7 @@ impl ShipDeckApp {
         self.left_rail_state.expand_series(series_id);
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step2Checks);
@@ -1599,7 +1599,7 @@ impl ShipDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(target_step);
@@ -1859,7 +1859,7 @@ impl ShipDeckApp {
                 })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-            self.wizard_state.new_extra_check.clear();
+            self.wizard_state.checks.draft.clear();
             self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
@@ -1942,7 +1942,7 @@ impl ShipDeckApp {
                         })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
                     self.return_wizard_step = None;
 
@@ -2130,7 +2130,7 @@ impl ShipDeckApp {
                 })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-            self.wizard_state.new_extra_check.clear();
+            self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
@@ -2677,7 +2677,7 @@ impl ShipDeckApp {
                         step2_lock_reason(
                             m,
                             &self.data.playbooks,
-                            &self.wizard_state.new_extra_check,
+                            &self.wizard_state.checks.draft,
                         )
                     });
                 if already_on_step3 || lock_reason.is_none() {

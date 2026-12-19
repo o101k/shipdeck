@@ -220,9 +220,7 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_playbooks() {
     harness.state_mut().main_view = MainView::Repos;
     harness.run();
     assert!(harness.query_by_label("Verification Guidance").is_some());
-    harness.get_by_label("Edit all").click();
-    harness.run();
-    assert!(harness.query_by_label("All verification checks").is_some());
+    assert!(harness.query_by_label("Add verification check").is_some());
 }
 
 #[test]
@@ -306,7 +304,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
         harness.state().data.missions[0].extra_checks,
         vec!["Second check", "First check"]
     );
-    assert_eq!(harness.state().wizard_state.editing_extra_check_idx, Some(1));
+    assert_eq!(harness.state().wizard_state.checks.editing, Some(1));
     harness.get_by_label("Remove item 1").click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
@@ -2214,26 +2212,27 @@ fn verification_requires_approval_and_supports_inline_changes() {
             .contains("Run tests with Redis.")
     );
 
-    click(&mut harness, "Edit");
+    click(&mut harness, "Edit item 1");
+    click(&mut harness, "Edit Item 1");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.run();
     harness.input_mut().events.push(egui::Event::Text(
         "Run integration tests with Redis.".into(),
     ));
     harness.run();
-    click(&mut harness, "Save");
+    click(&mut harness, "Save item edit");
     assert_eq!(
         harness.state().data.repos[0].verification_notes,
         "- Run integration tests with Redis."
     );
-    click(&mut harness, "Remove");
+    click(&mut harness, "Remove item 1");
     assert!(harness.state().data.repos[0].verification_notes.is_empty());
     click(&mut harness, "Undo");
     assert_eq!(
         harness.state().data.repos[0].verification_notes,
         "- Run integration tests with Redis."
     );
-    click(&mut harness, "+ Add");
+    click(&mut harness, "Add verification check");
     harness
         .input_mut()
         .events
@@ -2351,4 +2350,52 @@ fn stale_and_already_saved_suggestions_cannot_change_the_checks() {
         harness.state().data.repos[0].verification_notes,
         "- Run lint"
     );
+}
+
+#[test]
+fn repo_and_prompt_share_sortable_checks_without_changing_task_requirements() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks.push("Task only".into());
+    data.repos[0].verification_notes = "- Run lint".into();
+    let mut harness = harness_with_data(&temp, data, MainView::Repos);
+    harness.run();
+    assert!(harness.query_by_label("+ Run tests").is_none());
+    assert!(harness.query_by_label("Edit all").is_none());
+    harness.get_by_label("Add verification check").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Test checkout".into()));
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    let first = harness
+        .get_by_label("Drag to reorder item 1")
+        .rect()
+        .center();
+    let second = harness.get_by_label("Drag to reorder item 2").rect();
+    drag_pointer(
+        &mut harness,
+        first,
+        egui::pos2(second.center().x, second.bottom() + 14.0),
+    );
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Test checkout\n- Run lint"
+    );
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    harness.run();
+    assert!(harness.query_by_label("Add verification check").is_some());
+    assert!(harness.query_by_label("Copy all checks").is_some());
+    harness.get_by_label("Remove item 2").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Remove item 2").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Test checkout"
+    );
+    assert_eq!(harness.state().data.missions[0].extra_checks, ["Task only"]);
 }

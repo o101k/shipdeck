@@ -1,3 +1,4 @@
+pub mod check_list;
 pub mod command_palette;
 pub mod confirm_modal;
 pub mod find_in_page;
