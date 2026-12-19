@@ -29,6 +29,7 @@ pub struct RepoProfile {
     pub remote_url: String,
     pub default_base_branch: String,
     pub tech_stack: Vec<String>,
+    /// Retained for round-tripping older profiles only.
     pub conventions: String,
     pub architecture_notes: String,
     pub sensitive_paths: Vec<String>,

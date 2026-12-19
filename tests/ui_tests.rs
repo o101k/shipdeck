@@ -8,7 +8,7 @@ use uuid::Uuid;
 use shipdeck::app::{ActiveApp, MainView};
 use shipdeck::model::{
     AgentReport, CarriedNote, Mission, MissionMode, MissionStatus, Playbook, RepoProfile,
-    ReportFinding, ReportVerdict, is_mission_group_done_in,
+    ReportFinding, ReportVerdict, VerificationSuggestion, is_mission_group_done_in,
 };
 use shipdeck::storage::{AppData, StorageManager};
 use shipdeck::ui::find_in_page::MatchRegion;
@@ -220,6 +220,9 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_playbooks() {
     harness.state_mut().main_view = MainView::Repos;
     harness.run();
     assert!(harness.query_by_label("Verification Guidance").is_some());
+    assert!(harness.query_by_label("Guidelines").is_none());
+    assert!(harness.query_by_label("Project Guidelines").is_none());
+    assert!(harness.query_by_label("Add verification check").is_some());
 }
 
 #[test]
@@ -303,7 +306,7 @@ fn step2_extra_checks_edit_reorder_and_confirm_delete_modal() {
         harness.state().data.missions[0].extra_checks,
         vec!["Second check", "First check"]
     );
-    assert_eq!(harness.state().wizard_state.editing_extra_check_idx, Some(1));
+    assert_eq!(harness.state().wizard_state.checks.editing, Some(1));
     harness.get_by_label("Remove item 1").click();
     harness.run();
     assert!(harness.state().confirm_modal.is_open());
@@ -643,7 +646,7 @@ fn optional_labels_and_step2_next_lock_in_normal_and_fast_modes() {
 }
 
 #[test]
-fn playbooks_guardrails_fresh_review_report_and_repo_lesson_flow() {
+fn playbooks_guardrails_fresh_review_and_report_flow() {
     let temp = TempDir::new();
     let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
@@ -2159,4 +2162,390 @@ fn marking_all_passes_done_individually_does_not_mark_mission_done() {
         &harness.state().data.missions,
         series_id
     ));
+}
+
+#[test]
+fn verification_requires_approval_and_supports_inline_changes() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].has_agents_md = true;
+    data.missions[0].include_report_instructions = true;
+    data.missions[0].reports.push(AgentReport {
+        agent: "Reviewer".into(),
+        summary: "Verified tests".into(),
+        suggested_verifications: vec![VerificationSuggestion {
+            check: "Run tests with Redis.".into(),
+            replaces: None,
+        }],
+        ..Default::default()
+    });
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    let prompt = harness.state().compiled_selected().unwrap().mission_md;
+    assert!(prompt.contains("[[suggested_verifications]]"));
+    assert!(!prompt.contains("Run tests with Redis."));
+    assert!(harness.state().data.repos[0].verification_notes.is_empty());
+
+    fn click(harness: &mut Harness<'_, ShipDeckApp>, label: &str) {
+        harness.get_by_label(label).scroll_to_me();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+
+    click(&mut harness, "Add check");
+    assert!(
+        harness.state().data.missions[0].reports[0]
+            .suggested_verifications
+            .is_empty()
+    );
+    let saved = harness.state().compiled_selected().unwrap().mission_md;
+    assert_eq!(saved.matches("Run tests with Redis.").count(), 1);
+    assert!(
+        saved
+            .split_once("## Verification\n")
+            .unwrap()
+            .1
+            .contains("Run tests with Redis.")
+    );
+    assert!(saved.contains("Use your judgment"));
+    assert!(
+        shipdeck::compiler::render_agents_md(&harness.state().data.repos[0])
+            .contains("Run tests with Redis.")
+    );
+
+    click(&mut harness, "Edit item 1");
+    click(&mut harness, "Edit Item 1");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text(
+        "Run integration tests with Redis.".into(),
+    ));
+    harness.run();
+    click(&mut harness, "Save item edit");
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Run integration tests with Redis."
+    );
+    click(&mut harness, "Remove item 1");
+    assert!(harness.state().data.repos[0].verification_notes.is_empty());
+    click(&mut harness, "Undo");
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Run integration tests with Redis."
+    );
+    click(&mut harness, "Add verification check");
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Run pnpm lint.".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Run integration tests with Redis.\n- Run pnpm lint."
+    );
+}
+
+#[test]
+fn verification_dismiss_leaves_inline_and_shared_repos_untouched() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let mission = &mut data.missions[0];
+    mission.mode = MissionMode::Fast;
+    mission.inline_repo = Some(RepoProfile {
+        name: "Inline repo".into(),
+        ..Default::default()
+    });
+    mission.reports.push(AgentReport {
+        agent: "Reviewer".into(),
+        summary: "Verified tests".into(),
+        suggested_verifications: vec![VerificationSuggestion {
+            check: "Run smoke tests.".into(),
+            replaces: None,
+        }],
+        ..Default::default()
+    });
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    harness.get_by_label("Dismiss").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Dismiss").click();
+    harness.run();
+    let data = &harness.state().data;
+    assert!(data.missions[0].reports[0].suggested_verifications.is_empty());
+    assert!(
+        data.missions[0]
+            .inline_repo
+            .as_ref()
+            .unwrap()
+            .verification_notes
+            .is_empty()
+    );
+    assert!(data.repos[0].verification_notes.is_empty());
+}
+
+#[test]
+fn update_suggestion_needs_approval_and_only_replaces_the_matching_check() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let notes = "Run tests; Build check\n- Verify migrations";
+    data.repos[0].verification_notes = notes.into();
+    for check in ["Run cargo test --locked", "  run cargo test --locked. "] {
+        data.missions[0].reports.push(AgentReport {
+            agent: "Reviewer".into(),
+            suggested_verifications: vec![VerificationSuggestion {
+                check: check.into(),
+                replaces: Some("Run tests".into()),
+            }],
+            ..Default::default()
+        });
+    }
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    assert_eq!(harness.state().data.repos[0].verification_notes, notes);
+    harness.get_by_label("Update check").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Update check").click();
+    harness.run();
+    let data = &harness.state().data;
+    assert_eq!(
+        data.repos[0].verification_notes,
+        "run cargo test --locked.\nBuild check\n- Verify migrations"
+    );
+    assert!(
+        data.missions[0]
+            .reports
+            .iter()
+            .all(|r| r.suggested_verifications.is_empty())
+    );
+    assert!(harness.query_by_label("Update check").is_none());
+}
+
+#[test]
+fn stale_and_already_saved_suggestions_cannot_change_the_checks() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].verification_notes = "- Run lint".into();
+    for (check, old) in [("Run tests", Some("Run old tests")), ("Run   LINT.", None)] {
+        data.missions[0].reports.push(AgentReport {
+            suggested_verifications: vec![VerificationSuggestion {
+                check: check.into(),
+                replaces: old.map(str::to_owned),
+            }],
+            ..Default::default()
+        });
+    }
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    harness.run();
+    assert!(harness.query_by_label("Add check").is_none());
+    harness.get_by_label("Update check").scroll_to_me();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Update check")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Run lint"
+    );
+}
+
+#[test]
+fn repo_and_prompt_share_sortable_checks_without_changing_task_requirements() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks.push("Task only".into());
+    data.repos[0].verification_notes = "- Run lint".into();
+    let mut harness = harness_with_data(&temp, data, MainView::Repos);
+    harness.run();
+    assert!(harness.query_by_label("+ Run tests").is_none());
+    assert!(harness.query_by_label("Edit all").is_none());
+    harness.get_by_label("Add verification check").click();
+    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("Test checkout".into()));
+    harness.run();
+    harness.get_by_label("Add").click();
+    harness.run();
+    let first = harness
+        .get_by_label("Drag to reorder item 1")
+        .rect()
+        .center();
+    let second = harness.get_by_label("Drag to reorder item 2").rect();
+    drag_pointer(
+        &mut harness,
+        first,
+        egui::pos2(second.center().x, second.bottom() + 14.0),
+    );
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Test checkout\n- Run lint"
+    );
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    harness.run();
+    assert!(harness.query_by_label("Copy all checks").is_none());
+    harness.get_by_label("Saved repo checks (2)").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Saved repo checks (2)").click();
+    harness.run();
+    assert!(harness.query_by_label("Add verification check").is_some());
+    assert!(harness.query_by_label("Copy all checks").is_some());
+    harness.get_by_label("Remove item 2").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Remove item 2").click();
+    harness.run();
+    assert_eq!(
+        harness.state().data.repos[0].verification_notes,
+        "- Test checkout"
+    );
+    assert_eq!(harness.state().data.missions[0].extra_checks, ["Task only"]);
+}
+
+#[test]
+fn review_multiple_suggestions_in_one_report_independently() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].verification_notes = "- Run tests".into();
+    let (_, report) = shipdeck::report_cli::parse_inbox_report_toml(
+        r#"
+task_id = "sample"
+summary = "Checked checkout and lint"
+
+[[suggested_verifications]]
+check = "Verify both themes"
+
+[[suggested_verifications]]
+check = "Run checkout tests with Redis"
+replaces = "Run tests"
+
+[[suggested_verifications]]
+check = "Run lint"
+
+[[findings]]
+title = "Existing issue"
+severity = "minor"
+"#,
+    )
+    .unwrap();
+    assert_eq!(report.suggested_verifications.len(), 3);
+    assert_eq!(report.findings.len(), 1);
+    data.missions[0].reports.push(report);
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert_eq!(h.query_all_by_label("Add check").count(), 2);
+    h.get_by_label("Update check").scroll_to_me();
+    h.run();
+    h.get_by_label("Update check").click();
+    h.run();
+    assert_eq!(
+        h.state().data.repos[0].verification_notes,
+        "- Run checkout tests with Redis"
+    );
+    assert_eq!(
+        h.state().data.missions[0].reports[0]
+            .suggested_verifications
+            .len(),
+        2
+    );
+    h.query_all_by_label("Dismiss")
+        .next()
+        .unwrap()
+        .scroll_to_me();
+    h.run();
+    h.query_all_by_label("Dismiss").next().unwrap().click();
+    h.run();
+    h.get_by_label("Add check").scroll_to_me();
+    h.run();
+    h.get_by_label("Add check").click();
+    h.run();
+    assert_eq!(
+        h.state().data.repos[0].verification_notes,
+        "- Run checkout tests with Redis\n- Run lint"
+    );
+    assert!(
+        h.state().data.missions[0].reports[0]
+            .suggested_verifications
+            .is_empty()
+    );
+}
+
+#[test]
+fn prompt_groups_pending_suggestions_by_pass_and_keeps_saved_checks_separate() {
+    fn report(checks: &[&str]) -> AgentReport {
+        AgentReport {
+            agent: "Reviewer".into(),
+            suggested_verifications: checks
+                .iter()
+                .map(|check| VerificationSuggestion {
+                    check: check.to_string(),
+                    replaces: None,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].verification_notes = "- Already saved".into();
+    let mut first = data.missions.remove(0);
+    first.reports.push(report(&[
+        "First suggestion",
+        "Second suggestion",
+        "Already saved",
+        "Current suggestion",
+    ]));
+    let mut second = first.create_next_pass(2, first.id);
+    second
+        .reports
+        .push(report(&["Second suggestion"]));
+    let mut third = second.create_next_pass(3, first.id);
+    third.reports.push(report(&["Current suggestion"]));
+    let mut future = third.create_next_pass(4, first.id);
+    future.reports.push(report(&["Later suggestion"]));
+    let mut unrelated = first.clone();
+    unrelated.id = Uuid::new_v4();
+    unrelated.reports = vec![report(&["Unrelated suggestion"])];
+    data.settings.selected_mission_id = Some(third.id);
+    data.missions = vec![third, first, future, unrelated, second];
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert!(h.query_by_label("Saved repo checks (1)").is_some());
+    assert!(h.query_by_label("Copy all checks").is_none());
+    assert_eq!(h.query_all_by_label("Add check").count(), 1);
+    h.get_by_label("Suggestions from previous passes (2)")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Suggestions from previous passes (2)")
+        .click();
+    h.run();
+    assert_eq!(h.query_all_by_label("Add check").count(), 3);
+    assert!(h.query_by_label("From pass 2").is_some());
+    assert!(h.query_by_label("From pass 1").is_some());
+    h.query_all_by_label("Add check")
+        .last()
+        .unwrap()
+        .scroll_to_me();
+    h.run();
+    h.query_all_by_label("Add check").last().unwrap().click();
+    h.run();
+    assert!(
+        h.query_by_label("Suggestions from previous passes (1)")
+            .is_some()
+    );
+    assert!(h.query_by_label("Saved repo checks (2)").is_some());
+    let data = &h.state().data;
+    assert!(
+        data.repos[0]
+            .verification_notes
+            .contains("First suggestion")
+    );
+    assert_eq!(data.missions[0].reports[0].suggested_verifications.len(), 1);
+    assert_eq!(data.missions[1].reports[0].suggested_verifications.len(), 3);
+    assert_eq!(data.missions[4].reports[0].suggested_verifications.len(), 1);
 }

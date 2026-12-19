@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::model::{
     AgentReport, FindingSeverity, Mission, MissionStatus, ReportFinding, ReportVerdict,
+    VerificationSuggestion,
 };
 use crate::storage::StorageManager;
 
@@ -21,6 +22,12 @@ pub struct InboxReportPayload {
     pub agent: String,
     pub verdict: String,
     pub summary: String,
+    #[serde(
+        default,
+        alias = "suggested_verification",
+        deserialize_with = "crate::model::mission::read_suggestions"
+    )]
+    pub suggested_verifications: Vec<VerificationSuggestion>,
     pub findings: Vec<InboxFindingPayload>,
 }
 
@@ -89,6 +96,10 @@ pub fn parse_inbox_report_toml(raw: &str) -> Result<(String, AgentReport), Strin
             payload.agent.trim().to_string()
         },
         verdict,
+        suggested_verifications: payload.suggested_verifications.into_iter().filter(|s| {
+            let single_line = |text: &str| !text.trim().is_empty() && !text.contains(['\r', '\n']);
+            single_line(&s.check) && s.replaces.as_deref().is_none_or(single_line)
+        }).collect(),
         summary: payload.summary.trim().to_string(),
         findings,
     };
@@ -322,6 +333,7 @@ pub fn run_report_command(storage: &StorageManager, args: &[String]) -> Result<S
                     agent.trim().to_string()
                 },
                 verdict,
+                suggested_verifications: Vec::new(),
                 summary: summary.trim().to_string(),
                 findings: Vec::new(),
             },

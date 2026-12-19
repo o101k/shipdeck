@@ -8,7 +8,7 @@ pub mod repo;
 
 pub use mission::{
     AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
-    FocusChip, Mission, MissionMode, OpenTarget, OpenTargetKind, ReportFinding, ReportVerdict,
+    FocusChip, Mission, MissionMode, OpenTarget, OpenTargetKind, ReportFinding, ReportVerdict, VerificationSuggestion,
     default_open_targets, is_mission_group_done, is_mission_group_done_in,
     is_mission_group_snoozed_at,
 };

@@ -435,6 +435,7 @@ fn repo_and_playbook_harness_exports_are_lean() {
     assert!(agents.contains("Sensitive Paths"));
     assert!(agents.contains("Environment Constraints"));
     assert!(agents.contains("Verification Guidance"));
+    assert!(!agents.contains(&repo.conventions));
     assert!(!agents.contains("Subagent"));
     assert!(!agents.contains("Model Policy"));
 
@@ -567,13 +568,16 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     fs::write(
         &inbox,
         format!(
-            "mission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"request_changes\"\nsummary = \"One confirmed defect\"\n\n[[findings]]\nseverity = \"major\"\ntitle = \"Inline line number\"\nfile = \"src/input.rs:42\"\ndetails = \"Parsed from file:line.\"\n",
+            "mission_id = \"{}\"\nagent = \"Agent\"\nverdict = \"request_changes\"\nsummary = \"One confirmed defect\"\nsuggested_verification = {{ check = \"Run integration tests with Redis.\", replaces = \"Run tests\" }}\n\n[[findings]]\nseverity = \"major\"\ntitle = \"Inline line number\"\nfile = \"src/input.rs:42\"\ndetails = \"Parsed from file:line.\"\n",
             mission.id
         ),
     )
     .expect("write report inbox item");
     assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
     assert!(!inbox.exists());
+    let suggestion = &missions[0].reports[0].suggested_verifications[0];
+    assert_eq!(suggestion.check, "Run integration tests with Redis.");
+    assert_eq!(suggestion.replaces.as_deref(), Some("Run tests"));
     assert_eq!(missions[0].reports.len(), 1);
     assert_eq!(
         missions[0].reports[0].findings[0].file.as_deref(),
@@ -704,8 +708,8 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         Timestamp::now(),
     );
 
-    assert!(compiled.mission_md.contains("Follow ShipDeck conventions."));
-    assert!(compiled.mission_md.contains("Keep changes minimal."));
+    assert!(!compiled.mission_md.contains("Follow ShipDeck conventions."));
+    assert!(!compiled.mission_md.contains("Keep changes minimal."));
     assert!(compiled.mission_md.contains("Architecture for ShipDeck:"));
     assert!(compiled.mission_md.contains("cargo build --locked"));
     assert!(compiled.mission_md.contains("Run the documented checks."));

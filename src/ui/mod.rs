@@ -1,3 +1,4 @@
+pub mod check_list;
 pub mod command_palette;
 pub mod confirm_modal;
 pub mod find_in_page;
@@ -8,6 +9,7 @@ pub mod motion;
 pub mod new_pr_modal;
 pub mod particles;
 pub mod ports_config;
+mod verification;
 pub mod rich_editor;
 pub mod simple_repos;
 pub mod simple_playbooks;

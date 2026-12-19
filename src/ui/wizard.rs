@@ -30,13 +30,10 @@ use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::icon::UiIcon;
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, anim_bool, anim_color, anim_rect, animated_disclosure,
-    entrance_progress, paint_pulsing_status_dot, transition_progress, with_slide_fade,
+    paint_pulsing_status_dot, transition_progress, with_slide_fade,
 };
-use super::rich_editor::{
-    RichEditorConfig, is_multiline_or_block_markdown, render_rich_markdown, rich_text_editor,
-    starts_with_structured_block,
-};
-use super::sortable_list::{SortableList, apply_reorder, remap_index_after_reorder};
+use super::rich_editor::{RichEditorConfig, render_rich_markdown, rich_text_editor};
+use super::sortable_list::apply_reorder;
 use super::theme::{ThemeTokens, blend_color, color_with_alpha};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, badge_pill, claim_focus_slot,
@@ -139,9 +136,8 @@ pub struct WizardState {
     pub add_repo_open: bool,
     pub new_repo_name: String,
     pub new_repo_guidance: String,
-    pub new_extra_check: String,
-    pub editing_extra_check_idx: Option<usize>,
-    pub editing_extra_check_buf: String,
+    pub checks: super::check_list::CheckList,
+    pub new_repo_checks: super::verification::VerificationEditor,
     pub editing_carried_check_idx: Option<usize>,
     pub editing_carried_check_buf: String,
     pub add_report_open: bool,
@@ -149,8 +145,7 @@ pub struct WizardState {
     pub draft_report_verdict: ReportVerdict,
     pub draft_report_summary: String,
     pub draft_report_finding: String,
-    pub save_lesson_open: bool,
-    pub lesson_draft: String,
+    pub verification: super::verification::VerificationEditor,
     pub attached_repo_path_buf: String,
     attached_repo_buf_mission: Option<Uuid>,
     attached_git_cache_key: Option<(Uuid, PathBuf)>,
@@ -180,8 +175,6 @@ pub struct WizardState {
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
-    extra_check_add_gen: u64,
-    last_added_check_idx: Option<usize>,
 }
 
 impl WizardState {
@@ -686,22 +679,9 @@ impl WizardState {
     }
 
     pub fn reset_step2_editors(&mut self) {
-        self.editing_extra_check_idx = None;
-        self.editing_extra_check_buf.clear();
+        self.checks.cancel_edit();
         self.editing_carried_check_idx = None;
         self.editing_carried_check_buf.clear();
-    }
-
-    pub fn on_extra_check_removed(&mut self, removed_idx: usize) {
-        self.last_added_check_idx = None;
-        if let Some(edit_idx) = self.editing_extra_check_idx {
-            if edit_idx == removed_idx {
-                self.editing_extra_check_idx = None;
-                self.editing_extra_check_buf.clear();
-            } else if edit_idx > removed_idx {
-                self.editing_extra_check_idx = Some(edit_idx - 1);
-            }
-        }
     }
 
     pub fn on_carried_check_removed(&mut self, removed_idx: usize) {
@@ -731,7 +711,6 @@ pub struct WizardActions {
     pub create_new_playbook: bool,
     pub edit_playbook: Option<Uuid>,
     pub create_fix_pass_from_report: Option<(Uuid, Uuid)>,
-    pub save_repo_lesson: Option<(Uuid, String)>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -752,7 +731,6 @@ impl WizardActions {
             create_new_playbook: false,
             edit_playbook: None,
             create_fix_pass_from_report: None,
-            save_repo_lesson: None,
             request_delete: None,
         }
     }
@@ -894,7 +872,7 @@ pub fn render_wizard(
     let step3_lock_reason = step2_lock_reason(
         &data.missions[m_idx],
         &data.playbooks,
-        &state.new_extra_check,
+        &state.checks.draft,
     );
 
     state.open_in_menu_opened_this_frame = false;
@@ -1930,49 +1908,12 @@ fn render_step1_repo(
                     claim_focus_slot(ui, &name_resp, FOCUS_SLOT_ADD_REPO_NAME);
 
                     ui.add_space(8.0);
-                    optional_field_label(ui, tokens, "Verification & Notes", 12.0, true);
-                    ui.add_space(4.0);
-                    rich_text_editor(
+                    state.new_repo_checks.list(
                         ui,
                         tokens,
-                        "wizard_new_repo_guidance",
+                        egui::Id::unique("new_repo_checks"),
                         &mut state.new_repo_guidance,
-                        RichEditorConfig::new("Tests, lint, conventions...", 4)
-                            .with_accessible_label("New Repo Verification Guidance"),
                     );
-
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                        for label in [
-                            "+ Run tests",
-                            "+ Lint & types",
-                            "+ Build check",
-                            "+ Verify migrations",
-                        ] {
-                            let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                            let has_phrase = state
-                                .new_repo_guidance
-                                .to_lowercase()
-                                .contains(&phrase.to_lowercase());
-                            if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
-                                && !has_phrase
-                            {
-                                let trimmed = state
-                                    .new_repo_guidance
-                                    .trim()
-                                    .trim_end_matches(';')
-                                    .trim_end();
-                                if trimmed.is_empty() {
-                                    state.new_repo_guidance = phrase.to_string();
-                                } else if is_multiline_or_block_markdown(trimmed) {
-                                    state.new_repo_guidance = format!("{trimmed}\n- {phrase}");
-                                } else {
-                                    state.new_repo_guidance = format!("{trimmed}; {phrase}");
-                                }
-                            }
-                        }
-                    });
 
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1998,6 +1939,7 @@ fn render_step1_repo(
                             let id = Uuid::new_v4();
                             let name = state.new_repo_name.trim().to_string();
                             let slug = slugify_simple(&name);
+                            state.new_repo_checks.commit_draft(&mut state.new_repo_guidance);
                             data.repos.push(RepoProfile {
                                 id,
                                 name: name.clone(),
@@ -2012,6 +1954,7 @@ fn render_step1_repo(
                             mission.repo_id = Some(id);
                             state.new_repo_name.clear();
                             state.new_repo_guidance.clear();
+                            state.new_repo_checks = Default::default();
                             state.add_repo_open = false;
                             actions.dirty = true;
                             actions.toast = Some((format!("Saved '{name}'"), tokens.accent_mint));
@@ -2193,54 +2136,9 @@ fn render_step1_fast_repo(
             });
 
             ui.add_space(12.0);
-            optional_field_label(ui, tokens, "Context & Verification", 12.0, true);
-            ui.add_space(4.0);
-            if rich_text_editor(
-                ui,
-                tokens,
-                ("wizard_fast_repo_guidance", mission_id),
-                &mut repo.verification_notes,
-                RichEditorConfig::new("Tests, lint, key conventions...", 4)
-                    .with_accessible_label("Fast Repo Verification Guidance"),
-            )
-            .changed
-            {
-                actions.dirty = true;
-            }
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for label in [
-                    "+ Run tests",
-                    "+ Lint & types",
-                    "+ Build check",
-                    "+ Verify migrations",
-                ] {
-                    let phrase = label.strip_prefix("+ ").unwrap_or(label);
-                    let has_phrase = repo
-                        .verification_notes
-                        .to_lowercase()
-                        .contains(&phrase.to_lowercase());
-                    if pill_chip(ui, tokens, label, has_phrase, tokens.accent_mint).clicked()
-                        && !has_phrase
-                    {
-                        let trimmed = repo
-                            .verification_notes
-                            .trim()
-                            .trim_end_matches(';')
-                            .trim_end();
-                        if trimmed.is_empty() {
-                            repo.verification_notes = phrase.to_string();
-                        } else if is_multiline_or_block_markdown(trimmed) {
-                            repo.verification_notes = format!("{trimmed}\n- {phrase}");
-                        } else {
-                            repo.verification_notes = format!("{trimmed}; {phrase}");
-                        }
-                        actions.dirty = true;
-                    }
-                }
-            });
+            actions.dirty |= state.verification.show(
+                ui, tokens, repo, &mut [], Some((mission_id, true)),
+            );
         }
 
         ui.add_space(12.0);
@@ -3448,17 +3346,7 @@ fn render_step2_checks(
         );
         ui.add_space(12.0);
 
-        render_extra_checks_section(
-            ui,
-            tokens,
-            mission,
-            state,
-            actions,
-            "Requirements & Checks",
-            "Add a concrete outcome or verification criterion.",
-            true,
-            false,
-        );
+        render_extra_checks_section(ui, tokens, mission, state, actions);
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
 
@@ -3570,7 +3458,7 @@ fn render_step2_checks(
         }
 
         ui.add_space(12.0);
-        let lock_reason = step2_lock_reason(mission, playbooks, &state.new_extra_check);
+        let lock_reason = step2_lock_reason(mission, playbooks, &state.checks.draft);
         let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
@@ -3640,21 +3528,11 @@ fn render_step2_fast_checks(
                 .color(tokens.text_muted),
         );
         ui.add_space(12.0);
-        render_extra_checks_section(
-            ui,
-            tokens,
-            mission,
-            state,
-            actions,
-            "Requirements & Checks",
-            "Add a concrete outcome or verification criterion.",
-            true,
-            false,
-        );
+        render_extra_checks_section(ui, tokens, mission, state, actions);
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
         ui.add_space(12.0);
-        let lock_reason = step2_lock_reason(mission, playbooks, &state.new_extra_check);
+        let lock_reason = step2_lock_reason(mission, playbooks, &state.checks.draft);
         let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
@@ -3697,408 +3575,49 @@ fn render_step2_fast_checks(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_extra_checks_section(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     mission: &mut Mission,
     state: &mut WizardState,
     actions: &mut WizardActions,
-    heading: &str,
-    hint_text: &str,
-    claim_entry_focus: bool,
-    is_optional: bool,
 ) {
-    ui.horizontal(|ui| {
-        if is_optional {
-            optional_field_label(ui, tokens, heading, 12.5, true);
-        } else {
-            ui.label(
-                RichText::new(heading)
-                    .size(12.5)
-                    .strong()
-                    .color(tokens.text_secondary),
-            );
-        }
-        if !mission.extra_checks.is_empty() {
-            right_aligned_horizontal(ui, ("wizard_extra_checks_hdr_copy", mission.id), |ui| {
-                if ui
-                    .add(
-                        StyledButton::new(tokens, "Copy all", ButtonTone::Ghost)
-                            .font_size(10.5)
-                            .text_color(tokens.text_muted)
-                            .selected_accent(tokens.accent_primary)
-                            .corner_radius(6)
-                            .padding(egui::vec2(6.0, 2.0))
-                            .accessible_label("Copy all requirements"),
-                    )
-                    .on_hover_text("Copy all requirements from this pass")
-                    .clicked()
-                {
-                    let joined = mission
-                        .extra_checks
-                        .iter()
-                        .map(|c| format!("- {}", c.trim()))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    actions.copy_text = Some(joined);
-                    actions.toast = Some(("Copied requirements".to_string(), tokens.accent_sky));
-                }
-            });
-        }
-    });
-    ui.add_space(5.0);
-
-    if state
-        .editing_extra_check_idx
-        .is_some_and(|i| i >= mission.extra_checks.len())
-    {
-        state.editing_extra_check_idx = None;
-        state.editing_extra_check_buf.clear();
-    }
-    if state.editing_extra_check_idx.is_some() && consume_escape_in_workspace(ui) {
-        state.editing_extra_check_idx = None;
-        state.editing_extra_check_buf.clear();
-    }
-
-    let total_checks = mission.extra_checks.len();
-    let mut sortable = SortableList::begin(ui, ("wizard_extra_checks", mission.id), total_checks);
-    let mut start_edit_idx: Option<usize> = None;
-    let mut save_edit: Option<(usize, String)> = None;
-    let mut cancel_edit = false;
-
-    for (idx, check) in mission.extra_checks.iter().enumerate() {
-        let is_editing = state.editing_extra_check_idx == Some(idx);
-        let enter_t = if state.last_added_check_idx == Some(idx) {
-            entrance_progress(
-                ui.ctx(),
-                egui::Id::unique(("wizard_extra_check_enter", state.extra_check_add_gen)),
-                DURATION_MEDIUM,
-            )
-        } else {
-            1.0
-        };
-        let mut item_rect = None;
-        with_slide_fade(ui, enter_t, egui::vec2(0.0, 8.0), |ui| {
-            let frame_resp = Frame::new()
-                .fill(tokens.bg_surface_elevated)
-                .stroke(Stroke::new(
-                    if is_editing { 1.4 } else { 1.0 },
-                    if is_editing {
-                        tokens.accent_primary
-                    } else {
-                        tokens.border_subtle
-                    },
-                ))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    if is_editing {
-                        ui.horizontal(|ui| {
-                            sortable.drag_handle(
-                                ui,
-                                tokens,
-                                idx,
-                                &format!("Drag to reorder item {}", idx + 1),
-                            );
-                            ui.label(
-                                RichText::new(format!("Edit #{}", idx + 1))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(tokens.accent_primary),
-                            );
-                            right_aligned_horizontal(
-                                ui,
-                                ("wizard_extra_check_edit_hdr_actions", mission.id, idx),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                    let del_resp = ui
-                                        .add(
-                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                                .font_size(12.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_coral)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(22.0, 22.0))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Remove item {}",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Delete");
-                                    if del_resp.clicked() {
-                                        actions.request_delete = Some(
-                                            DeleteRequest::new(
-                                                DeleteTarget::ExtraCheck {
-                                                    mission_id: mission.id,
-                                                    index: idx,
-                                                },
-                                                "Delete item?",
-                                                check,
-                                                "Permanently removes this item.",
-                                            )
-                                            .with_restore_focus(del_resp.id),
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(5.0);
-                        let edit_acc_label = format!("Edit Item {}", idx + 1);
-                        let edit_resp = rich_text_editor(
-                            ui,
-                            tokens,
-                            ("wizard_edit_extra_check", mission.id),
-                            &mut state.editing_extra_check_buf,
-                            RichEditorConfig::new("Edit item...", 3)
-                                .with_accessible_label(&edit_acc_label)
-                                .with_submit_on_singleline_enter(true),
-                        );
-                        ui.add_space(6.0);
-                        let mut clicked_save = false;
-                        ui.horizontal(|ui| {
-                            right_aligned_horizontal(
-                                ui,
-                                ("wizard_edit_extra_check_footer", mission.id),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if ui
-                                        .add(
-                                            StyledButton::new(
-                                                tokens,
-                                                "Cancel",
-                                                ButtonTone::Secondary,
-                                            )
-                                            .font_size(11.5)
-                                            .corner_radius(6)
-                                            .padding(egui::vec2(10.0, 4.0))
-                                            .accessible_label("Cancel item edit"),
-                                        )
-                                        .clicked()
-                                    {
-                                        cancel_edit = true;
-                                    }
-                                    let can_save =
-                                        !state.editing_extra_check_buf.trim().is_empty();
-                                    clicked_save = ui
-                                        .add_enabled(
-                                            can_save,
-                                            StyledButton::new(
-                                                tokens,
-                                                "Save",
-                                                ButtonTone::Primary,
-                                            )
-                                            .font_size(11.5)
-                                            .strong()
-                                            .corner_radius(6)
-                                            .padding(egui::vec2(12.0, 4.0))
-                                            .accessible_label("Save item edit"),
-                                        )
-                                        .on_disabled_hover_text("Item cannot be empty")
-                                        .clicked();
-                                },
-                            );
-                        });
-                        if edit_resp.submitted || clicked_save {
-                            let updated = state.editing_extra_check_buf.trim().to_string();
-                            if !updated.is_empty() {
-                                save_edit = Some((idx, updated));
-                            }
-                        }
-                    } else {
-                        const ROW_LINE_H: f32 = 22.0;
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            sortable.drag_handle(
-                                ui,
-                                tokens,
-                                idx,
-                                &format!("Drag to reorder item {}", idx + 1),
-                            );
-                            if !starts_with_structured_block(check) {
-                                let (dot_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(6.0, ROW_LINE_H),
-                                    Sense::hover(),
-                                );
-                                ui.painter().circle_filled(
-                                    dot_rect.center(),
-                                    2.6,
-                                    tokens.accent_amber,
-                                );
-                            }
-                            let content_w = (ui.available_width() - 112.0).max(120.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(content_w, 0.0),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.set_min_width(content_w);
-                                    let text_line_h =
-                                        ui.text_style_height(&egui::TextStyle::Body);
-                                    let top_pad = ((ROW_LINE_H - text_line_h) * 0.5).max(0.0);
-                                    if top_pad > 0.0 {
-                                        ui.add_space(top_pad);
-                                    }
-                                    render_rich_markdown(ui, tokens, check);
-                                },
-                            );
-                            right_aligned_horizontal(
-                                ui,
-                                ("wizard_extra_check_row_actions", mission.id, idx),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                    if ui
-                                        .add(
-                                            StyledButton::new(tokens, "Copy", ButtonTone::Ghost)
-                                                .font_size(11.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_sky)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(38.0, ROW_LINE_H))
-                                                .padding(egui::vec2(6.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Copy item {}",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Copy")
-                                        .clicked()
-                                    {
-                                        actions.copy_text = Some(check.clone());
-                                        actions.toast =
-                                            Some(("Copied".to_string(), tokens.accent_sky));
-                                    }
-                                    if ui
-                                        .add(
-                                            StyledButton::new(tokens, "Edit", ButtonTone::Ghost)
-                                                .font_size(11.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_primary)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(38.0, ROW_LINE_H))
-                                                .padding(egui::vec2(6.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Edit item {}",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Edit")
-                                        .clicked()
-                                    {
-                                        start_edit_idx = Some(idx);
-                                    }
-                                    let del_resp = ui
-                                        .add(
-                                            StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                                .font_size(12.0)
-                                                .text_color(tokens.text_muted)
-                                                .selected_accent(tokens.accent_coral)
-                                                .corner_radius(6)
-                                                .min_size(egui::vec2(22.0, ROW_LINE_H))
-                                                .padding(egui::vec2(4.0, 2.0))
-                                                .accessible_label(format!(
-                                                    "Remove item {}",
-                                                    idx + 1
-                                                )),
-                                        )
-                                        .on_hover_text("Delete");
-                                    if del_resp.clicked() {
-                                        actions.request_delete = Some(
-                                            DeleteRequest::new(
-                                                DeleteTarget::ExtraCheck {
-                                                    mission_id: mission.id,
-                                                    index: idx,
-                                                },
-                                                "Delete item?",
-                                                check,
-                                                "Permanently removes this item.",
-                                            )
-                                            .with_restore_focus(del_resp.id),
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                    }
-                });
-            item_rect = Some(frame_resp.response.rect);
-        });
-        if let Some(rect) = item_rect {
-            sortable.register_item(ui, idx, rect, None);
-        }
-        ui.add_space(3.0);
-    }
-
-    let reorder_event = sortable.finish(ui, tokens);
-
-    if cancel_edit {
-        state.editing_extra_check_idx = None;
-        state.editing_extra_check_buf.clear();
-    } else if let Some((idx, updated)) = save_edit
-        && idx < mission.extra_checks.len()
-    {
-        mission.extra_checks[idx] = updated;
-        state.editing_extra_check_idx = None;
-        state.editing_extra_check_buf.clear();
-        actions.dirty = true;
-    }
-    if let Some(idx) = start_edit_idx
-        && idx < mission.extra_checks.len()
-    {
-        state.editing_extra_check_idx = Some(idx);
-        state.editing_extra_check_buf = mission.extra_checks[idx].clone();
-    }
-    if let Some(ev) = reorder_event
-        && apply_reorder(&mut mission.extra_checks, ev)
-    {
-        if let Some(edit_i) = state.editing_extra_check_idx {
-            state.editing_extra_check_idx = Some(remap_index_after_reorder(edit_i, ev));
-        }
-        state.last_added_check_idx = None;
-        actions.dirty = true;
-    }
-
-    let extra_resp = rich_text_editor(
+    use super::check_list::Change;
+    let result = state.checks.show(
         ui,
         tokens,
-        ("wizard_extra_check", mission.id),
-        &mut state.new_extra_check,
-        RichEditorConfig::new(hint_text, 3)
-            .with_accessible_label("Add Requirement or Check")
-            .with_submit_on_singleline_enter(true)
-            .with_claim_entry_focus(claim_entry_focus),
+        egui::Id::unique(("task_checks", mission.id)),
+        &mission.extra_checks,
+        super::check_list::Kind::Task,
     );
-
-    ui.add_space(5.0);
-    let mut clicked_add = false;
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can_add = !state.new_extra_check.trim().is_empty();
-            clicked_add = ui
-                .add_enabled(
-                    can_add,
-                    StyledButton::new(tokens, "Add", ButtonTone::Secondary)
-                        .font_size(12.0)
-                        .strong()
-                        .corner_radius(7)
-                        .min_size(egui::vec2(68.0, 28.0)),
+    if let Some(text) = result.copy {
+        actions.copy_text = Some(text);
+        actions.toast = Some(("Copied".into(), tokens.accent_sky));
+    }
+    let Some(change) = result.change else { return };
+    match change {
+        Change::Remove(index, focus) => {
+            actions.request_delete = Some(
+                DeleteRequest::new(
+                    DeleteTarget::ExtraCheck {
+                        mission_id: mission.id,
+                        index,
+                    },
+                    "Delete item?",
+                    &mission.extra_checks[index],
+                    "Permanently removes this item.",
                 )
-                .on_disabled_hover_text("Type a requirement or check first")
-                .clicked();
-        });
-    });
-
-    if extra_resp.submitted || clicked_add {
-        let text = state.new_extra_check.trim().to_string();
-        if !text.is_empty() {
-            mission.extra_checks.push(text);
-            state.extra_check_add_gen = state.extra_check_add_gen.wrapping_add(1);
-            state.last_added_check_idx = Some(mission.extra_checks.len() - 1);
-            state.new_extra_check.clear();
-            actions.dirty = true;
+                .with_restore_focus(focus),
+            );
+            return;
+        }
+        Change::Edit(index, text) => mission.extra_checks[index] = text,
+        Change::Add(text) => mission.extra_checks.push(text),
+        Change::Reorder(event) => {
+            apply_reorder(&mut mission.extra_checks, event);
         }
     }
+    actions.dirty = true;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4342,7 +3861,7 @@ fn render_step3_copy(
                         "Include report-back",
                     )
                     .on_hover_text(
-                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, outcome, findings, or blockers.",
+                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, findings and optional suggestions for reusable verification checks.",
                     );
                 enhance_checkbox_focus(ui, &report_cb, tokens);
                 if report_cb.changed() {
@@ -4354,7 +3873,6 @@ fn render_step3_copy(
 
     // Agent Reports card (shown when a mission has attached reports)
     let mission_id = data.missions[m_idx].id;
-    let has_repo_for_lesson = data.missions[m_idx].resolve_repo(&data.repos).is_some();
     if !data.missions[m_idx].reports.is_empty() {
         ui.add_space(10.0);
         let reports_t = transition_progress(
@@ -4376,7 +3894,7 @@ fn render_step3_copy(
 
     ui.add_space(10.0);
 
-    // Bottom Completion Card (with collapsible Log Report & Save Lesson tools so Mark Done stays above the fold)
+    // Bottom Completion Card (with actions first so Mark Done stays above the fold)
     let group_key = data.missions[m_idx].group_key();
     let is_done = is_mission_group_done_in(&data.missions, group_key);
     section_card(ui, tokens, |ui| {
@@ -4406,21 +3924,6 @@ fn render_step3_copy(
                 .clicked()
             {
                 state.add_report_open = !state.add_report_open;
-            }
-
-            if has_repo_for_lesson
-                && ui
-                    .add(
-                    StyledButton::new(tokens, "+ Save Repo Lesson", ButtonTone::Ghost)
-                            .disclosure_chevron(state.save_lesson_open)
-                            .font_size(11.5)
-                            .selected(state.save_lesson_open)
-                            .corner_radius(7)
-                            .padding(egui::vec2(8.0, 6.0)),
-                    )
-                    .clicked()
-            {
-                state.save_lesson_open = !state.save_lesson_open;
             }
 
             right_aligned_horizontal(ui, "wizard_step3_completion_actions", |ui| {
@@ -4471,48 +3974,34 @@ fn render_step3_copy(
             });
         });
 
-        if has_repo_for_lesson {
-            animated_disclosure(
-                ui,
-                ("wizard_save_lesson_disclosure", mission_id),
-                state.save_lesson_open,
-                |ui| {
-                    ui.add_space(10.0);
-                    let lesson_lbl =
-                        optional_field_label(ui, tokens, "Save Lesson to Repo", 11.5, false);
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let lesson_resp = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut state.lesson_draft)
-                                    .id_salt(("wizard_repo_lesson", mission_id))
-                                    .hint_text("Turn an agent mistake into a permanent repo rule...")
-                                    .desired_width((ui.available_width() - 96.0).max(180.0))
-                                    .margin(Margin::symmetric(8, 5)),
-                            )
-                            .labelled_by(lesson_lbl.id);
-                        enhance_standard_focus(ui, &lesson_resp, 6, tokens);
-                        let enter_lesson = lesson_resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let can_save = !state.lesson_draft.trim().is_empty();
-                        let save_clicked = ui
-                            .add_enabled(
-                                can_save,
-                                StyledButton::new(tokens, "Save Rule", ButtonTone::Secondary)
-                                    .font_size(11.5)
-                                    .corner_radius(7)
-                                    .min_size(egui::vec2(86.0, 28.0)),
-                            )
-                            .clicked();
-                        if (save_clicked || enter_lesson) && can_save {
-                            actions.save_repo_lesson =
-                                Some((mission_id, state.lesson_draft.trim().to_string()));
-                            state.lesson_draft.clear();
-                            state.save_lesson_open = false;
-                        }
-                    });
-                },
-            );
+        let (before, rest) = data.missions.split_at_mut(m_idx);
+        let (mission, after) = rest.split_first_mut().expect("selected task");
+        if let Some(id) = mission.resolve_repo(&data.repos).map(|repo| repo.id) {
+            let inline = mission.is_fast_mode();
+            let pass = mission.effective_pass_number();
+            let group = mission.group_key();
+            let mut passes = vec![(pass, mission.reports.as_mut_slice())];
+            for earlier in before.iter_mut().chain(after) {
+                if earlier.group_key() == group
+                    && earlier.effective_pass_number() < pass
+                    && earlier.is_fast_mode() == inline
+                    && (inline || earlier.repo_id == Some(id))
+                {
+                    passes.push((earlier.effective_pass_number(), earlier.reports.as_mut_slice()));
+                }
+            }
+            passes.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+            let repo = if inline {
+                mission.inline_repo.as_mut()
+            } else {
+                data.repos.iter_mut().find(|repo| repo.id == id)
+            };
+            if let Some(repo) = repo {
+                ui.separator();
+                actions.dirty |= state.verification.show(
+                    ui, tokens, repo, &mut passes, Some((mission_id, inline)),
+                );
+            }
         }
 
         render_log_report_body(ui, tokens, &mut data.missions[m_idx], state, actions);

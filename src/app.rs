@@ -676,64 +676,6 @@ impl ShipDeckApp {
                                         {
                                             request_form_entry_focus(&ctx);
                                         }
-                                        if let Some((mission_id, lesson)) =
-                                            w_actions.save_repo_lesson
-                                        {
-                                            let trimmed = lesson.trim();
-                                            if !trimmed.is_empty()
-                                                && let Some(m) = self
-                                                    .data
-                                                    .missions
-                                                    .iter_mut()
-                                                    .find(|m| m.id == mission_id)
-                                            {
-                                                let bullet = if trimmed.starts_with("- ") {
-                                                    trimmed.to_string()
-                                                } else {
-                                                    format!("- {trimmed}")
-                                                };
-                                                let updated_repo_name = if m.is_fast_mode() {
-                                                    if let Some(inline) = m.inline_repo.as_mut() {
-                                                        append_convention_line(
-                                                            &mut inline.conventions,
-                                                            &bullet,
-                                                        );
-                                                        Some(if inline.name.trim().is_empty() {
-                                                            "inline repo".to_string()
-                                                        } else {
-                                                            inline.name.trim().to_string()
-                                                        })
-                                                    } else {
-                                                        None
-                                                    }
-                                                } else if let Some(rid) = m.repo_id
-                                                    && let Some(repo) = self
-                                                        .data
-                                                        .repos
-                                                        .iter_mut()
-                                                        .find(|r| r.id == rid)
-                                                {
-                                                    append_convention_line(
-                                                        &mut repo.conventions,
-                                                        &bullet,
-                                                    );
-                                                    Some(if repo.name.trim().is_empty() {
-                                                        "repo".to_string()
-                                                    } else {
-                                                        repo.name.trim().to_string()
-                                                    })
-                                                } else {
-                                                    None
-                                                };
-                                                if let Some(rname) = updated_repo_name {
-                                                    self.dirty = true;
-                                                    self.feedback.push_toast(
-                                                        format!("Saved lesson to {rname}"),
-                                                        tokens.accent_mint,
-                                                    );
-                                                }
-                                            }
-                                        }
                                         if let Some(playbook_id) = w_actions.edit_playbook {
                                             self.playbooks_state.selected_playbook_id =
                                                 Some(playbook_id);
@@ -1223,7 +1165,7 @@ impl ShipDeckApp {
                         })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
@@ -1303,7 +1245,7 @@ impl ShipDeckApp {
                         .find(|m| matches_filter(&self.data.missions, m))
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
@@ -1337,7 +1279,7 @@ impl ShipDeckApp {
                 {
                     m.extra_checks.remove(index);
                     if self.selected_mission_id == Some(mission_id) {
-                        self.wizard_state.on_extra_check_removed(index);
+                        self.wizard_state.checks.on_removed(index);
                     }
                     self.dirty = true;
                     self.feedback
@@ -1525,7 +1467,7 @@ impl ShipDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
@@ -1625,7 +1567,7 @@ impl ShipDeckApp {
         self.left_rail_state.expand_series(series_id);
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step2Checks);
@@ -1657,7 +1599,7 @@ impl ShipDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.new_extra_check.clear();
+        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(target_step);
@@ -1917,7 +1859,7 @@ impl ShipDeckApp {
                 })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-            self.wizard_state.new_extra_check.clear();
+            self.wizard_state.checks.draft.clear();
             self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
@@ -2000,7 +1942,7 @@ impl ShipDeckApp {
                         })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.new_extra_check.clear();
+                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
                     self.return_wizard_step = None;
 
@@ -2188,7 +2130,7 @@ impl ShipDeckApp {
                 })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-            self.wizard_state.new_extra_check.clear();
+            self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
@@ -2735,7 +2677,7 @@ impl ShipDeckApp {
                         step2_lock_reason(
                             m,
                             &self.data.playbooks,
-                            &self.wizard_state.new_extra_check,
+                            &self.wizard_state.checks.draft,
                         )
                     });
                 if already_on_step3 || lock_reason.is_none() {
@@ -3040,15 +2982,6 @@ impl eframe::App for ShipDeckApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.focus_menu_bar.clear();
-    }
-}
-
-fn append_convention_line(target: &mut String, line: &str) {
-    if target.trim().is_empty() {
-        *target = line.to_string();
-    } else {
-        let trimmed = target.trim_end().to_string();
-        *target = format!("{trimmed}\n{line}");
     }
 }
 

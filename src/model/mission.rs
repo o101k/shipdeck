@@ -729,7 +729,6 @@ fn repo_profile_has_content(repo: &RepoProfile) -> bool {
         || !repo.verification_notes.trim().is_empty()
         || !repo.environment_constraints.trim().is_empty()
         || repo.has_agents_md
-        || !repo.conventions.trim().is_empty()
         || !repo.architecture_notes.trim().is_empty()
         || !repo.tech_stack.is_empty()
         || !repo.sensitive_paths.is_empty()
@@ -824,6 +823,28 @@ pub struct ReportFinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationSuggestion {
+    pub check: String,
+    pub replaces: Option<String>,
+}
+
+// Earlier reports stored a single inline table.
+pub(crate) fn read_suggestions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<VerificationSuggestion>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Suggestions {
+        One(VerificationSuggestion),
+        Many(Vec<VerificationSuggestion>),
+    }
+    Ok(match Suggestions::deserialize(deserializer)? {
+        Suggestions::One(check) => vec![check],
+        Suggestions::Many(checks) => checks,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentReport {
     pub id: Uuid,
@@ -831,6 +852,12 @@ pub struct AgentReport {
     pub agent: String,
     pub verdict: ReportVerdict,
     pub summary: String,
+    #[serde(
+        default,
+        alias = "suggested_verification",
+        deserialize_with = "crate::model::mission::read_suggestions"
+    )]
+    pub suggested_verifications: Vec<VerificationSuggestion>,
     pub findings: Vec<ReportFinding>,
 }
 
@@ -842,6 +869,7 @@ impl Default for AgentReport {
             agent: String::new(),
             verdict: ReportVerdict::Comment,
             summary: String::new(),
+            suggested_verifications: Vec::new(),
             findings: Vec::new(),
         }
     }
