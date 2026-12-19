@@ -2173,16 +2173,16 @@ fn verification_requires_approval_and_supports_inline_changes() {
     data.missions[0].reports.push(AgentReport {
         agent: "Reviewer".into(),
         summary: "Verified tests".into(),
-        suggested_verification: Some(VerificationSuggestion {
+        suggested_verifications: vec![VerificationSuggestion {
             check: "Run tests with Redis.".into(),
             replaces: None,
-        }),
+        }],
         ..Default::default()
     });
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
     harness.run();
     let prompt = harness.state().compiled_selected().unwrap().mission_md;
-    assert!(prompt.contains("suggested_verification"));
+    assert!(prompt.contains("[[suggested_verifications]]"));
     assert!(!prompt.contains("Run tests with Redis."));
     assert!(harness.state().data.repos[0].verification_notes.is_empty());
 
@@ -2196,8 +2196,8 @@ fn verification_requires_approval_and_supports_inline_changes() {
     click(&mut harness, "Add check");
     assert!(
         harness.state().data.missions[0].reports[0]
-            .suggested_verification
-            .is_none()
+            .suggested_verifications
+            .is_empty()
     );
     let saved = harness.state().compiled_selected().unwrap().mission_md;
     assert_eq!(saved.matches("Run tests with Redis.").count(), 1);
@@ -2261,10 +2261,10 @@ fn verification_dismiss_leaves_inline_and_shared_repos_untouched() {
     mission.reports.push(AgentReport {
         agent: "Reviewer".into(),
         summary: "Verified tests".into(),
-        suggested_verification: Some(VerificationSuggestion {
+        suggested_verifications: vec![VerificationSuggestion {
             check: "Run smoke tests.".into(),
             replaces: None,
-        }),
+        }],
         ..Default::default()
     });
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
@@ -2274,7 +2274,7 @@ fn verification_dismiss_leaves_inline_and_shared_repos_untouched() {
     harness.get_by_label("Dismiss").click();
     harness.run();
     let data = &harness.state().data;
-    assert!(data.missions[0].reports[0].suggested_verification.is_none());
+    assert!(data.missions[0].reports[0].suggested_verifications.is_empty());
     assert!(
         data.missions[0]
             .inline_repo
@@ -2295,10 +2295,10 @@ fn update_suggestion_needs_approval_and_only_replaces_the_matching_check() {
     for check in ["Run cargo test --locked", "  run cargo test --locked. "] {
         data.missions[0].reports.push(AgentReport {
             agent: "Reviewer".into(),
-            suggested_verification: Some(VerificationSuggestion {
+            suggested_verifications: vec![VerificationSuggestion {
                 check: check.into(),
                 replaces: Some("Run tests".into()),
-            }),
+            }],
             ..Default::default()
         });
     }
@@ -2318,7 +2318,7 @@ fn update_suggestion_needs_approval_and_only_replaces_the_matching_check() {
         data.missions[0]
             .reports
             .iter()
-            .all(|r| r.suggested_verification.is_none())
+            .all(|r| r.suggested_verifications.is_empty())
     );
     assert!(harness.query_by_label("Update check").is_none());
 }
@@ -2330,10 +2330,10 @@ fn stale_and_already_saved_suggestions_cannot_change_the_checks() {
     data.repos[0].verification_notes = "- Run lint".into();
     for (check, old) in [("Run tests", Some("Run old tests")), ("Run   LINT.", None)] {
         data.missions[0].reports.push(AgentReport {
-            suggested_verification: Some(VerificationSuggestion {
+            suggested_verifications: vec![VerificationSuggestion {
                 check: check.into(),
                 replaces: old.map(str::to_owned),
-            }),
+            }],
             ..Default::default()
         });
     }
@@ -2400,4 +2400,72 @@ fn repo_and_prompt_share_sortable_checks_without_changing_task_requirements() {
         "- Test checkout"
     );
     assert_eq!(harness.state().data.missions[0].extra_checks, ["Task only"]);
+}
+
+#[test]
+fn review_multiple_suggestions_in_one_report_independently() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].verification_notes = "- Run tests".into();
+    let (_, report) = shipdeck::report_cli::parse_inbox_report_toml(
+        r#"
+task_id = "sample"
+summary = "Checked checkout and lint"
+
+[[suggested_verifications]]
+check = "Verify both themes"
+
+[[suggested_verifications]]
+check = "Run checkout tests with Redis"
+replaces = "Run tests"
+
+[[suggested_verifications]]
+check = "Run lint"
+
+[[findings]]
+title = "Existing issue"
+severity = "minor"
+"#,
+    )
+    .unwrap();
+    assert_eq!(report.suggested_verifications.len(), 3);
+    assert_eq!(report.findings.len(), 1);
+    data.missions[0].reports.push(report);
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert_eq!(h.query_all_by_label("Add check").count(), 2);
+    h.get_by_label("Update check").scroll_to_me();
+    h.run();
+    h.get_by_label("Update check").click();
+    h.run();
+    assert_eq!(
+        h.state().data.repos[0].verification_notes,
+        "- Run checkout tests with Redis"
+    );
+    assert_eq!(
+        h.state().data.missions[0].reports[0]
+            .suggested_verifications
+            .len(),
+        2
+    );
+    h.query_all_by_label("Dismiss")
+        .next()
+        .unwrap()
+        .scroll_to_me();
+    h.run();
+    h.query_all_by_label("Dismiss").next().unwrap().click();
+    h.run();
+    h.get_by_label("Add check").scroll_to_me();
+    h.run();
+    h.get_by_label("Add check").click();
+    h.run();
+    assert_eq!(
+        h.state().data.repos[0].verification_notes,
+        "- Run checkout tests with Redis\n- Run lint"
+    );
+    assert!(
+        h.state().data.missions[0].reports[0]
+            .suggested_verifications
+            .is_empty()
+    );
 }

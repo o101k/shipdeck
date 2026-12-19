@@ -3861,7 +3861,7 @@ fn render_step3_copy(
                         "Include report-back",
                     )
                     .on_hover_text(
-                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, findings and an optional suggestion for a reusable verification check.",
+                        "Adds instructions for the agent to drop a TOML report into ShipDeck's report inbox (no CLI required) with a summary, findings and optional suggestions for reusable verification checks.",
                     );
                 enhance_checkbox_focus(ui, &report_cb, tokens);
                 if report_cb.changed() {

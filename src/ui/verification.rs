@@ -80,7 +80,7 @@ fn append(notes: &mut String, text: &str) {
 pub struct VerificationEditor {
     scope: Option<(Uuid, Option<Uuid>)>,
     checks: CheckList,
-    suggestions: HashMap<Uuid, String>,
+    suggestions: HashMap<SuggestionKey, String>,
     removed: Option<(String, String)>,
     last_notes: String,
 }
@@ -190,23 +190,23 @@ impl VerificationEditor {
     ) -> bool {
         let mut seen = HashSet::new();
         let mut handled = None;
-        for report in reports.iter().rev() {
-            let Some(suggestion) = &report.suggested_verification else {
-                continue;
-            };
-            if !valid_check(&rows(notes), &suggestion.check, None)
-                || !seen.insert(suggestion_key(suggestion))
-            {
+        let lines = rows(notes);
+        for suggestion in reports
+            .iter()
+            .rev()
+            .flat_map(|r| &r.suggested_verifications)
+        {
+            let key = suggestion_key(suggestion);
+            if !valid_check(&lines, &suggestion.check, None) || !seen.insert(key.clone()) {
                 continue;
             }
             let text = self
                 .suggestions
-                .entry(report.id)
+                .entry(key.clone())
                 .or_insert_with(|| suggestion.check.clone());
             ui.add_space(6.0);
             let target = suggestion.replaces.as_deref().and_then(|old| {
                 ui.label(format!("Previous check • {old}"));
-                let lines = rows(notes);
                 let mut matches = lines
                     .iter()
                     .enumerate()
@@ -221,7 +221,7 @@ impl VerificationEditor {
             let (save, dismiss) = edit_row(
                 ui,
                 tokens,
-                Id::unique(("suggestion", report.id)),
+                Id::unique(("suggestion", self.scope, &key)),
                 text,
                 notes,
                 if suggestion.replaces.is_some() {
@@ -235,20 +235,16 @@ impl VerificationEditor {
                 apply(notes, target, text);
             }
             if save || dismiss {
-                handled = Some(suggestion_key(suggestion));
+                handled = Some(key);
                 break;
             }
         }
         if let Some(handled) = handled {
+            self.suggestions.remove(&handled);
             for report in reports {
-                if report
-                    .suggested_verification
-                    .as_ref()
-                    .is_some_and(|s| suggestion_key(s) == handled)
-                {
-                    self.suggestions.remove(&report.id);
-                    report.suggested_verification = None;
-                }
+                report
+                    .suggested_verifications
+                    .retain(|s| suggestion_key(s) != handled);
             }
             return true;
         }
@@ -257,7 +253,9 @@ impl VerificationEditor {
     }
 }
 
-fn suggestion_key(s: &VerificationSuggestion) -> (String, Option<String>) {
+type SuggestionKey = (String, Option<String>);
+
+fn suggestion_key(s: &VerificationSuggestion) -> SuggestionKey {
     (
         key(&s.check),
         s.replaces.as_deref().map(|old| content(old).to_owned()),

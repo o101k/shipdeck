@@ -575,7 +575,7 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
     .expect("write report inbox item");
     assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
     assert!(!inbox.exists());
-    let suggestion = missions[0].reports[0].suggested_verification.as_ref().unwrap();
+    let suggestion = &missions[0].reports[0].suggested_verifications[0];
     assert_eq!(suggestion.check, "Run integration tests with Redis.");
     assert_eq!(suggestion.replaces.as_deref(), Some("Run tests"));
     assert_eq!(missions[0].reports.len(), 1);

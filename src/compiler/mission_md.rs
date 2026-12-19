@@ -246,11 +246,13 @@ pub fn render_mission_markdown(
     if mission.include_report_instructions {
         let verification_hint = if repo.is_some() {
             r#"
-# Optional: suggest one reusable repository check based on evidence, especially a check
+# Optional: repeat this table for each useful repository check, especially one
 # that caught a regression or would have caught a follow-up issue. Say when it applies.
 # Omit duplicates and one-offs. For an update, copy the exact old check into replaces.
 # For a new check, omit replaces. Skip this field if nothing useful came up.
-# suggested_verification = { check = "...", replaces = "..." }"#
+# [[suggested_verifications]]
+# check = "..."
+# replaces = "...""#
         } else {
             ""
         };

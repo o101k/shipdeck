@@ -828,6 +828,22 @@ pub struct VerificationSuggestion {
     pub replaces: Option<String>,
 }
 
+// Earlier reports stored a single inline table.
+pub(crate) fn read_suggestions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<VerificationSuggestion>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Suggestions {
+        One(VerificationSuggestion),
+        Many(Vec<VerificationSuggestion>),
+    }
+    Ok(match Suggestions::deserialize(deserializer)? {
+        Suggestions::One(check) => vec![check],
+        Suggestions::Many(checks) => checks,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentReport {
@@ -836,7 +852,12 @@ pub struct AgentReport {
     pub agent: String,
     pub verdict: ReportVerdict,
     pub summary: String,
-    pub suggested_verification: Option<VerificationSuggestion>,
+    #[serde(
+        default,
+        alias = "suggested_verification",
+        deserialize_with = "crate::model::mission::read_suggestions"
+    )]
+    pub suggested_verifications: Vec<VerificationSuggestion>,
     pub findings: Vec<ReportFinding>,
 }
 
@@ -848,7 +869,7 @@ impl Default for AgentReport {
             agent: String::new(),
             verdict: ReportVerdict::Comment,
             summary: String::new(),
-            suggested_verification: None,
+            suggested_verifications: Vec::new(),
             findings: Vec::new(),
         }
     }
