@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::{
     Color32, CornerRadius, Frame, Margin, Modifiers, Order, Panel, RichText, ScrollArea, Sense,
@@ -122,11 +122,13 @@ impl<'a> SidebarGroup<'a> {
 
 fn build_sidebar_groups(missions: &[Mission]) -> Vec<SidebarGroup<'_>> {
     let mut groups: Vec<SidebarGroup<'_>> = Vec::new();
+    let mut group_indices: HashMap<Uuid, usize> = HashMap::with_capacity(missions.len());
     for m in missions {
         let key = m.group_key();
-        if let Some(existing) = groups.iter_mut().find(|g| g.group_key == key) {
-            existing.passes.push(m);
+        if let Some(&index) = group_indices.get(&key) {
+            groups[index].passes.push(m);
         } else {
+            group_indices.insert(key, groups.len());
             groups.push(SidebarGroup {
                 group_key: key,
                 passes: vec![m],

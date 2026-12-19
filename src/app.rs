@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -10,8 +10,8 @@ use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
 use crate::model::{
-    AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile, ThemeMode,
-    is_mission_group_done_in, is_mission_group_snoozed_at,
+    AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile,
+    ReportVerdict, ThemeMode, is_mission_group_done_in, is_mission_group_snoozed_at,
 };
 use crate::open_in::WorktreeLaunchContext;
 use crate::presets::focus_chips_catalog;
@@ -27,7 +27,7 @@ use crate::ui::find_in_page::{
     FindInPageState, PageLayerCapture, begin_frame, find_input_id, finish_frame, paint_index,
     render_find_bar,
 };
-use crate::ui::home::render_home;
+use crate::ui::home::{HomeTask, render_home};
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
 };
@@ -96,6 +96,7 @@ pub struct ShipDeckApp {
     pub sidebar_filter: SidebarFilter,
     pub left_rail_state: LeftRailState,
     pub wizard_state: WizardState,
+    task_drafts: HashMap<Uuid, TaskDrafts>,
     pub repos_state: SimpleReposState,
     pub playbooks_state: SimplePlaybooksState,
     pub ports_state: PortsConfigState,
@@ -120,6 +121,15 @@ pub struct ShipDeckApp {
     sprint_last_tick: Instant,
     focus_menu_bar: Box<dyn FocusMenuBar>,
     pub update_monitor: UpdateMonitor,
+}
+
+#[derive(Default)]
+struct TaskDrafts {
+    requirement: String,
+    report_agent: String,
+    report_verdict: ReportVerdict,
+    report_summary: String,
+    report_finding: String,
 }
 
 impl ShipDeckApp {
@@ -201,6 +211,7 @@ impl ShipDeckApp {
             sidebar_filter: initial_sidebar_filter,
             left_rail_state,
             wizard_state: WizardState::default(),
+            task_drafts: HashMap::new(),
             repos_state,
             playbooks_state,
             ports_state: PortsConfigState::default(),
@@ -543,7 +554,33 @@ impl ShipDeckApp {
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                             match self.active_app {
                                 ActiveApp::Home => {
-                                    let h_actions = render_home(ui, &tokens);
+                                    let selected_task = self.selected_mission_id.and_then(|id| {
+                                        self.data
+                                            .missions
+                                            .iter()
+                                            .find(|mission| mission.id == id)
+                                            .map(|mission| {
+                                                let repo = mission
+                                                    .resolve_repo(&self.data.repos)
+                                                    .map(|repo| repo.name.as_str())
+                                                    .or_else(|| {
+                                                        mission.attached_repo_display_name()
+                                                    })
+                                                    .unwrap_or("No repository");
+                                                HomeTask {
+                                                    title: mission.display_label(
+                                                        &self.data.playbooks,
+                                                        "New Task",
+                                                    ),
+                                                    repo: repo.to_owned(),
+                                                    step: self
+                                                        .resolve_step_for_mission(mission)
+                                                        .short_title()
+                                                        .to_owned(),
+                                                }
+                                            })
+                                    });
+                                    let h_actions = render_home(ui, &tokens, selected_task);
                                     if h_actions.open_missions {
                                         self.active_app = ActiveApp::Missions;
                                         request_form_entry_focus(&ctx);
@@ -551,6 +588,23 @@ impl ShipDeckApp {
                                     if h_actions.open_ports_config {
                                         self.active_app = ActiveApp::PortsConfig;
                                         request_form_entry_focus(&ctx);
+                                    }
+                                    if h_actions.new_task {
+                                        self.open_new_pr_modal(&ctx, None);
+                                    }
+                                    if h_actions.open_palette {
+                                        self.left_rail_state.close_all_menus();
+                                        let prev_focus = ctx.memory(|m| m.focused());
+                                        self.command_palette.open_with_restore(prev_focus);
+                                    }
+                                    if h_actions.resume_task
+                                        && let Some(id) = self.selected_mission_id
+                                    {
+                                        self.apply_palette_action(
+                                            &ctx,
+                                            PaletteAction::SelectMission(id),
+                                            &tokens,
+                                        );
                                     }
                                 }
                                 ActiveApp::PortsConfig => {
@@ -789,11 +843,27 @@ impl ShipDeckApp {
             self.execute_delete(&ctx, target, &tokens);
         }
 
-        if let Some(NewPrModalOutcome::Create(mode)) =
-            render_new_pr_modal(&ctx, &tokens, &mut self.new_pr_modal)
-        {
-            self.create_new_pr_review_with_mode(mode, &tokens);
-            request_form_entry_focus(&ctx);
+        if self.new_pr_modal.is_open() {
+            let modal_repo_id = self.contextual_new_task_repo_id();
+            let modal_repo_name = modal_repo_id.and_then(|id| {
+                self.data
+                    .repos
+                    .iter()
+                    .find(|repo| repo.id == id)
+                    .map(|repo| repo.name.as_str())
+            });
+            match render_new_pr_modal(&ctx, &tokens, &mut self.new_pr_modal, modal_repo_name) {
+                Some(NewPrModalOutcome::Create(mode)) => {
+                    self.create_new_pr_review_with_mode(mode, &tokens);
+                    request_form_entry_focus(&ctx);
+                }
+                Some(NewPrModalOutcome::CreateInRepo) => {
+                    if let Some(repo_id) = modal_repo_id {
+                        self.create_new_task_in_repo(repo_id, &ctx, &tokens);
+                    }
+                }
+                Some(NewPrModalOutcome::Cancelled) | None => {}
+            }
         }
 
         if let Some(CustomSnoozeOutcome::Confirmed {
@@ -894,13 +964,68 @@ impl ShipDeckApp {
 
     fn set_selected_mission(&mut self, id: Option<Uuid>) {
         if self.selected_mission_id != id {
+            self.save_selected_task_draft();
             self.cached_step3_compiled = None;
+            let draft = id
+                .and_then(|id| self.task_drafts.remove(&id))
+                .unwrap_or_default();
+            self.wizard_state.checks.draft = draft.requirement;
+            self.wizard_state.draft_report_agent = draft.report_agent;
+            self.wizard_state.draft_report_verdict = draft.report_verdict;
+            self.wizard_state.draft_report_summary = draft.report_summary;
+            self.wizard_state.draft_report_finding = draft.report_finding;
         }
         self.selected_mission_id = id;
         if self.data.settings.selected_mission_id != id {
             self.data.settings.selected_mission_id = id;
             self.dirty = true;
         }
+    }
+
+    fn save_selected_task_draft(&mut self) {
+        let Some(id) = self.selected_mission_id else {
+            return;
+        };
+        let draft = TaskDrafts {
+            requirement: std::mem::take(&mut self.wizard_state.checks.draft),
+            report_agent: std::mem::take(&mut self.wizard_state.draft_report_agent),
+            report_verdict: std::mem::take(&mut self.wizard_state.draft_report_verdict),
+            report_summary: std::mem::take(&mut self.wizard_state.draft_report_summary),
+            report_finding: std::mem::take(&mut self.wizard_state.draft_report_finding),
+        };
+        if !draft.requirement.is_empty()
+            || !draft.report_agent.is_empty()
+            || !draft.report_summary.is_empty()
+            || !draft.report_finding.is_empty()
+            || draft.report_verdict != ReportVerdict::default()
+        {
+            self.task_drafts.insert(id, draft);
+        } else {
+            self.task_drafts.remove(&id);
+        }
+    }
+
+    fn prune_task_drafts(&mut self) {
+        if self.task_drafts.is_empty() {
+            return;
+        }
+        let live: HashSet<Uuid> = self.data.missions.iter().map(|m| m.id).collect();
+        self.task_drafts.retain(|id, _| live.contains(id));
+    }
+
+    fn require_saved_plan_draft(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) -> bool {
+        if self.wizard_state.checks.draft.trim().is_empty() {
+            return true;
+        }
+        self.active_app = ActiveApp::Missions;
+        self.return_wizard_step = None;
+        self.set_wizard_step(WizardStep::Step2Checks);
+        request_form_entry_focus(ctx);
+        self.feedback.push_toast(
+            "Unsaved requirement: press Enter or use Add on Plan first.",
+            tokens.accent_amber,
+        );
+        false
     }
 
     fn sync_sidebar_filter_for_mission(&mut self, id: Uuid) {
@@ -1165,7 +1290,6 @@ impl ShipDeckApp {
                         })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
@@ -1180,6 +1304,7 @@ impl ShipDeckApp {
                         }
                     }
                 }
+                self.prune_task_drafts();
                 let has_visible_prs = self
                     .data
                     .missions
@@ -1245,7 +1370,6 @@ impl ShipDeckApp {
                         .find(|m| matches_filter(&self.data.missions, m))
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
 
                     if let Some((next_id, next_step)) = next_visible {
@@ -1260,6 +1384,7 @@ impl ShipDeckApp {
                         }
                     }
                 }
+                self.prune_task_drafts();
                 let has_visible_prs = self
                     .data
                     .missions
@@ -1439,6 +1564,58 @@ impl ShipDeckApp {
         self.new_pr_modal.open(prev_focus, restore_focus_slot);
     }
 
+    fn contextual_new_task_repo_id(&self) -> Option<Uuid> {
+        if self.active_app == ActiveApp::Missions && self.main_view == MainView::Repos {
+            return self
+                .repos_state
+                .selected_repo_id
+                .filter(|id| self.data.repos.iter().any(|repo| repo.id == *id));
+        }
+        if self.active_app != ActiveApp::Missions {
+            return None;
+        }
+        self.selected_mission_id
+            .and_then(|id| self.data.missions.iter().find(|mission| mission.id == id))
+            .filter(|mission| !mission.is_fast_mode())
+            .and_then(|mission| mission.repo_id)
+            .filter(|id| self.data.repos.iter().any(|repo| repo.id == *id))
+    }
+
+    fn create_new_task_in_repo(
+        &mut self,
+        repo_id: Uuid,
+        ctx: &egui::Context,
+        tokens: &ThemeTokens,
+    ) {
+        self.create_new_pr_review_with_mode(MissionMode::Normal, tokens);
+        let Some(mission_id) = self.selected_mission_id else {
+            return;
+        };
+        if let Some(m_idx) = self
+            .data
+            .missions
+            .iter()
+            .position(|mission| mission.id == mission_id)
+        {
+            let mut actions = crate::ui::wizard::WizardActions::empty();
+            crate::ui::wizard::apply_repo_card_selection(
+                &mut self.data,
+                m_idx,
+                repo_id,
+                &mut self.wizard_state,
+                tokens,
+                &mut actions,
+            );
+            self.dirty |= actions.dirty;
+            if let Some((message, color)) = actions.toast {
+                self.feedback.push_toast(message, color);
+            }
+        }
+        self.active_app = ActiveApp::Missions;
+        self.set_wizard_step(WizardStep::Step2Checks);
+        request_form_entry_focus(ctx);
+    }
+
     pub fn create_new_pr_review(&mut self, tokens: &ThemeTokens) {
         self.create_new_pr_review_with_mode(MissionMode::Normal, tokens);
     }
@@ -1461,13 +1638,13 @@ impl ShipDeckApp {
             ..Default::default()
         };
         let new_id = mission.id;
+        self.active_app = ActiveApp::Missions;
         self.save_current_mission_step();
         self.data.missions.insert(0, mission);
         self.set_selected_mission(Some(new_id));
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step1Repo);
@@ -1567,7 +1744,6 @@ impl ShipDeckApp {
         self.left_rail_state.expand_series(series_id);
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(WizardStep::Step2Checks);
@@ -1599,7 +1775,6 @@ impl ShipDeckApp {
         self.sidebar_filter = SidebarFilter::Active;
         self.left_rail_state.cancel_rename();
         self.left_rail_state.close_all_menus();
-        self.wizard_state.checks.draft.clear();
         self.wizard_state.reset_step2_editors();
         self.return_wizard_step = None;
         self.main_view = MainView::Wizard(target_step);
@@ -1637,6 +1812,9 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
         burst_origin: Option<Pos2>,
     ) {
+        if !self.require_saved_plan_draft(ctx, tokens) {
+            return;
+        }
         let Some(compiled) = self.compiled_selected() else {
             return;
         };
@@ -1689,6 +1867,9 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
         burst_origin: Option<Pos2>,
     ) {
+        if !self.require_saved_plan_draft(ctx, tokens) {
+            return;
+        }
         let Some(compiled) = self.compiled_selected() else {
             return;
         };
@@ -1859,7 +2040,6 @@ impl ShipDeckApp {
                 })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-            self.wizard_state.checks.draft.clear();
             self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
@@ -1942,7 +2122,6 @@ impl ShipDeckApp {
                         })
                         .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-                    self.wizard_state.checks.draft.clear();
                     self.wizard_state.reset_step2_editors();
                     self.return_wizard_step = None;
 
@@ -2130,8 +2309,7 @@ impl ShipDeckApp {
                 })
                 .map(|m| (m.id, self.resolve_step_for_mission(m)));
 
-            self.wizard_state.checks.draft.clear();
-                    self.wizard_state.reset_step2_editors();
+            self.wizard_state.reset_step2_editors();
             self.return_wizard_step = None;
 
             if let Some((next_id, next_step)) = next_active {
@@ -2191,17 +2369,34 @@ impl ShipDeckApp {
 
     fn tick_snoozes(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
         let now = Timestamp::now();
-        let mut woken_groups: Vec<Uuid> = Vec::new();
-        let mut woke_any = false;
-        let mut cleared_stale_done = false;
+        let mut group_members: HashMap<Uuid, Vec<usize>> = HashMap::new();
+        for mission in &self.data.missions {
+            if mission.snoozed_until.is_some() {
+                group_members.entry(mission.group_key()).or_default();
+            }
+        }
+        if group_members.is_empty() {
+            return;
+        }
 
-        let done_groups: HashSet<Uuid> = self
-            .data
-            .missions
+        for (idx, mission) in self.data.missions.iter().enumerate() {
+            let group_key = mission.group_key();
+            if let Some(members) = group_members.get_mut(&group_key) {
+                members.push(idx);
+            }
+        }
+        let done_groups: HashSet<Uuid> = group_members
             .iter()
-            .map(Mission::group_key)
-            .filter(|&key| is_mission_group_done_in(&self.data.missions, key))
+            .filter_map(|(&key, indices)| {
+                crate::model::is_mission_group_done(
+                    indices.iter().map(|&idx| &self.data.missions[idx]),
+                )
+                .then_some(key)
+            })
             .collect();
+
+        let mut woken_groups = Vec::new();
+        let mut seen_woken_groups = HashSet::new();
 
         for mission in &mut self.data.missions {
             let Some(until) = mission.snoozed_until else {
@@ -2209,33 +2404,23 @@ impl ShipDeckApp {
             };
             if done_groups.contains(&mission.group_key()) {
                 mission.snoozed_until = None;
-                cleared_stale_done = true;
+                self.dirty = true;
                 continue;
             }
             if until <= now {
                 mission.snoozed_until = None;
                 let group_key = mission.group_key();
-                if !woken_groups.contains(&group_key) {
-                    woken_groups.push(group_key);
+                if seen_woken_groups.insert(group_key) {
+                    woken_groups.push(group_members[&group_key][0]);
                 }
-                woke_any = true;
+                self.dirty = true;
             }
         }
 
-        for group_key in woken_groups {
-            if let Some(mission) = self
-                .data
-                .missions
-                .iter()
-                .find(|m| m.group_key() == group_key)
-            {
-                let label = mission.display_label(&self.data.playbooks, "Task");
-                self.feedback
-                    .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
-            }
-        }
-        if woke_any || cleared_stale_done {
-            self.dirty = true;
+        for first_idx in woken_groups {
+            let label = self.data.missions[first_idx].display_label(&self.data.playbooks, "Task");
+            self.feedback
+                .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
         }
         self.request_repaint_for_next_snooze(ctx);
     }
@@ -2271,7 +2456,6 @@ impl ShipDeckApp {
                 focus_handled = true;
             }
             PaletteAction::NewPrReview => {
-                self.active_app = ActiveApp::Missions;
                 self.left_rail_state.close_all_menus();
                 self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
@@ -2633,17 +2817,45 @@ impl ShipDeckApp {
             }
         }
 
+        let new_task_shortcut = ctx.input_mut(|i| {
+            let event_idx = i.events.iter().position(|event| {
+                matches!(event,
+                    egui::Event::Key {
+                        key: egui::Key::N,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.command && !modifiers.alt
+                )
+            });
+            event_idx.and_then(|index| match i.events.remove(index) {
+                egui::Event::Key { modifiers, .. } => Some(modifiers.shift),
+                _ => None,
+            })
+        });
+        if new_task_shortcut == Some(true) {
+            if let Some(repo_id) = self.contextual_new_task_repo_id() {
+                self.create_new_task_in_repo(repo_id, ctx, tokens);
+            } else {
+                self.open_new_pr_modal(ctx, None);
+            }
+            return;
+        } else if new_task_shortcut == Some(false) {
+            self.open_new_pr_modal(ctx, None);
+            return;
+        }
+
         if self.active_app != ActiveApp::Missions {
             return;
         }
 
-        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3) = ctx.input(|i| {
+        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_1, cmd_2, cmd_3) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
                 cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
                 cmd && i.key_pressed(egui::Key::D),
-                cmd && i.key_pressed(egui::Key::N),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num1),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num2),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num3),
@@ -2656,9 +2868,6 @@ impl ShipDeckApp {
             self.action_copy_prompt_and_write(ctx, tokens, None);
         } else if cmd_d {
             self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
-        } else if cmd_n {
-            self.left_rail_state.close_all_menus();
-            self.open_new_pr_modal(ctx, None);
         } else if let Some(m_id) = self.selected_mission_id {
             if cmd_1 {
                 self.set_wizard_step(WizardStep::Step1Repo);
@@ -2847,6 +3056,7 @@ impl ShipDeckApp {
                 .map(|m| m.id);
             self.set_selected_mission(fallback);
         }
+        self.prune_task_drafts();
 
         if let Some(title) = new_report_title {
             self.feedback
@@ -3043,6 +3253,7 @@ mod tests {
 
     use super::{MainView, ShipDeckApp, WizardStep};
     use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand};
+    use crate::model::ReportVerdict;
     use crate::storage::StorageManager;
 
     struct TempDir(PathBuf);
@@ -3059,6 +3270,142 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn task_drafts_survive_selection_changes_and_deleted_tasks_are_pruned() {
+        let tmp = TempDir::new("task_drafts");
+        let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        app.data.missions.extend([
+            crate::model::Mission {
+                id: first,
+                ..Default::default()
+            },
+            crate::model::Mission {
+                id: second,
+                ..Default::default()
+            },
+        ]);
+        app.set_selected_mission(Some(first));
+
+        app.wizard_state.checks.draft = "Unsaved requirement".into();
+        app.wizard_state.draft_report_agent = "Reviewer".into();
+        app.wizard_state.draft_report_verdict = ReportVerdict::Blocked;
+        app.wizard_state.draft_report_summary = "Still investigating".into();
+        app.wizard_state.draft_report_finding = "Potential regression".into();
+        app.set_selected_mission(Some(second));
+        assert!(app.wizard_state.checks.draft.is_empty());
+        app.wizard_state.checks.draft = "Second task draft".into();
+        app.set_selected_mission(Some(first));
+
+        assert_eq!(app.wizard_state.checks.draft, "Unsaved requirement");
+        assert_eq!(app.wizard_state.draft_report_agent, "Reviewer");
+        assert_eq!(
+            app.wizard_state.draft_report_verdict,
+            ReportVerdict::Blocked
+        );
+        assert_eq!(app.wizard_state.draft_report_summary, "Still investigating");
+        assert_eq!(
+            app.wizard_state.draft_report_finding,
+            "Potential regression"
+        );
+
+        app.data.missions.retain(|m| m.id != second);
+        app.prune_task_drafts();
+        assert!(!app.task_drafts.contains_key(&second));
+    }
+
+    #[test]
+    fn both_copy_actions_route_unsaved_requirement_to_plan() {
+        let tmp = TempDir::new("copy_draft_guard");
+        let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
+        let id = Uuid::new_v4();
+        app.data.missions.push(crate::model::Mission {
+            id,
+            ..Default::default()
+        });
+        app.set_selected_mission(Some(id));
+        let ctx = egui::Context::default();
+        let tokens = app.current_tokens;
+
+        app.wizard_state.checks.draft = "Unsaved".into();
+        app.action_copy_full_prompt(&ctx, &tokens, None);
+        assert_eq!(app.active_app, super::ActiveApp::Missions);
+        assert_eq!(app.main_view, MainView::Wizard(WizardStep::Step2Checks));
+
+        app.main_view = MainView::Wizard(WizardStep::Step3Copy);
+        app.wizard_state.checks.draft = "Still unsaved".into();
+        app.action_copy_prompt_and_write(&ctx, &tokens, None);
+        assert_eq!(app.main_view, MainView::Wizard(WizardStep::Step2Checks));
+    }
+
+    #[test]
+    fn pending_requirement_locks_prompt_even_when_saved_checks_exist() {
+        let mission = crate::model::Mission {
+            extra_checks: vec!["Saved check".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::step2_lock_reason(&mission, &[], "Unsaved requirement"),
+            Some("Click Add to save your requirement to continue")
+        );
+        assert_eq!(super::step2_lock_reason(&mission, &[], ""), None);
+    }
+
+    #[test]
+    fn tick_snoozes_clears_stale_done_wakes_expired_and_keeps_future_passes() {
+        let tmp = TempDir::new("tick_snoozes");
+        let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
+        let now = jiff::Timestamp::now();
+        let expired = jiff::Timestamp::from_second(now.as_second() - 120).unwrap();
+        let future = jiff::Timestamp::from_second(now.as_second() + 3600).unwrap();
+        let stale = Uuid::new_v4();
+        let sleeping = Uuid::new_v4();
+        let waking = Uuid::new_v4();
+        let pass = |series_id, mission_done, snoozed_until| crate::model::Mission {
+            series_id: Some(series_id),
+            mission_done,
+            snoozed_until,
+            ..Default::default()
+        };
+        app.data.missions = vec![
+            pass(stale, Some(true), Some(future)),
+            pass(stale, Some(true), Some(expired)),
+            pass(sleeping, Some(false), Some(future)),
+            pass(waking, Some(false), None),
+            pass(waking, Some(false), Some(expired)),
+            pass(waking, Some(false), Some(expired)),
+            pass(waking, Some(false), Some(future)),
+        ];
+        app.data.missions[3].title = "First waking pass".into();
+        app.dirty = false;
+
+        let ctx = egui::Context::default();
+        let tokens = app.current_tokens;
+        app.tick_snoozes(&ctx, &tokens);
+
+        assert!(app.data.missions[0].snoozed_until.is_none());
+        assert!(app.data.missions[1].snoozed_until.is_none());
+        assert_eq!(app.data.missions[0].mission_done, Some(true));
+        assert!(
+            app.data.missions[2]
+                .snoozed_until
+                .is_some_and(|until| until > now)
+        );
+        assert!(app.data.missions[4].snoozed_until.is_none());
+        assert!(app.data.missions[5].snoozed_until.is_none());
+        assert!(
+            app.data.missions[6]
+                .snoozed_until
+                .is_some_and(|until| until > now)
+        );
+        assert_eq!(
+            app.feedback.latest_toast_message(),
+            Some("Woke \"First waking pass\"")
+        );
+        assert!(app.dirty);
     }
 
     struct RecordingMenuBar {

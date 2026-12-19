@@ -76,11 +76,11 @@ pub fn step2_lock_reason(
     playbooks: &[Playbook],
     draft_extra_check: &str,
 ) -> Option<&'static str> {
-    if mission_has_step2_plan(mission, playbooks) {
-        return None;
-    }
     if !draft_extra_check.trim().is_empty() {
         return Some("Click Add to save your requirement to continue");
+    }
+    if mission_has_step2_plan(mission, playbooks) {
+        return None;
     }
     if mission.is_fast_mode() {
         Some("Add at least one requirement to continue")
@@ -715,7 +715,7 @@ pub struct WizardActions {
 }
 
 impl WizardActions {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             dirty: false,
             toast: None,
@@ -2019,7 +2019,7 @@ fn render_step1_repo(
 /// default playbook / fresh-review default, and attaches its saved local folder (read-only git
 /// inspection). Stays on Step 1 so the user can pick or create a worktree before advancing.
 /// Split out of the card loop so the loop can borrow `data.repos` in place.
-fn apply_repo_card_selection(
+pub(crate) fn apply_repo_card_selection(
     data: &mut AppData,
     m_idx: usize,
     repo_id: Uuid,
