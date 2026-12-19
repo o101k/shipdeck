@@ -406,23 +406,6 @@ pub fn render_simple_repos(
                 actions.dirty |= state.verification.show(ui, tokens, repo, &mut [], None);
                 ui.add_space(12.0);
 
-                // Row 3: Guidelines
-                optional_field_label(ui, tokens, "Guidelines", 12.0, true);
-                ui.add_space(4.0);
-                if rich_text_editor(
-                    ui,
-                    tokens,
-                    ("repo_conventions", repo.id),
-                    &mut repo.conventions,
-                    RichEditorConfig::new("Conventions, rules, gotchas...", 4)
-                        .with_accessible_label("Project Guidelines"),
-                )
-                .changed
-                {
-                    actions.dirty = true;
-                }
-
-                ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
 
@@ -543,7 +526,7 @@ pub fn render_simple_repos(
                             "Repo already has AGENTS.md / CLAUDE.md (keep task briefs concise)",
                         )
                         .on_hover_text(
-                            "When enabled, compiled task briefs reference the repo's AGENTS.md instead of repeating full conventions.",
+                            "When enabled, compiled task briefs reference the repo's AGENTS.md instead of repeating architecture notes.",
                         );
                     enhance_checkbox_focus(ui, &agents_cb, tokens);
                     if agents_cb.changed() {

@@ -435,6 +435,7 @@ fn repo_and_playbook_harness_exports_are_lean() {
     assert!(agents.contains("Sensitive Paths"));
     assert!(agents.contains("Environment Constraints"));
     assert!(agents.contains("Verification Guidance"));
+    assert!(!agents.contains(&repo.conventions));
     assert!(!agents.contains("Subagent"));
     assert!(!agents.contains("Model Policy"));
 
@@ -707,8 +708,8 @@ fn compile_mission_preserves_repo_guidance_and_omits_empty_sections() {
         Timestamp::now(),
     );
 
-    assert!(compiled.mission_md.contains("Follow ShipDeck conventions."));
-    assert!(compiled.mission_md.contains("Keep changes minimal."));
+    assert!(!compiled.mission_md.contains("Follow ShipDeck conventions."));
+    assert!(!compiled.mission_md.contains("Keep changes minimal."));
     assert!(compiled.mission_md.contains("Architecture for ShipDeck:"));
     assert!(compiled.mission_md.contains("cargo build --locked"));
     assert!(compiled.mission_md.contains("Run the documented checks."));

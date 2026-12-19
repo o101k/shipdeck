@@ -220,6 +220,8 @@ fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_playbooks() {
     harness.state_mut().main_view = MainView::Repos;
     harness.run();
     assert!(harness.query_by_label("Verification Guidance").is_some());
+    assert!(harness.query_by_label("Guidelines").is_none());
+    assert!(harness.query_by_label("Project Guidelines").is_none());
     assert!(harness.query_by_label("Add verification check").is_some());
 }
 

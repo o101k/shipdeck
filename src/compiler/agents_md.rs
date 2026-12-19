@@ -14,12 +14,6 @@ pub fn render_agents_md(repo: &RepoProfile) -> String {
     if !repo.tech_stack.is_empty() {
         out.push_str(&format!("- **Tech stack:** {}\n", repo.tech_stack.join(", ")));
     }
-    if !repo.conventions.trim().is_empty() {
-        out.push_str(&format!(
-            "\n## Conventions\n\n{}\n",
-            repo.conventions.trim()
-        ));
-    }
     if !repo.architecture_notes.trim().is_empty() {
         out.push_str(&format!(
             "\n## Architecture\n\n{}\n",

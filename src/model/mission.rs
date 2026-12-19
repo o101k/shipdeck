@@ -729,7 +729,6 @@ fn repo_profile_has_content(repo: &RepoProfile) -> bool {
         || !repo.verification_notes.trim().is_empty()
         || !repo.environment_constraints.trim().is_empty()
         || repo.has_agents_md
-        || !repo.conventions.trim().is_empty()
         || !repo.architecture_notes.trim().is_empty()
         || !repo.tech_stack.is_empty()
         || !repo.sensitive_paths.is_empty()

@@ -371,19 +371,11 @@ fn append_repo_context(out: &mut String, repo: &RepoProfile, mission: &Mission) 
     if !commands.is_empty() {
         out.push_str(&format!("- **Verification commands:** {}\n", commands.join("; ")));
     }
-    if !repo.has_agents_md {
-        if !repo.conventions.trim().is_empty() {
-            out.push_str(&format!(
-                "\n### Conventions\n\n{}\n",
-                substitute_vars(repo.conventions.trim(), mission, Some(repo))
-            ));
-        }
-        if !repo.architecture_notes.trim().is_empty() {
-            out.push_str(&format!(
-                "\n### Architecture Notes\n\n{}\n",
-                substitute_vars(repo.architecture_notes.trim(), mission, Some(repo))
-            ));
-        }
+    if !repo.has_agents_md && !repo.architecture_notes.trim().is_empty() {
+        out.push_str(&format!(
+            "\n### Architecture Notes\n\n{}\n",
+            substitute_vars(repo.architecture_notes.trim(), mission, Some(repo))
+        ));
     }
     out.push('\n');
 }
