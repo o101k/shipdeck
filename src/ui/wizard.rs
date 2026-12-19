@@ -3974,9 +3974,23 @@ fn render_step3_copy(
             });
         });
 
-        let mission = &mut data.missions[m_idx];
+        let (before, rest) = data.missions.split_at_mut(m_idx);
+        let (mission, after) = rest.split_first_mut().expect("selected task");
         if let Some(id) = mission.resolve_repo(&data.repos).map(|repo| repo.id) {
             let inline = mission.is_fast_mode();
+            let pass = mission.effective_pass_number();
+            let group = mission.group_key();
+            let mut passes = vec![(pass, mission.reports.as_mut_slice())];
+            for earlier in before.iter_mut().chain(after) {
+                if earlier.group_key() == group
+                    && earlier.effective_pass_number() < pass
+                    && earlier.is_fast_mode() == inline
+                    && (inline || earlier.repo_id == Some(id))
+                {
+                    passes.push((earlier.effective_pass_number(), earlier.reports.as_mut_slice()));
+                }
+            }
+            passes.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
             let repo = if inline {
                 mission.inline_repo.as_mut()
             } else {
@@ -3985,7 +3999,7 @@ fn render_step3_copy(
             if let Some(repo) = repo {
                 ui.separator();
                 actions.dirty |= state.verification.show(
-                    ui, tokens, repo, &mut mission.reports, Some((mission_id, inline)),
+                    ui, tokens, repo, &mut passes, Some((mission_id, inline)),
                 );
             }
         }

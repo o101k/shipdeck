@@ -2389,6 +2389,11 @@ fn repo_and_prompt_share_sortable_checks_without_changing_task_requirements() {
     );
     harness.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
     harness.run();
+    assert!(harness.query_by_label("Copy all checks").is_none());
+    harness.get_by_label("Saved repo checks (2)").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Saved repo checks (2)").click();
+    harness.run();
     assert!(harness.query_by_label("Add verification check").is_some());
     assert!(harness.query_by_label("Copy all checks").is_some());
     harness.get_by_label("Remove item 2").scroll_to_me();
@@ -2468,4 +2473,79 @@ severity = "minor"
             .suggested_verifications
             .is_empty()
     );
+}
+
+#[test]
+fn prompt_groups_pending_suggestions_by_pass_and_keeps_saved_checks_separate() {
+    fn report(checks: &[&str]) -> AgentReport {
+        AgentReport {
+            agent: "Reviewer".into(),
+            suggested_verifications: checks
+                .iter()
+                .map(|check| VerificationSuggestion {
+                    check: check.to_string(),
+                    replaces: None,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.repos[0].verification_notes = "- Already saved".into();
+    let mut first = data.missions.remove(0);
+    first.reports.push(report(&[
+        "First suggestion",
+        "Second suggestion",
+        "Already saved",
+        "Current suggestion",
+    ]));
+    let mut second = first.create_next_pass(2, first.id);
+    second
+        .reports
+        .push(report(&["Second suggestion"]));
+    let mut third = second.create_next_pass(3, first.id);
+    third.reports.push(report(&["Current suggestion"]));
+    let mut future = third.create_next_pass(4, first.id);
+    future.reports.push(report(&["Later suggestion"]));
+    let mut unrelated = first.clone();
+    unrelated.id = Uuid::new_v4();
+    unrelated.reports = vec![report(&["Unrelated suggestion"])];
+    data.settings.selected_mission_id = Some(third.id);
+    data.missions = vec![third, first, future, unrelated, second];
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert!(h.query_by_label("Saved repo checks (1)").is_some());
+    assert!(h.query_by_label("Copy all checks").is_none());
+    assert_eq!(h.query_all_by_label("Add check").count(), 1);
+    h.get_by_label("Suggestions from previous passes (2)")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("Suggestions from previous passes (2)")
+        .click();
+    h.run();
+    assert_eq!(h.query_all_by_label("Add check").count(), 3);
+    assert!(h.query_by_label("From pass 2").is_some());
+    assert!(h.query_by_label("From pass 1").is_some());
+    h.query_all_by_label("Add check")
+        .last()
+        .unwrap()
+        .scroll_to_me();
+    h.run();
+    h.query_all_by_label("Add check").last().unwrap().click();
+    h.run();
+    assert!(
+        h.query_by_label("Suggestions from previous passes (1)")
+            .is_some()
+    );
+    assert!(h.query_by_label("Saved repo checks (2)").is_some());
+    let data = &h.state().data;
+    assert!(
+        data.repos[0]
+            .verification_notes
+            .contains("First suggestion")
+    );
+    assert_eq!(data.missions[0].reports[0].suggested_verifications.len(), 1);
+    assert_eq!(data.missions[1].reports[0].suggested_verifications.len(), 3);
+    assert_eq!(data.missions[4].reports[0].suggested_verifications.len(), 1);
 }

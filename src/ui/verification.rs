@@ -83,6 +83,8 @@ pub struct VerificationEditor {
     suggestions: HashMap<SuggestionKey, String>,
     removed: Option<(String, String)>,
     last_notes: String,
+    previous_open: bool,
+    saved_open: bool,
 }
 
 impl VerificationEditor {
@@ -91,7 +93,7 @@ impl VerificationEditor {
         ui: &mut Ui,
         tokens: &ThemeTokens,
         repo: &mut RepoProfile,
-        reports: &mut [AgentReport],
+        passes: &mut [(u16, &mut [AgentReport])],
         task: Option<(Uuid, bool)>,
     ) -> bool {
         let scope = Some((repo.id, task.map(|(id, _)| id)));
@@ -102,13 +104,35 @@ impl VerificationEditor {
             };
         }
         let notes = &mut repo.verification_notes;
-        if matches!(task, Some((_, true))) {
-            ui.weak("Checks apply to this task’s inline repo only.");
-        } else if task.is_some() {
-            ui.weak(format!("Checks for future tasks in {}.", repo.name));
+        let list_id = Id::unique(("verification", scope));
+        if passes.is_empty() {
+            return self.list(ui, tokens, list_id, notes);
         }
-        let handled = self.review_suggestions(ui, tokens, reports, notes);
-        self.list(ui, tokens, Id::unique(("verification", scope)), notes) || handled
+        let inline = matches!(task, Some((_, true)));
+        if inline {
+            ui.weak("Checks apply to this task’s inline repo only.");
+        } else {
+            ui.weak(format!(
+                "Approved checks apply to future tasks in {}.",
+                repo.name
+            ));
+        }
+        let handled = self.review_suggestions(ui, tokens, passes, notes);
+        let count = rows(notes)
+            .iter()
+            .filter(|row| !row.trim().is_empty())
+            .count();
+        let title = if inline {
+            "Saved inline checks"
+        } else {
+            "Saved repo checks"
+        };
+        if count == 0 {
+            self.saved_open = true;
+        } else if disclosure(ui, tokens, format!("{title} ({count})"), self.saved_open) {
+            self.saved_open = !self.saved_open;
+        }
+        (self.saved_open && self.list(ui, tokens, list_id, notes)) || handled
     }
 
     pub fn commit_draft(&mut self, notes: &mut String) {
@@ -185,20 +209,54 @@ impl VerificationEditor {
         &mut self,
         ui: &mut Ui,
         tokens: &ThemeTokens,
-        reports: &mut [AgentReport],
+        passes: &mut [(u16, &mut [AgentReport])],
         notes: &mut String,
     ) -> bool {
         let mut seen = HashSet::new();
         let mut handled = None;
         let lines = rows(notes);
-        for suggestion in reports
+        let current = passes[0].0;
+        let mut pending = Vec::new();
+        for (pass, reports) in passes.iter() {
+            for suggestion in reports
+                .iter()
+                .rev()
+                .flat_map(|r| &r.suggested_verifications)
+            {
+                let key = suggestion_key(suggestion);
+                if valid_check(&lines, &suggestion.check, None) && seen.insert(key.clone()) {
+                    pending.push((*pass, suggestion, key));
+                }
+            }
+        }
+        let current_count = pending
             .iter()
-            .rev()
-            .flat_map(|r| &r.suggested_verifications)
-        {
-            let key = suggestion_key(suggestion);
-            if !valid_check(&lines, &suggestion.check, None) || !seen.insert(key.clone()) {
-                continue;
+            .take_while(|(pass, _, _)| *pass == current)
+            .count();
+        let previous_count = pending.len() - current_count;
+        if !pending.is_empty() {
+            ui.strong(format!(
+                "Pass {current} · Current suggestions ({current_count})"
+            ));
+        }
+        let mut last_pass = current;
+        for (index, (pass, suggestion, key)) in pending.into_iter().enumerate() {
+            if index == current_count {
+                if disclosure(
+                    ui,
+                    tokens,
+                    format!("Suggestions from previous passes ({previous_count})"),
+                    self.previous_open,
+                ) {
+                    self.previous_open = !self.previous_open;
+                }
+                if !self.previous_open {
+                    break;
+                }
+            }
+            if last_pass != pass {
+                ui.strong(format!("From pass {pass}"));
+                last_pass = pass;
             }
             let text = self
                 .suggestions
@@ -206,7 +264,7 @@ impl VerificationEditor {
                 .or_insert_with(|| suggestion.check.clone());
             ui.add_space(6.0);
             let target = suggestion.replaces.as_deref().and_then(|old| {
-                ui.label(format!("Previous check • {old}"));
+                ui.label(format!("Check to replace • {old}"));
                 let mut matches = lines
                     .iter()
                     .enumerate()
@@ -241,7 +299,10 @@ impl VerificationEditor {
         }
         if let Some(handled) = handled {
             self.suggestions.remove(&handled);
-            for report in reports {
+            for report in passes
+                .iter_mut()
+                .flat_map(|(_, reports)| reports.iter_mut())
+            {
                 report
                     .suggested_verifications
                     .retain(|s| suggestion_key(s) != handled);
@@ -251,6 +312,17 @@ impl VerificationEditor {
 
         false
     }
+}
+
+fn disclosure(ui: &mut Ui, tokens: &ThemeTokens, title: String, open: bool) -> bool {
+    ui.add_space(6.0);
+    ui.add(
+        StyledButton::new(tokens, title, ButtonTone::Secondary)
+            .disclosure_chevron(open)
+            .selected(open)
+            .min_size(egui::vec2(180.0, 32.0)),
+    )
+    .clicked()
 }
 
 type SuggestionKey = (String, Option<String>);
