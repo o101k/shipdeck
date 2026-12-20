@@ -701,6 +701,16 @@ fn sidebar_mission_passes_carryover_copy_and_auto_increment() {
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
     harness.run();
     assert!(harness.query_by_label("Notes from Previous Passes").is_some());
+    let check = harness.get_by_label("Keep the API stable.").rect();
+    let note = harness.get_by_label("Preserve the previous migration.").rect();
+    let remove_check = harness.get_by_label("Remove previous pass item 1").rect();
+    let remove_note = harness.get_by_label("Remove previous pass note 1").rect();
+    assert!((check.left() - note.left()).abs() <= 1.0, "{check:?} {note:?}");
+    assert!(
+        (remove_check.right() - remove_note.right()).abs() <= 1.0,
+        "{remove_check:?} {remove_note:?}"
+    );
+    assert!((note.center().y - remove_note.center().y).abs() <= 2.0, "{note:?} {remove_note:?}");
     harness.get_by_label("Clear").click();
     harness.run();
     assert!(harness.state().data.missions[0].carried_notes.is_empty());
