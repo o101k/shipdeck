@@ -76,11 +76,11 @@ pub fn step2_lock_reason(
     playbooks: &[Playbook],
     draft_extra_check: &str,
 ) -> Option<&'static str> {
-    if mission_has_step2_plan(mission, playbooks) {
-        return None;
-    }
     if !draft_extra_check.trim().is_empty() {
         return Some("Click Add to save your requirement to continue");
+    }
+    if mission_has_step2_plan(mission, playbooks) {
+        return None;
     }
     if mission.is_fast_mode() {
         Some("Add at least one requirement to continue")

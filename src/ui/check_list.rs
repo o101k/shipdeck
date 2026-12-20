@@ -413,6 +413,14 @@ impl CheckList {
                     )
                     .on_disabled_hover_text("Enter a nonempty, distinct item")
                     .clicked();
+                if matches!(kind, Kind::Task) {
+                    let hint = if self.draft.contains('\n') {
+                        "Click Add to save this requirement"
+                    } else {
+                        "Enter to add · Shift+Enter for a new line"
+                    };
+                    ui.label(RichText::new(hint).size(10.5).color(tokens.text_muted));
+                }
             });
         });
 

@@ -9,9 +9,13 @@
 
 ## Task Workflow
 
+In the Command Palette, type a repo name followed by part of a task title to narrow the results.
+
 1. **Repo** — Select a saved repository, attach a local workspace or worktree, or use Fast Mode to enter repo context inline.
 2. **Plan** — Start with requirements and checks, then add carried checks, focus areas, an optional playbook, scope boundaries, starting files, and execution preferences.
 3. **Prompt** — Review the concise one-liner, complete prompt, or generated Markdown brief. Copy the prompt, save the brief, and optionally include ShipDeck report-back instructions.
+
+Press **Enter** to add a single-line requirement. Use **Shift+Enter** for a new line and **Add** to save a multiline requirement. When switching tasks, ShipDeck keeps unfinished requirements and manual report drafts with their task for the current session. Add or clear a pending requirement before previewing or copying a prompt.
 
 Write requirements as observable outcomes, such as “After reopening a task, its checklist still shows completed items.” The brief asks for evidence and any verification gaps. Configure permissions, sandboxing, hooks, and required CI checks in your tools and repository.
 
