@@ -9,7 +9,7 @@
 
 ## Task Workflow
 
-From **Apps**, start a task, resume the selected task, or search tasks and commands. In the Command Palette, type a repo name followed by part of a task title to narrow the results.
+In the Command Palette, type a repo name followed by part of a task title to narrow the results.
 
 1. **Repo** — Select a saved repository, attach a local workspace or worktree, or use Fast Mode to enter repo context inline.
 2. **Plan** — Start with requirements and checks, then add carried checks, focus areas, an optional playbook, scope boundaries, starting files, and execution preferences.
@@ -61,12 +61,9 @@ When you rebuild later with `./scripts/bundle-macos.sh`, a running ShipDeck app 
 | --- | --- | --- |
 | Command Palette | `Cmd+K` | `Ctrl+K` |
 | New Task | `Cmd+N` | `Ctrl+N` |
-| New Task in selected repo | `Shift+Cmd+N` | `Ctrl+Shift+N` |
 | Copy Prompt & Write Markdown | `Cmd+Enter` | `Ctrl+Enter` |
 | Copy Full Prompt | `Shift+Cmd+Enter` | `Shift+Ctrl+Enter` |
 | Mark Task Done / Reopen | `Cmd+D` | `Ctrl+D` |
-
-**New Task** works from any app. **New Task in selected repo** opens Plan with the repo’s defaults, without carrying over the previous task’s requirements. It uses the selected profile in Repos or the current task’s saved repo in Tasks. If neither applies, it opens the usual task chooser.
 
 ## Persistence
 

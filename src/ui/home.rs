@@ -1,19 +1,14 @@
 use egui::{CornerRadius, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 
 use super::find_in_page::{FindAxis, searchable_scroll_area};
-use super::icon::UiIcon;
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
-    ButtonTone, InteractiveCardStyle, StyledButton, claim_form_entry_focus,
-    handle_horizontal_group_arrows, interactive_card, right_aligned_horizontal, shortcut_label,
+    InteractiveCardStyle, claim_form_entry_focus, handle_horizontal_group_arrows, interactive_card,
 };
 
 pub struct HomeActions {
     pub open_missions: bool,
     pub open_ports_config: bool,
-    pub new_task: bool,
-    pub open_palette: bool,
-    pub resume_task: bool,
 }
 
 impl HomeActions {
@@ -21,20 +16,11 @@ impl HomeActions {
         Self {
             open_missions: false,
             open_ports_config: false,
-            new_task: false,
-            open_palette: false,
-            resume_task: false,
         }
     }
 }
 
-pub struct HomeTask {
-    pub title: String,
-    pub repo: String,
-    pub step: String,
-}
-
-pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, task: Option<HomeTask>) -> HomeActions {
+pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
     let mut actions = HomeActions::empty();
 
     searchable_scroll_area(
@@ -48,66 +34,14 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, task: Option<HomeTask>) ->
             ui.add_space(10.0);
 
             // Header
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Apps")
-                        .size(20.0)
-                        .family(semibold_family())
-                        .color(tokens.text_primary),
-                );
-                right_aligned_horizontal(ui, "home_quick_actions", |ui| {
-                    let new = ui.add(
-                        StyledButton::new(
-                            tokens,
-                            format!("New Task    {}", shortcut_label("N")),
-                            ButtonTone::Primary,
-                        )
-                        .accessible_label("New Task")
-                        .font_size(13.0)
-                        .strong()
-                        .corner_radius(9)
-                        .min_size(egui::vec2(170.0, 36.0)),
-                    );
-                    if new.clicked() {
-                        actions.new_task = true;
-                    }
-                    let search = ui.add(
-                        StyledButton::new(
-                            tokens,
-                            format!("Search tasks & commands    {}", shortcut_label("K")),
-                            ButtonTone::Secondary,
-                        )
-                        .accessible_label("Search tasks & commands")
-                        .font_size(13.0)
-                        .strong()
-                        .corner_radius(9)
-                        .min_size(egui::vec2(280.0, 36.0)),
-                    );
-                    if search.clicked() {
-                        actions.open_palette = true;
-                    }
-                });
-            });
-            ui.add_space(10.0);
-            if let Some(task) = task {
-                let title = truncate_label(&task.title, 54);
-                let repo = truncate_label(&task.repo, 34);
-                let resume = ui.add(
-                    StyledButton::new(
-                        tokens,
-                        format!("Resume: {title}  ·  {repo}  ·  {}", task.step),
-                        ButtonTone::SoftAccent(tokens.accent_primary),
-                    )
-                    .trailing_icon(UiIcon::arrow_right())
-                    .font_size(13.0)
-                    .corner_radius(9)
-                    .min_size(egui::vec2(ui.available_width(), 36.0)),
-                );
-                if resume.clicked() {
-                    actions.resume_task = true;
-                }
-                ui.add_space(12.0);
-            }
+            ui.label(
+                RichText::new("Apps")
+                    .size(20.0)
+                    .family(semibold_family())
+                    .color(tokens.text_primary),
+            );
+
+            ui.add_space(14.0);
 
             // 2-column grid of app tiles
             let mut tile_items: Vec<(egui::Id, bool)> = Vec::with_capacity(2);
@@ -209,17 +143,6 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, task: Option<HomeTask>) ->
     );
 
     actions
-}
-
-fn truncate_label(value: &str, max_chars: usize) -> String {
-    let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
 }
 
 fn paint_missions_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {

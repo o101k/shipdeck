@@ -715,7 +715,7 @@ pub struct WizardActions {
 }
 
 impl WizardActions {
-    pub(crate) fn empty() -> Self {
+    fn empty() -> Self {
         Self {
             dirty: false,
             toast: None,
@@ -2019,7 +2019,7 @@ fn render_step1_repo(
 /// default playbook / fresh-review default, and attaches its saved local folder (read-only git
 /// inspection). Stays on Step 1 so the user can pick or create a worktree before advancing.
 /// Split out of the card loop so the loop can borrow `data.repos` in place.
-pub(crate) fn apply_repo_card_selection(
+fn apply_repo_card_selection(
     data: &mut AppData,
     m_idx: usize,
     repo_id: Uuid,

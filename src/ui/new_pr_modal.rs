@@ -7,7 +7,6 @@ use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
     ButtonTone, InteractiveCardStyle, StyledButton, interactive_card_labelled_by,
     request_focus_slot, restore_focus_id, right_aligned_horizontal, set_keyboard_focus_visible,
-    shortcut_label,
 };
 
 #[derive(Default)]
@@ -45,7 +44,6 @@ impl NewPrModalState {
 
 pub enum NewPrModalOutcome {
     Create(MissionMode),
-    CreateInRepo,
     Cancelled,
 }
 
@@ -60,7 +58,6 @@ pub fn render_new_pr_modal(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
     state: &mut NewPrModalState,
-    contextual_repo: Option<&str>,
 ) -> Option<NewPrModalOutcome> {
     if !state.is_open {
         return None;
@@ -85,7 +82,6 @@ pub fn render_new_pr_modal(
     let shadow_alpha = ((if tokens.is_dark { 150.0 } else { 60.0 }) * open_t).round() as u8;
 
     let mut chosen_mode: Option<MissionMode> = None;
-    let mut create_in_repo = false;
     let mut cancel_clicked = false;
     let mut normal_id: Option<egui::Id> = None;
     let mut fast_id: Option<egui::Id> = None;
@@ -177,39 +173,6 @@ pub fn render_new_pr_modal(
                 }
             });
 
-            if let Some(repo_name) = contextual_repo {
-                let repo_name = repo_name.trim();
-                let full_repo_name = if repo_name.is_empty() {
-                    "saved repo"
-                } else {
-                    repo_name
-                };
-                let repo_name = if full_repo_name.chars().count() > 32 {
-                    format!("{}…", full_repo_name.chars().take(31).collect::<String>())
-                } else {
-                    full_repo_name.to_string()
-                };
-                ui.add_space(10.0);
-                if ui
-                    .add(
-                        StyledButton::new(
-                            tokens,
-                            format!("New task in {repo_name}  ({})", shortcut_label("Shift+N")),
-                            ButtonTone::SoftAccent(tokens.accent_mint),
-                        )
-                        .font_size(12.5)
-                        .strong()
-                        .corner_radius(8)
-                        .min_size(egui::vec2(ui.available_width(), 34.0))
-                        .accessible_label(format!("New task in {full_repo_name}")),
-                    )
-                    .on_hover_text(full_repo_name)
-                    .clicked()
-                {
-                    create_in_repo = true;
-                }
-            }
-
             let measured_content_h = normal_natural_h.max(fast_natural_h);
             if measured_content_h > 0.0
                 && target_content_h.is_none_or(|prev| (prev - measured_content_h).abs() > 0.5)
@@ -255,11 +218,6 @@ pub fn render_new_pr_modal(
     if let Some(mode) = chosen_mode {
         state.close();
         return Some(NewPrModalOutcome::Create(mode));
-    }
-
-    if create_in_repo {
-        state.close();
-        return Some(NewPrModalOutcome::CreateInRepo);
     }
 
     if cancel_clicked || modal_resp.should_close() {

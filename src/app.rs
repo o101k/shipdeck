@@ -27,7 +27,7 @@ use crate::ui::find_in_page::{
     FindInPageState, PageLayerCapture, begin_frame, find_input_id, finish_frame, paint_index,
     render_find_bar,
 };
-use crate::ui::home::{HomeTask, render_home};
+use crate::ui::home::render_home;
 use crate::ui::left_rail::{
     FOCUS_SLOT_FIRST_PR_CARD, FOCUS_SLOT_NEW_PR_BTN, LeftRailState, SidebarFilter, render_left_rail,
 };
@@ -554,33 +554,7 @@ impl ShipDeckApp {
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                             match self.active_app {
                                 ActiveApp::Home => {
-                                    let selected_task = self.selected_mission_id.and_then(|id| {
-                                        self.data
-                                            .missions
-                                            .iter()
-                                            .find(|mission| mission.id == id)
-                                            .map(|mission| {
-                                                let repo = mission
-                                                    .resolve_repo(&self.data.repos)
-                                                    .map(|repo| repo.name.as_str())
-                                                    .or_else(|| {
-                                                        mission.attached_repo_display_name()
-                                                    })
-                                                    .unwrap_or("No repository");
-                                                HomeTask {
-                                                    title: mission.display_label(
-                                                        &self.data.playbooks,
-                                                        "New Task",
-                                                    ),
-                                                    repo: repo.to_owned(),
-                                                    step: self
-                                                        .resolve_step_for_mission(mission)
-                                                        .short_title()
-                                                        .to_owned(),
-                                                }
-                                            })
-                                    });
-                                    let h_actions = render_home(ui, &tokens, selected_task);
+                                    let h_actions = render_home(ui, &tokens);
                                     if h_actions.open_missions {
                                         self.active_app = ActiveApp::Missions;
                                         request_form_entry_focus(&ctx);
@@ -588,23 +562,6 @@ impl ShipDeckApp {
                                     if h_actions.open_ports_config {
                                         self.active_app = ActiveApp::PortsConfig;
                                         request_form_entry_focus(&ctx);
-                                    }
-                                    if h_actions.new_task {
-                                        self.open_new_pr_modal(&ctx, None);
-                                    }
-                                    if h_actions.open_palette {
-                                        self.left_rail_state.close_all_menus();
-                                        let prev_focus = ctx.memory(|m| m.focused());
-                                        self.command_palette.open_with_restore(prev_focus);
-                                    }
-                                    if h_actions.resume_task
-                                        && let Some(id) = self.selected_mission_id
-                                    {
-                                        self.apply_palette_action(
-                                            &ctx,
-                                            PaletteAction::SelectMission(id),
-                                            &tokens,
-                                        );
                                     }
                                 }
                                 ActiveApp::PortsConfig => {
@@ -843,27 +800,11 @@ impl ShipDeckApp {
             self.execute_delete(&ctx, target, &tokens);
         }
 
-        if self.new_pr_modal.is_open() {
-            let modal_repo_id = self.contextual_new_task_repo_id();
-            let modal_repo_name = modal_repo_id.and_then(|id| {
-                self.data
-                    .repos
-                    .iter()
-                    .find(|repo| repo.id == id)
-                    .map(|repo| repo.name.as_str())
-            });
-            match render_new_pr_modal(&ctx, &tokens, &mut self.new_pr_modal, modal_repo_name) {
-                Some(NewPrModalOutcome::Create(mode)) => {
-                    self.create_new_pr_review_with_mode(mode, &tokens);
-                    request_form_entry_focus(&ctx);
-                }
-                Some(NewPrModalOutcome::CreateInRepo) => {
-                    if let Some(repo_id) = modal_repo_id {
-                        self.create_new_task_in_repo(repo_id, &ctx, &tokens);
-                    }
-                }
-                Some(NewPrModalOutcome::Cancelled) | None => {}
-            }
+        if let Some(NewPrModalOutcome::Create(mode)) =
+            render_new_pr_modal(&ctx, &tokens, &mut self.new_pr_modal)
+        {
+            self.create_new_pr_review_with_mode(mode, &tokens);
+            request_form_entry_focus(&ctx);
         }
 
         if let Some(CustomSnoozeOutcome::Confirmed {
@@ -1564,58 +1505,6 @@ impl ShipDeckApp {
         self.new_pr_modal.open(prev_focus, restore_focus_slot);
     }
 
-    fn contextual_new_task_repo_id(&self) -> Option<Uuid> {
-        if self.active_app == ActiveApp::Missions && self.main_view == MainView::Repos {
-            return self
-                .repos_state
-                .selected_repo_id
-                .filter(|id| self.data.repos.iter().any(|repo| repo.id == *id));
-        }
-        if self.active_app != ActiveApp::Missions {
-            return None;
-        }
-        self.selected_mission_id
-            .and_then(|id| self.data.missions.iter().find(|mission| mission.id == id))
-            .filter(|mission| !mission.is_fast_mode())
-            .and_then(|mission| mission.repo_id)
-            .filter(|id| self.data.repos.iter().any(|repo| repo.id == *id))
-    }
-
-    fn create_new_task_in_repo(
-        &mut self,
-        repo_id: Uuid,
-        ctx: &egui::Context,
-        tokens: &ThemeTokens,
-    ) {
-        self.create_new_pr_review_with_mode(MissionMode::Normal, tokens);
-        let Some(mission_id) = self.selected_mission_id else {
-            return;
-        };
-        if let Some(m_idx) = self
-            .data
-            .missions
-            .iter()
-            .position(|mission| mission.id == mission_id)
-        {
-            let mut actions = crate::ui::wizard::WizardActions::empty();
-            crate::ui::wizard::apply_repo_card_selection(
-                &mut self.data,
-                m_idx,
-                repo_id,
-                &mut self.wizard_state,
-                tokens,
-                &mut actions,
-            );
-            self.dirty |= actions.dirty;
-            if let Some((message, color)) = actions.toast {
-                self.feedback.push_toast(message, color);
-            }
-        }
-        self.active_app = ActiveApp::Missions;
-        self.set_wizard_step(WizardStep::Step2Checks);
-        request_form_entry_focus(ctx);
-    }
-
     pub fn create_new_pr_review(&mut self, tokens: &ThemeTokens) {
         self.create_new_pr_review_with_mode(MissionMode::Normal, tokens);
     }
@@ -1638,7 +1527,6 @@ impl ShipDeckApp {
             ..Default::default()
         };
         let new_id = mission.id;
-        self.active_app = ActiveApp::Missions;
         self.save_current_mission_step();
         self.data.missions.insert(0, mission);
         self.set_selected_mission(Some(new_id));
@@ -2456,6 +2344,7 @@ impl ShipDeckApp {
                 focus_handled = true;
             }
             PaletteAction::NewPrReview => {
+                self.active_app = ActiveApp::Missions;
                 self.left_rail_state.close_all_menus();
                 self.new_pr_modal.open(prev_focus, None);
                 focus_handled = true;
@@ -2817,45 +2706,17 @@ impl ShipDeckApp {
             }
         }
 
-        let new_task_shortcut = ctx.input_mut(|i| {
-            let event_idx = i.events.iter().position(|event| {
-                matches!(event,
-                    egui::Event::Key {
-                        key: egui::Key::N,
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                        ..
-                    } if modifiers.command && !modifiers.alt
-                )
-            });
-            event_idx.and_then(|index| match i.events.remove(index) {
-                egui::Event::Key { modifiers, .. } => Some(modifiers.shift),
-                _ => None,
-            })
-        });
-        if new_task_shortcut == Some(true) {
-            if let Some(repo_id) = self.contextual_new_task_repo_id() {
-                self.create_new_task_in_repo(repo_id, ctx, tokens);
-            } else {
-                self.open_new_pr_modal(ctx, None);
-            }
-            return;
-        } else if new_task_shortcut == Some(false) {
-            self.open_new_pr_modal(ctx, None);
-            return;
-        }
-
         if self.active_app != ActiveApp::Missions {
             return;
         }
 
-        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_1, cmd_2, cmd_3) = ctx.input(|i| {
+        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
                 cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
                 cmd && i.key_pressed(egui::Key::D),
+                cmd && i.key_pressed(egui::Key::N),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num1),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num2),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num3),
@@ -2868,6 +2729,9 @@ impl ShipDeckApp {
             self.action_copy_prompt_and_write(ctx, tokens, None);
         } else if cmd_d {
             self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
+        } else if cmd_n {
+            self.left_rail_state.close_all_menus();
+            self.open_new_pr_modal(ctx, None);
         } else if let Some(m_id) = self.selected_mission_id {
             if cmd_1 {
                 self.set_wizard_step(WizardStep::Step1Repo);

@@ -345,131 +345,6 @@ fn new_pr_modal_focuses_primary_action_not_cancel() {
 }
 
 #[test]
-fn shift_cmd_n_starts_clean_task_at_selected_task_repo_plan() {
-    let temp = TempDir::new();
-    let mut data = fixture();
-    data.missions[0].extra_checks = vec!["prior check".into()];
-    data.missions[0].attached_repo_path = Some(PathBuf::from("/stale/path"));
-    let repo_id = data.repos[0].id;
-    let playbook_id = data.playbooks[0].id;
-    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
-    harness.run();
-    harness.key_press_modifiers(
-        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Key::N,
-    );
-    harness.run_steps(2);
-    let state = harness.state();
-    assert_eq!(state.data.missions.len(), 2);
-    assert_eq!(state.main_view, MainView::Wizard(WizardStep::Step2Checks));
-    assert_eq!(state.data.missions[0].repo_id, Some(repo_id));
-    assert_eq!(state.data.missions[0].playbook_id, Some(playbook_id));
-    assert!(state.data.missions[0].extra_checks.is_empty());
-    assert!(state.data.missions[0].attached_repo_path.is_none());
-    assert!(
-        harness
-            .get_by_label("Add Requirement or Check")
-            .is_focused()
-    );
-}
-
-#[test]
-fn repo_manager_selection_takes_priority_over_selected_task_repo() {
-    let temp = TempDir::new();
-    let mut data = fixture();
-    let selected_task_repo = data.repos[0].id;
-    let other_playbook = Playbook {
-        id: Uuid::new_v4(),
-        name: "Other".into(),
-        fresh_review: true,
-        ..Default::default()
-    };
-    let other_repo = RepoProfile {
-        id: Uuid::new_v4(),
-        name: "Other Repo".into(),
-        default_playbook_id: Some(other_playbook.id),
-        ..Default::default()
-    };
-    let selected_repo = other_repo.id;
-    data.repos.push(other_repo);
-    data.playbooks.push(other_playbook);
-    let mut harness = harness_with_data(&temp, data, MainView::Repos);
-    harness.state_mut().repos_state.selected_repo_id = Some(selected_repo);
-    harness.run();
-    harness.key_press_modifiers(
-        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Key::N,
-    );
-    harness.run_steps(2);
-    assert_eq!(
-        harness.state().data.missions[0].repo_id,
-        Some(selected_repo)
-    );
-    assert_ne!(
-        harness.state().data.missions[0].repo_id,
-        Some(selected_task_repo)
-    );
-    assert_eq!(
-        harness.state().data.missions[0].playbook_id,
-        harness
-            .state()
-            .data
-            .repos
-            .iter()
-            .find(|repo| repo.id == selected_repo)
-            .unwrap()
-            .default_playbook_id
-    );
-}
-
-#[test]
-fn new_task_modal_repo_action_and_no_repo_shortcut_fallback() {
-    let temp = TempDir::new();
-    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
-    harness.run();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
-    harness.run();
-    assert!(harness.query_by_label("New task in Example Repo").is_some());
-    harness.get_by_label("New task in Example Repo").click();
-    harness.run_steps(2);
-    assert_eq!(
-        harness.state().main_view,
-        MainView::Wizard(WizardStep::Step2Checks)
-    );
-    assert_eq!(harness.state().data.missions.len(), 2);
-
-    let temp = TempDir::new();
-    let mut data = fixture();
-    data.missions[0].mode = MissionMode::Fast;
-    data.missions[0].repo_id = None;
-    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
-    harness.run();
-    harness.key_press_modifiers(
-        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Key::N,
-    );
-    harness.run();
-    assert!(harness.state().new_pr_modal.is_open());
-    assert!(harness.query_by_label("Normal Mode").is_some());
-    assert!(harness.query_by_label("New task in Example Repo").is_none());
-}
-
-#[test]
-fn cmd_n_from_ports_cancel_keeps_location() {
-    let temp = TempDir::new();
-    let mut harness = new_harness(&temp, MainView::Repos);
-    harness.state_mut().active_app = ActiveApp::PortsConfig;
-    harness.run();
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
-    harness.run();
-    assert!(harness.state().new_pr_modal.is_open());
-    harness.key_press(egui::Key::Escape);
-    harness.run();
-    assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
-    assert_eq!(harness.state().main_view, MainView::Repos);
-}
-
-#[test]
 fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_playbooks() {
     let temp = TempDir::new();
     let mission = Mission {
@@ -1066,29 +941,24 @@ fn find_in_page_home_bar_counters_navigation_and_escape_close() {
             .memory(|m| m.has_focus(shipdeck::ui::find_in_page::find_input_id()))
     );
 
-    // Typing a query discovers matches live. Home includes the launcher and
-    // task tile copy; the TopBar and find bar's own text must NOT count.
+    // Typing a query discovers matches live. Home shows "Tasks" and
+    // "Task briefs, ..." — exactly 2 matches: the TopBar's own "Tasks"
+    // app-switcher text and the find bar's own "Task" text must NOT count.
     harness.event(egui::Event::Text("Task".to_owned()));
     harness.run();
-    assert_eq!(harness.state().find_in_page.match_count(), 4);
-    assert!(harness.query_by_label("1 / 4").is_some());
+    assert_eq!(harness.state().find_in_page.match_count(), 2);
+    assert!(harness.query_by_label("1 / 2").is_some());
 
     // Next/prev buttons cycle with wrap-around.
     harness.get_by_label("Next match").click();
     harness.run();
-    assert!(harness.query_by_label("2 / 4").is_some());
+    assert!(harness.query_by_label("2 / 2").is_some());
     harness.get_by_label("Next match").click();
     harness.run();
-    assert!(harness.query_by_label("3 / 4").is_some());
-    harness.get_by_label("Next match").click();
-    harness.run();
-    assert!(harness.query_by_label("4 / 4").is_some());
-    harness.get_by_label("Next match").click();
-    harness.run();
-    assert!(harness.query_by_label("1 / 4").is_some());
+    assert!(harness.query_by_label("1 / 2").is_some());
     harness.get_by_label("Previous match").click();
     harness.run();
-    assert!(harness.query_by_label("4 / 4").is_some());
+    assert!(harness.query_by_label("2 / 2").is_some());
 
     // Re-pressing Cmd+F refocuses the input; Enter / Shift+Enter then step
     // through matches without ever leaving the find input (Chrome behavior).
@@ -1096,10 +966,10 @@ fn find_in_page_home_bar_counters_navigation_and_escape_close() {
     harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
-    assert!(harness.query_by_label("1 / 4").is_some());
+    assert!(harness.query_by_label("1 / 2").is_some());
     harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
     harness.run();
-    assert!(harness.query_by_label("4 / 4").is_some());
+    assert!(harness.query_by_label("2 / 2").is_some());
     assert!(
         harness
             .ctx
@@ -1112,7 +982,7 @@ fn find_in_page_home_bar_counters_navigation_and_escape_close() {
     assert!(!harness.state().find_in_page.is_open);
     assert_eq!(harness.state().find_in_page.match_count(), 0);
     assert!(harness.query_by_label("Close find bar").is_none());
-    assert!(harness.query_by_label("1 / 4").is_none());
+    assert!(harness.query_by_label("1 / 2").is_none());
 }
 
 #[test]
