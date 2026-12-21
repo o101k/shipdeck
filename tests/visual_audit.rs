@@ -105,7 +105,11 @@ fn render_all_views_screenshots() {
     second.title = "Cover edge cases".into();
     second.extra_checks = vec!["Exercise empty inputs and boundary values.".into()];
     second.last_step = Some(WizardStep::Step2Checks);
-    data.missions.push(second);
+    let mut third = second.clone();
+    third.id = Uuid::new_v4();
+    third.title = "Verify migration".into();
+    third.extra_checks = vec!["Confirm existing projects still load.".into()];
+    data.missions.extend([second, third]);
     storage.save_all(&data).expect("write screenshot fixture");
     let mut app = ShipDeckApp::new(storage);
     app.active_app = ActiveApp::Home;
@@ -130,6 +134,10 @@ fn render_all_views_screenshots() {
     harness.state_mut().main_view = MainView::Wizard(WizardStep::Step2Checks);
     harness.run();
     harness.get_by_label("Task actions: Cover edge cases").click();
+    harness.run();
+    harness.get_by_label("Open in split").click();
+    harness.run();
+    harness.get_by_label("Task actions: Verify migration").click();
     harness.run();
     harness.get_by_label("Open in split").click();
     harness.run();

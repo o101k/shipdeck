@@ -747,6 +747,7 @@ pub fn render_wizard(
     output_tab: &mut OutputTab,
     compiled: Option<&CompiledMission>,
     state: &mut WizardState,
+    split: bool,
 ) -> WizardActions {
     let mut actions = WizardActions::empty();
 
@@ -882,7 +883,7 @@ pub fn render_wizard(
         ui,
         tokens,
         step,
-        &active_pr_title,
+        if split { "" } else { &active_pr_title },
         active_pr_repo.as_deref(),
         active_pr_attached_target.as_deref(),
         active_pr_is_fast,
@@ -1212,7 +1213,7 @@ fn render_stepper_bar(
                             }
                         }
 
-                        if pill_rem_w >= 88.0 {
+                        if !pr_title.is_empty() && pill_rem_w >= 88.0 {
                             let pill_accent = if is_fast_mode {
                                 tokens.accent_mint
                             } else {
