@@ -677,11 +677,11 @@ fn playbooks_guardrails_fresh_review_and_report_flow() {
     harness.get_by_label("Feature Build").click();
     harness.run();
     assert!(harness.state().data.missions[0].fresh_review);
+    harness.get_by_label("Next: Prompt").click();
+    harness.run();
     harness.get_by_label("Include report-back").click();
     harness.run();
     assert!(harness.state().data.missions[0].include_report_instructions);
-    harness.get_by_label("Next: Prompt").click();
-    harness.run();
     let compiled = harness.state().compiled_selected().expect("compiled prompt");
     assert!(compiled.mission_md.contains("Fresh-Context Review"));
     assert!(compiled.mission_md.contains("Add a regression test."));
