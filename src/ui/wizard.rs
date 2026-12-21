@@ -1787,40 +1787,6 @@ fn render_step1_repo(
                                 )
                                 .selectable(false),
                             );
-                            if !repo.tech_stack.is_empty() {
-                                ui.add_space(6.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-                                    for tag in repo.tech_stack.iter().take(4) {
-                                        Frame::new()
-                                            .fill(tokens.bg_input)
-                                            .corner_radius(CornerRadius::same(5))
-                                            .inner_margin(Margin::symmetric(6, 2))
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(tag)
-                                                            .size(10.5)
-                                                            .color(tokens.text_secondary),
-                                                    )
-                                                    .selectable(false),
-                                                );
-                                            });
-                                    }
-                                });
-                            }
-                            if let Some(summary) = repo_verification_summary(repo) {
-                                ui.add_space(5.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(summary)
-                                            .size(11.5)
-                                            .color(tokens.text_muted),
-                                    )
-                                    .truncate()
-                                    .selectable(false),
-                                );
-                            }
                         },
                     );
                     if pair_idx == 0 && col_idx == 0 {
@@ -4756,24 +4722,6 @@ fn render_agent_reports_card(
                 });
         }
     });
-}
-
-fn repo_verification_summary(repo: &RepoProfile) -> Option<String> {
-    let notes = repo.verification_notes.trim();
-    if !notes.is_empty() {
-        return Some(notes.to_string());
-    }
-    let mut legacy = Vec::new();
-    if !repo.commands.test.trim().is_empty() {
-        legacy.push(repo.commands.test.trim());
-    }
-    if !repo.commands.lint.trim().is_empty() {
-        legacy.push(repo.commands.lint.trim());
-    }
-    if !legacy.is_empty() {
-        return Some(legacy.join(" · "));
-    }
-    None
 }
 
 fn slugify_simple(input: &str) -> String {
