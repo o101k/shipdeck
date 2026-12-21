@@ -19,3 +19,4 @@ pub mod theme;
 pub mod top_bar;
 pub mod widgets;
 pub mod wizard;
+pub(crate) mod task_layout;

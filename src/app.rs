@@ -54,7 +54,7 @@ use crate::ui::widgets::{
     request_form_entry_focus, restore_focus_id, set_focus_region_bounds,
 };
 use crate::ui::wizard::{
-    WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
+    WizardActions, WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
 };
 use crate::updater::{UpdateMonitor, spawn_update_and_restart};
 
@@ -79,7 +79,18 @@ impl Default for MainView {
     }
 }
 
+// The focused pane uses the existing app selection and wizard fields so shortcuts
+// and commands always target it. Background editors live only for this session.
+struct TaskPane {
+    step: WizardStep,
+    state: WizardState,
+    tab: OutputTab,
+    preview: Option<(i64, CompiledMission)>,
+}
+
 pub struct ShipDeckApp {
+    layout: Option<crate::ui::task_layout::Layout>,
+    panes: HashMap<Uuid, TaskPane>,
     pub storage: StorageManager,
     pub data: AppData,
     pub chips_catalog: Vec<FocusChip>,
@@ -210,6 +221,8 @@ impl ShipDeckApp {
             cached_step3_compiled: None,
             sidebar_filter: initial_sidebar_filter,
             left_rail_state,
+            layout: None,
+            panes: HashMap::new(),
             wizard_state: WizardState::default(),
             task_drafts: HashMap::new(),
             repos_state,
@@ -299,7 +312,10 @@ impl ShipDeckApp {
     }
 
     pub fn compiled_selected(&self) -> Option<CompiledMission> {
-        let m_id = self.selected_mission_id?;
+        self.compile_task(self.selected_mission_id?)
+    }
+
+    fn compile_task(&self, m_id: Uuid) -> Option<CompiledMission> {
         let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
         let repo = mission.resolve_repo(&self.data.repos);
         let playbook = mission.resolve_playbook(&self.data.playbooks);
@@ -352,6 +368,16 @@ impl ShipDeckApp {
     /// Also drops them when something mutated app data this frame and requests one repaint so
     /// an in-view Step 3 edit refreshes immediately on the next pass.
     fn invalidate_step3_compiled_cache(&mut self, ctx: &egui::Context) {
+        if self.dirty
+            || !matches!(self.main_view, MainView::Wizard(_))
+            || self.active_app != ActiveApp::Missions
+        {
+            for other in self.panes.values_mut() {
+                if other.preview.take().is_some() {
+                    ctx.request_repaint();
+                }
+            }
+        }
         if !self.is_on_step3() {
             self.cached_step3_compiled = None;
         } else if self.dirty && self.cached_step3_compiled.take().is_some() {
@@ -427,16 +453,17 @@ impl ShipDeckApp {
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
             self.feedback.push_toast(msg, col);
         }
-        let (wt_dirty, wt_toasts) = self.wizard_state.poll_worktree_workers(
-            &mut self.data.missions,
-            self.selected_mission_id,
-            &tokens,
+        let panes = std::iter::once((&mut self.wizard_state, self.selected_mission_id)).chain(
+            self.panes
+                .iter_mut()
+                .map(|(id, p)| (&mut p.state, Some(*id))),
         );
-        if wt_dirty {
-            self.dirty = true;
-        }
-        for (msg, col) in wt_toasts {
-            self.feedback.push_toast(msg, col);
+        for (state, id) in panes {
+            let (dirty, toasts) = state.poll_worktree_workers(&mut self.data.missions, id, &tokens);
+            self.dirty |= dirty;
+            for (msg, col) in toasts {
+                self.feedback.push_toast(msg, col);
+            }
         }
         self.drain_menu_bar_commands(&ctx, &tokens);
         self.tick_sprint_timer(&ctx, &tokens);
@@ -525,6 +552,11 @@ impl ShipDeckApp {
 
         let max_col_width = match self.active_app {
             ActiveApp::Home => 820.0,
+            ActiveApp::Missions
+                if self.layout.is_some() && matches!(self.main_view, MainView::Wizard(_)) =>
+            {
+                f32::INFINITY
+            }
             ActiveApp::Missions | ActiveApp::PortsConfig => 760.0,
         };
 
@@ -580,27 +612,10 @@ impl ShipDeckApp {
                                 }
                                 ActiveApp::Missions => match self.main_view {
                                     MainView::Wizard(step) => {
-                                        self.sync_step3_compiled_cache();
-                                        let compiled = self
-                                            .cached_step3_compiled
-                                            .as_ref()
-                                            .map(|(_, _, cached)| cached);
-                                        let w_actions = render_wizard(
-                                            ui,
-                                            &tokens,
-                                            step,
-                                            &mut self.data,
-                                            self.selected_mission_id,
-                                            &self.chips_catalog,
-                                            &mut self.output_tab,
-                                            compiled,
-                                            &mut self.wizard_state,
-                                        );
-                                        // Read everything the cached prompt is needed for before
-                                        // the `&mut self` action handlers below run.
+                                        let (step, w_actions) = self.task_panes(ui, &tokens, step);
                                         let copy_path_text = compiled_path_text(
                                             w_actions.copy_file_path,
-                                            compiled,
+                                            self.cached_step3_compiled.as_ref().map(|c| &c.2),
                                         );
                                         if w_actions.dirty {
                                             self.dirty = true;
@@ -903,8 +918,252 @@ impl ShipDeckApp {
             ^ flags.rotate_left(55)
     }
 
+    fn open_split(&mut self, id: Uuid) {
+        let Some(current) = self.selected_mission_id else {
+            return;
+        };
+        if current == id {
+            return;
+        }
+        let Some(target) = self.data.missions.iter().find(|m| m.id == id) else {
+            return;
+        };
+        let next = self.resolve_step_for_mission(target);
+        if !matches!(self.main_view, MainView::Wizard(_)) {
+            self.return_to_active_pr_wizard();
+        }
+        self.save_current_mission_step();
+        self.wizard_state.close_open_in_menu();
+        self.wizard_state.close_wt_menu();
+        if self.panes.contains_key(&id) {
+            self.focus_pane(id);
+            return;
+        }
+        let MainView::Wizard(step) = self.main_view else {
+            return;
+        };
+        self.layout
+            .get_or_insert_with(|| crate::ui::task_layout::Layout::new(current))
+            .add(current, id);
+        self.panes.insert(
+            current,
+            TaskPane {
+                step,
+                state: std::mem::take(&mut self.wizard_state),
+                tab: std::mem::replace(&mut self.output_tab, OutputTab::OneLiner),
+                preview: None,
+            },
+        );
+        self.selected_mission_id = None;
+        self.set_selected_mission(Some(id));
+        self.main_view = MainView::Wizard(next);
+    }
+
+    fn focus_pane(&mut self, id: Uuid) {
+        let Some(mut other) = self.panes.remove(&id) else {
+            return;
+        };
+        let current = self
+            .selected_mission_id
+            .replace(id)
+            .expect("split has a selected task");
+        std::mem::swap(&mut self.wizard_state, &mut other.state);
+        std::mem::swap(&mut self.output_tab, &mut other.tab);
+        if let MainView::Wizard(step) = &mut self.main_view {
+            std::mem::swap(step, &mut other.step);
+        } else {
+            other.step = self
+                .return_wizard_step
+                .replace(other.step)
+                .unwrap_or_default();
+        }
+        other.state.close_open_in_menu();
+        other.state.close_wt_menu();
+        other.preview = None;
+        self.panes.insert(current, other);
+        self.data.settings.selected_mission_id = Some(id);
+        self.cached_step3_compiled = None;
+        self.dirty = true;
+    }
+
+    fn close_pane(&mut self, id: Uuid) {
+        if self.selected_mission_id == Some(id) {
+            let Some(next) = self.layout.as_ref().and_then(|tree| tree.neighbor(id)) else {
+                return;
+            };
+            self.save_current_mission_step();
+            self.save_selected_task_draft();
+            self.focus_pane(next);
+        } else if let Some(other) = self.panes.get_mut(&id) {
+            Self::store_draft(&mut self.task_drafts, id, &mut other.state);
+        }
+        self.panes.remove(&id);
+        if self.panes.is_empty() {
+            self.layout = None;
+        } else if let Some(tree) = &mut self.layout {
+            tree.remove(id);
+        }
+    }
+
+    fn reconcile_split(&mut self) {
+        if self.layout.is_none() {
+            return;
+        }
+        let missing: Vec<_> = self
+            .panes
+            .keys()
+            .copied()
+            .chain(self.selected_mission_id)
+            .filter(|id| !self.data.missions.iter().any(|m| m.id == *id))
+            .collect();
+        for id in missing {
+            self.close_pane(id);
+        }
+    }
+
+    fn render_selected_task(
+        &mut self,
+        ui: &mut egui::Ui,
+        tokens: &ThemeTokens,
+        step: WizardStep,
+    ) -> WizardActions {
+        self.sync_step3_compiled_cache();
+        render_wizard(
+            ui,
+            tokens,
+            step,
+            &mut self.data,
+            self.selected_mission_id,
+            &self.chips_catalog,
+            &mut self.output_tab,
+            self.cached_step3_compiled.as_ref().map(|c| &c.2),
+            &mut self.wizard_state,
+            self.layout.is_some(),
+        )
+    }
+
+    fn task_panes(
+        &mut self,
+        ui: &mut egui::Ui,
+        tokens: &ThemeTokens,
+        step: WizardStep,
+    ) -> (WizardStep, WizardActions) {
+        if self.layout.is_none() {
+            return (step, self.render_selected_task(ui, tokens, step));
+        }
+        let available = ui.available_size();
+        egui::ScrollArea::both()
+            .id_salt("split_workspace")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let panes = self.layout.as_mut().unwrap().arrange(ui, tokens, available);
+                let pressed = ui.input(|i| i.pointer.any_pressed());
+                let focused = ui
+                    .memory(|m| m.focused())
+                    .and_then(|id| ui.ctx().read_response(id));
+                for &(id, rect) in &panes {
+                    if (pressed && ui.rect_contains_pointer(rect))
+                        || (!pressed
+                            && ui.ctx().dragged_id().is_none()
+                            && focused.as_ref().is_some_and(|r| {
+                                r.layer_id == ui.layer_id() && rect.contains(r.rect.center())
+                            }))
+                    {
+                        self.focus_pane(id);
+                        break;
+                    }
+                }
+                let MainView::Wizard(step) = self.main_view else {
+                    unreachable!()
+                };
+                let active = self.selected_mission_id.unwrap();
+                let mut close = None;
+                let mut actions = None;
+                // The focused editor gets first claim on pending form focus.
+                for &(id, rect) in panes
+                    .iter()
+                    .filter(|(id, _)| *id == active)
+                    .chain(panes.iter().filter(|(id, _)| *id != active))
+                {
+                    let mut pane = ui.new_child(
+                        egui::UiBuilder::new()
+                            .scope_id(egui::Id::unique(("task_pane", id)))
+                            .max_rect(rect),
+                    );
+                    pane.shrink_clip_rect(rect);
+                    let title = self
+                        .data
+                        .missions
+                        .iter()
+                        .find(|m| m.id == id)
+                        .unwrap()
+                        .display_label(&self.data.playbooks, "New Task");
+                    if crate::ui::task_layout::header(&mut pane, tokens, id, &title, id == active) {
+                        close = Some(id);
+                    }
+                    if id == active {
+                        actions = Some(self.render_selected_task(&mut pane, tokens, step));
+                    } else {
+                        self.render_background_task(&mut pane, tokens, id);
+                    }
+                }
+                self.layout.as_mut().unwrap().dock(ui, tokens, &panes);
+                if let Some(id) = close {
+                    self.close_pane(id);
+                }
+                (step, actions.unwrap())
+            })
+            .inner
+    }
+
+    fn render_background_task(&mut self, pane: &mut egui::Ui, tokens: &ThemeTokens, id: Uuid) {
+        let other = &self.panes[&id];
+        let day = Timestamp::now().as_second().div_euclid(86_400);
+        if other.step == WizardStep::Step3Copy
+            && (self.dirty || other.preview.as_ref().is_none_or(|(d, _)| *d != day))
+        {
+            let preview = self.compile_task(id).map(|prompt| (day, prompt));
+            self.panes.get_mut(&id).unwrap().preview = preview;
+        }
+        let other = self.panes.get_mut(&id).unwrap();
+        let background = render_wizard(
+            pane,
+            tokens,
+            other.step,
+            &mut self.data,
+            Some(id),
+            &self.chips_catalog,
+            &mut other.tab,
+            other.preview.as_ref().map(|(_, prompt)| prompt),
+            &mut other.state,
+            true,
+        );
+        self.dirty |= background.dirty;
+        if let Some((msg, color)) = background.toast {
+            self.feedback.push_toast(msg, color);
+        }
+    }
+
     fn set_selected_mission(&mut self, id: Option<Uuid>) {
+        if let Some(id) = id
+            && self.panes.contains_key(&id)
+        {
+            self.focus_pane(id);
+            return;
+        }
+        if id.is_none()
+            && let Some(current) = self.selected_mission_id
+            && self.layout.is_some()
+        {
+            self.close_pane(current);
+            return;
+        }
         if self.selected_mission_id != id {
+            if let (Some(layout), Some(current), Some(next)) =
+                (&mut self.layout, self.selected_mission_id, id)
+            {
+                layout.replace(current, next);
+            }
             self.save_selected_task_draft();
             self.cached_step3_compiled = None;
             let draft = id
@@ -927,12 +1186,16 @@ impl ShipDeckApp {
         let Some(id) = self.selected_mission_id else {
             return;
         };
+        Self::store_draft(&mut self.task_drafts, id, &mut self.wizard_state);
+    }
+
+    fn store_draft(drafts: &mut HashMap<Uuid, TaskDrafts>, id: Uuid, state: &mut WizardState) {
         let draft = TaskDrafts {
-            requirement: std::mem::take(&mut self.wizard_state.checks.draft),
-            report_agent: std::mem::take(&mut self.wizard_state.draft_report_agent),
-            report_verdict: std::mem::take(&mut self.wizard_state.draft_report_verdict),
-            report_summary: std::mem::take(&mut self.wizard_state.draft_report_summary),
-            report_finding: std::mem::take(&mut self.wizard_state.draft_report_finding),
+            requirement: std::mem::take(&mut state.checks.draft),
+            report_agent: std::mem::take(&mut state.draft_report_agent),
+            report_verdict: std::mem::take(&mut state.draft_report_verdict),
+            report_summary: std::mem::take(&mut state.draft_report_summary),
+            report_finding: std::mem::take(&mut state.draft_report_finding),
         };
         if !draft.requirement.is_empty()
             || !draft.report_agent.is_empty()
@@ -940,9 +1203,9 @@ impl ShipDeckApp {
             || !draft.report_finding.is_empty()
             || draft.report_verdict != ReportVerdict::default()
         {
-            self.task_drafts.insert(id, draft);
+            drafts.insert(id, draft);
         } else {
-            self.task_drafts.remove(&id);
+            drafts.remove(&id);
         }
     }
 
@@ -1080,6 +1343,9 @@ impl ShipDeckApp {
             self.left_rail_state.close_all_menus();
             self.open_new_pr_modal(ctx, Some(FOCUS_SLOT_NEW_PR_BTN));
         }
+        if let Some(id) = actions.split_mission {
+            self.open_split(id);
+        }
         if let Some(id) = actions.select_mission {
             let prev_id = self.selected_mission_id;
             let same_mission_in_wizard =
@@ -1200,6 +1466,7 @@ impl ShipDeckApp {
                 let group_key = self.data.missions[removed_pos].group_key();
                 let was_group_done = is_mission_group_done_in(&self.data.missions, group_key);
                 self.data.missions.remove(removed_pos);
+                self.reconcile_split();
 
                 // Preserve the mission's own Done/Active status on any remaining passes
                 // in the series so deleting the last active pass does not implicitly move
@@ -1291,10 +1558,9 @@ impl ShipDeckApp {
                     .iter()
                     .position(|m| m.group_key() == series_key)
                     .unwrap_or(0);
-                let selected_was_removed = self
-                    .selected_mission_id
-                    .is_some_and(|sel| group_ids.contains(&sel));
                 self.data.missions.retain(|m| m.group_key() != series_key);
+                self.reconcile_split();
+                let selected_was_removed = self.selected_mission_id.is_some_and(|sel| group_ids.contains(&sel));
 
                 let filter = self.sidebar_filter;
                 let matches_filter = |missions: &[Mission], m: &Mission| match filter {
@@ -2898,6 +3164,10 @@ impl ShipDeckApp {
 
         self.last_persisted.missions = new_missions.clone();
         self.data.missions = new_missions;
+        for other in self.panes.values_mut() {
+            other.preview = None;
+        }
+        self.reconcile_split();
         // The reload does not flag `dirty`, so drop the Step 3 prompt cache explicitly.
         self.cached_step3_compiled = None;
         if let Some(sel_id) = self.selected_mission_id
@@ -3133,6 +3403,42 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn deleting_either_split_task_keeps_the_surviving_editor() {
+        for delete_focused in [false, true] {
+            let tmp = TempDir::new("split_delete");
+            let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
+            let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+            app.data.missions = ids
+                .into_iter()
+                .map(|id| crate::model::Mission {
+                    id,
+                    ..Default::default()
+                })
+                .collect();
+            app.set_selected_mission(Some(ids[0]));
+            app.wizard_state.checks.draft = "left".into();
+            app.open_split(ids[2]);
+            app.wizard_state.checks.draft = "right".into();
+            let target = if delete_focused {
+                super::DeleteTarget::Mission { mission_id: ids[2] }
+            } else {
+                super::DeleteTarget::MissionSeries { series_key: ids[0] }
+            };
+            let tokens = app.current_tokens;
+            app.execute_delete(&egui::Context::default(), target, &tokens);
+            assert!(app.layout.is_none());
+            assert_eq!(
+                app.selected_mission_id,
+                Some(if delete_focused { ids[0] } else { ids[2] })
+            );
+            assert_eq!(
+                app.wizard_state.checks.draft,
+                if delete_focused { "left" } else { "right" }
+            );
         }
     }
 

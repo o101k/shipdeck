@@ -1279,6 +1279,7 @@ fn drag_pointer(harness: &mut Harness<'_, ShipDeckApp>, from: egui::Pos2, to: eg
         pressed: false,
         modifiers: egui::Modifiers::NONE,
     });
+    harness.run_steps(3);
     harness.run();
 }
 
@@ -2558,4 +2559,149 @@ fn prompt_groups_pending_suggestions_by_pass_and_keeps_saved_checks_separate() {
     assert_eq!(data.missions[0].reports[0].suggested_verifications.len(), 1);
     assert_eq!(data.missions[1].reports[0].suggested_verifications.len(), 3);
     assert_eq!(data.missions[4].reports[0].suggested_verifications.len(), 1);
+}
+
+#[test]
+fn split_tasks_focus_switch_resize_and_close_without_losing_drafts() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first = data.missions[0].id;
+    data.settings.selected_mission_id = Some(first);
+    for name in ["Beta", "Gamma"] {
+        let mut task = data.missions[0].clone();
+        task.id = Uuid::new_v4();
+        task.title = name.into();
+        data.missions.push(task);
+    }
+    let second = data.missions[1].id;
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    h.state_mut().wizard_state.checks.draft = "First draft".into();
+    h.get_by_label("Task actions: Beta").click();
+    h.run();
+    h.get_by_label("Open in split").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    let left = h.get_by_label("Close pane: Test mission").rect();
+    let right = h.get_by_label("Close pane: Beta").rect();
+    assert!(left.right() < right.left());
+    assert_eq!(left.top(), right.top());
+    h.state_mut().wizard_state.draft_report_summary = "Second draft".into();
+    h.get_by_label("Requirements & Checks").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    assert_eq!(h.state().wizard_state.checks.draft, "First draft");
+    h.query_all_by_label("2. Plan")
+        .find(|node| node.rect().left() > left.right())
+        .unwrap()
+        .click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    assert_eq!(h.query_all_by_label("Requirements & Checks").count(), 2);
+    h.state_mut().wizard_state.checks.draft = "Save on Beta".into();
+    h.run();
+    h.query_all_by_label("Add")
+        .find(|node| node.rect().left() > left.right())
+        .unwrap()
+        .click();
+    h.run();
+    assert_eq!(h.state().data.missions[1].extra_checks, ["Save on Beta"]);
+    assert!(h.state().data.missions[0].extra_checks.is_empty());
+    h.get_by_label("Task: Test mission (Example Repo, Active)")
+        .click();
+    h.run();
+    assert_eq!(h.state().wizard_state.checks.draft, "First draft");
+    h.get_by_label("Task: Gamma (Example Repo, Active)").click();
+    h.run();
+    assert!(h.query_by_label("Close pane: Test mission").is_none());
+    h.set_size(egui::vec2(980.0, 850.0));
+    h.run();
+    assert!(
+        h.get_by_label("Close pane: Gamma").rect().bottom()
+            < h.get_by_label("Close pane: Beta").rect().top()
+    );
+    h.get_by_label("Close pane: Gamma").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    assert_eq!(h.state().wizard_state.draft_report_summary, "Second draft");
+    assert!(h.query_by_label("Close pane: Beta").is_none());
+    h.get_by_label("Task: Test mission (Example Repo, Active)")
+        .click();
+    h.run();
+    assert_eq!(h.state().wizard_state.checks.draft, "First draft");
+}
+
+#[test]
+fn split_panes_drag_dividers_swap_dock_and_collapse() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.settings.selected_mission_id = Some(data.missions[0].id);
+    for name in ["Beta", "Gamma", "Delta"] {
+        let mut task = data.missions[0].clone();
+        task.id = Uuid::new_v4();
+        task.title = name.into();
+        data.missions.push(task);
+    }
+    let gamma = data.missions[2].id;
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.set_size(egui::vec2(1560., 980.));
+    h.run();
+    let open = |h: &mut Harness<'_, ShipDeckApp>, name: &str| {
+        h.get_by_label(&format!("Task actions: {name}")).click();
+        h.run();
+        h.get_by_label("Open in split").click();
+        h.run();
+    };
+    let handle = |h: &Harness<'_, ShipDeckApp>, name: &str| {
+        h.get_by_label(&format!("Move pane: {name}")).rect()
+    };
+    open(&mut h, "Beta");
+    open(&mut h, "Gamma");
+    h.state_mut().wizard_state.draft_report_summary = "in progress".into();
+    let left = handle(&h, "Test mission");
+    let right = handle(&h, "Beta");
+    let bottom = handle(&h, "Gamma");
+    assert!(left.height() <= 22. && right.left() > left.right() && bottom.top() > right.bottom());
+    let divider = egui::pos2(right.left() - 4., right.top() + 80.);
+    drag_pointer(&mut h, divider, divider + egui::vec2(65., 0.));
+    assert!(handle(&h, "Beta").left() > right.left() + 45.);
+    let divider = egui::pos2(bottom.center().x, bottom.top() - 4.);
+    drag_pointer(&mut h, divider, divider + egui::vec2(0., 55.));
+    assert!(handle(&h, "Gamma").top() > bottom.top() + 40.);
+    let from = handle(&h, "Gamma").center();
+    let center = handle(&h, "Test mission").center() + egui::vec2(0., 420.);
+    drag_pointer(&mut h, from, center);
+    assert_eq!(handle(&h, "Gamma").left_top(), left.left_top());
+    assert_eq!(h.state().selected_mission_id, Some(gamma));
+    assert_eq!(h.state().wizard_state.draft_report_summary, "in progress");
+    let from = handle(&h, "Gamma").center();
+    let above = handle(&h, "Beta").center();
+    drag_pointer(&mut h, from, above);
+    assert!(handle(&h, "Gamma").bottom() < handle(&h, "Beta").top());
+    let from = handle(&h, "Gamma").center();
+    let side = handle(&h, "Beta").left_center() + egui::vec2(15., 125.);
+    drag_pointer(&mut h, from, side);
+    assert!(handle(&h, "Gamma").right() < handle(&h, "Beta").left());
+    let from = handle(&h, "Gamma").center();
+    let side = handle(&h, "Beta").right_center() + egui::vec2(-15., 125.);
+    drag_pointer(&mut h, from, side);
+    assert!(handle(&h, "Gamma").left() > handle(&h, "Beta").right());
+    let from = handle(&h, "Gamma").center();
+    let below = egui::pos2(
+        handle(&h, "Beta").center().x,
+        handle(&h, "Test mission").top() - 30.,
+    );
+    drag_pointer(&mut h, from, below);
+    assert!(handle(&h, "Gamma").top() > handle(&h, "Beta").bottom());
+    open(&mut h, "Delta");
+    h.get_by_label("Close pane: Delta").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(gamma));
+    for name in ["Beta", "Test mission"] {
+        h.get_by_label(&format!("Close pane: {name}")).click();
+        h.run();
+    }
+    assert!(h.query_by_label("Close pane: Gamma").is_none());
+    assert_eq!(h.state().selected_mission_id, Some(gamma));
+    assert_eq!(h.state().wizard_state.draft_report_summary, "in progress");
 }
