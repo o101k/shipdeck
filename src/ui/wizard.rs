@@ -936,7 +936,7 @@ pub fn render_wizard(
         ^ (step.number() as u64);
     let step_t = transition_progress(
         ui.ctx(),
-        egui::Id::unique("wizard_step_content_transition"),
+        ui.make_persistent_id("wizard_step_content_transition"),
         step_key,
         DURATION_MEDIUM,
     );
@@ -1055,7 +1055,7 @@ fn render_stepper_bar(
 
                     let dot_col_anim = anim_color(
                         ui.ctx(),
-                        egui::Id::unique(("stepper_dot_col", idx)),
+                        ui.make_persistent_id(("stepper_dot_col", idx)),
                         dot_col,
                         DURATION_FAST,
                     );
@@ -1120,7 +1120,7 @@ fn render_stepper_bar(
                     if idx + 1 < steps.len() {
                         let fill_t = anim_bool(
                             ui.ctx(),
-                            egui::Id::unique(("stepper_connector_fill", idx)),
+                            ui.make_persistent_id(("stepper_connector_fill", idx)),
                             is_completed,
                             DURATION_MEDIUM,
                         );
@@ -1852,7 +1852,7 @@ fn render_step1_repo(
         };
         let add_repo_t = anim_bool(
             ui.ctx(),
-            egui::Id::unique("wizard_add_repo_border"),
+            ui.make_persistent_id("wizard_add_repo_border"),
             state.add_repo_open,
             DURATION_MEDIUM,
         );
@@ -1911,7 +1911,7 @@ fn render_step1_repo(
                     state.new_repo_checks.list(
                         ui,
                         tokens,
-                        egui::Id::unique("new_repo_checks"),
+                        ui.make_persistent_id("new_repo_checks"),
                         &mut state.new_repo_guidance,
                     );
 
@@ -3736,7 +3736,7 @@ fn render_step3_copy(
                         if let Some(rect) = active_rect {
                             let gliding = anim_rect(
                                 ui.ctx(),
-                                egui::Id::unique("wizard_output_tab_pill"),
+                                ui.make_persistent_id("wizard_output_tab_pill"),
                                 rect,
                                 DURATION_FAST,
                             );
@@ -3767,7 +3767,7 @@ fn render_step3_copy(
         };
         let preview_t = transition_progress(
             ui.ctx(),
-            egui::Id::unique("wizard_preview_tab_fade"),
+            ui.make_persistent_id("wizard_preview_tab_fade"),
             tab_key,
             DURATION_FAST,
         );

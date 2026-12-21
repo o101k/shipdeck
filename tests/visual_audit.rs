@@ -98,7 +98,15 @@ fn render_all_views_screenshots() {
     fs::create_dir_all(&out_dir).expect("create screenshot output directory");
 
     let storage = StorageManager::with_root(&temp.0);
-    storage.save_all(&app_data()).expect("write screenshot fixture");
+    let mut data = app_data();
+    data.settings.selected_mission_id = Some(data.missions[0].id);
+    let mut second = data.missions[0].clone();
+    second.id = Uuid::new_v4();
+    second.title = "Cover edge cases".into();
+    second.extra_checks = vec!["Exercise empty inputs and boundary values.".into()];
+    second.last_step = Some(WizardStep::Step2Checks);
+    data.missions.push(second);
+    storage.save_all(&data).expect("write screenshot fixture");
     let mut app = ShipDeckApp::new(storage);
     app.active_app = ActiveApp::Home;
     let mut harness = Harness::builder()
@@ -119,6 +127,13 @@ fn render_all_views_screenshots() {
     save_shot(&mut harness, &out_dir, "04_repos.png");
     harness.state_mut().main_view = MainView::Playbooks;
     save_shot(&mut harness, &out_dir, "05_playbooks.png");
+    harness.state_mut().main_view = MainView::Wizard(WizardStep::Step2Checks);
+    harness.run();
+    harness.get_by_label("Task actions: Cover edge cases").click();
+    harness.run();
+    harness.get_by_label("Open in split").click();
+    harness.run();
+    save_shot(&mut harness, &out_dir, "06_split.png");
 }
 
 #[test]

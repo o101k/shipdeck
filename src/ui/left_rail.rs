@@ -336,6 +336,7 @@ impl LeftRailState {
 
 pub struct LeftRailActions {
     pub new_pr_review: bool,
+    pub split_mission: Option<Uuid>,
     pub select_mission: Option<Uuid>,
     pub toggle_mission_done: Option<(Uuid, egui::Pos2)>,
     pub toggle_series_done: Option<(Uuid, egui::Pos2)>,
@@ -368,6 +369,7 @@ pub fn render_left_rail(
 ) -> LeftRailActions {
     let mut actions = LeftRailActions {
         new_pr_review: false,
+        split_mission: None,
         select_mission: None,
         toggle_mission_done: None,
         toggle_series_done: None,
@@ -1544,7 +1546,7 @@ pub fn render_left_rail(
                                             state.open_menu(
                                                 mission.id,
                                                 menu_btn_id,
-                                                Some(PR_ACTIONS_MENU_ITEM_COUNT - 1),
+                                                Some(usize::MAX),
                                             );
                                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                                         }
@@ -1680,6 +1682,7 @@ pub fn render_left_rail(
             state,
             &mut actions,
             menu_mission_id,
+            selected_mission_id.is_some_and(|id| id != menu_mission_id),
             menu_scope,
             &menu_title,
             trigger_rect,
@@ -2347,7 +2350,7 @@ fn render_mission_series_card(
                                 pass.id,
                                 SidebarMenuScope::Pass,
                                 menu_btn_id,
-                                Some(PASS_ACTIONS_MENU_ITEM_COUNT - 1),
+                                Some(usize::MAX),
                             );
                             set_keyboard_focus_visible(menu_ui.ctx(), true);
                         }
@@ -2601,7 +2604,7 @@ fn render_mission_series_card(
                     latest.id,
                     series_scope,
                     menu_btn_id,
-                    Some(PR_ACTIONS_MENU_ITEM_COUNT - 1),
+                    Some(usize::MAX),
                 );
                 set_keyboard_focus_visible(menu_ui.ctx(), true);
             }
@@ -3438,6 +3441,7 @@ fn render_pr_actions_menu_popup(
     state: &mut LeftRailState,
     actions: &mut LeftRailActions,
     mission_id: Uuid,
+    can_split: bool,
     menu_scope: SidebarMenuScope,
     menu_title: &str,
     trigger_rect: egui::Rect,
@@ -3488,8 +3492,14 @@ fn render_pr_actions_menu_popup(
         PASS_ACTIONS_MENU_ITEM_COUNT
     } else {
         PR_ACTIONS_MENU_ITEM_COUNT
+    } + usize::from(can_split);
+    let menu_w = if can_split {
+        160.0
+    } else if is_pass_scope {
+        146.0
+    } else {
+        132.0
     };
-    let menu_w = if is_pass_scope { 146.0 } else { 132.0 };
     let estimated_menu_h = (item_count as f32 * 31.0) + 21.0;
     let content_rect = ctx.content_rect();
     let (x, y) = if let Some(cursor_pos) = state.menu_cursor_pos {
@@ -3543,6 +3553,10 @@ fn render_pr_actions_menu_popup(
         item_ids.push(new_pass_item_id);
         item_ids.push(edit_item_id);
         item_ids.push(dup_item_id);
+    }
+    let split_id = menu_area_id.with("split");
+    if can_split {
+        item_ids.push(split_id);
     }
     item_ids.push(del_item_id);
 
@@ -3628,6 +3642,19 @@ fn render_pr_actions_menu_popup(
                         }
                     }
 
+                    if can_split
+                        && pr_actions_menu_item(
+                            ui,
+                            tokens,
+                            split_id,
+                            "Open in split",
+                            tokens.accent_sky,
+                        )
+                        .clicked()
+                    {
+                        actions.split_mission = Some(mission_id);
+                    }
+
                     let (_, sep_rect) = ui.allocate_space(egui::vec2(ui.available_width(), 5.0));
                     if ui.is_rect_visible(sep_rect) {
                         let sep_y = sep_rect.center().y;
@@ -3669,6 +3696,11 @@ fn render_pr_actions_menu_popup(
                 .unwrap_or(mission_id);
             actions.toggle_series_done = Some((group_key, origin));
         }
+        return;
+    }
+
+    if actions.split_mission.is_some() {
+        state.close_menu();
         return;
     }
 

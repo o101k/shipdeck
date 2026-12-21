@@ -2559,3 +2559,73 @@ fn prompt_groups_pending_suggestions_by_pass_and_keeps_saved_checks_separate() {
     assert_eq!(data.missions[1].reports[0].suggested_verifications.len(), 3);
     assert_eq!(data.missions[4].reports[0].suggested_verifications.len(), 1);
 }
+
+#[test]
+fn split_tasks_focus_switch_resize_and_close_without_losing_drafts() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first = data.missions[0].id;
+    data.settings.selected_mission_id = Some(first);
+    for name in ["Beta", "Gamma"] {
+        let mut task = data.missions[0].clone();
+        task.id = Uuid::new_v4();
+        task.title = name.into();
+        data.missions.push(task);
+    }
+    let second = data.missions[1].id;
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    h.state_mut().wizard_state.checks.draft = "First draft".into();
+    h.get_by_label("Task actions: Beta").click();
+    h.run();
+    h.get_by_label("Open in split").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    let left = h.get_by_label("Close pane: Test mission").rect();
+    let right = h.get_by_label("Close pane: Beta").rect();
+    assert!(left.right() < right.left());
+    assert_eq!(left.top(), right.top());
+    h.state_mut().wizard_state.draft_report_summary = "Second draft".into();
+    h.get_by_label("Requirements & Checks").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    assert_eq!(h.state().wizard_state.checks.draft, "First draft");
+    h.query_all_by_label("2. Plan")
+        .find(|node| node.rect().left() > left.right())
+        .unwrap()
+        .click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    assert_eq!(h.query_all_by_label("Requirements & Checks").count(), 2);
+    h.state_mut().wizard_state.checks.draft = "Save on Beta".into();
+    h.run();
+    h.query_all_by_label("Add")
+        .find(|node| node.rect().left() > left.right())
+        .unwrap()
+        .click();
+    h.run();
+    assert_eq!(h.state().data.missions[1].extra_checks, ["Save on Beta"]);
+    assert!(h.state().data.missions[0].extra_checks.is_empty());
+    h.get_by_label("Task: Test mission (Example Repo, Active)")
+        .click();
+    h.run();
+    assert_eq!(h.state().wizard_state.checks.draft, "First draft");
+    h.get_by_label("Task: Gamma (Example Repo, Active)").click();
+    h.run();
+    assert!(h.query_by_label("Close pane: Test mission").is_none());
+    h.set_size(egui::vec2(980.0, 850.0));
+    h.run();
+    assert!(
+        h.get_by_label("Close pane: Gamma").rect().bottom()
+            < h.get_by_label("Close pane: Beta").rect().top()
+    );
+    h.get_by_label("Close pane: Gamma").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    assert_eq!(h.state().wizard_state.draft_report_summary, "Second draft");
+    assert!(h.query_by_label("Close pane: Beta").is_none());
+    h.get_by_label("Task: Test mission (Example Repo, Active)")
+        .click();
+    h.run();
+    assert_eq!(h.state().wizard_state.checks.draft, "First draft");
+}

@@ -50,11 +50,11 @@ use crate::ui::snooze_modal::{
 use crate::ui::theme::{ThemeTokens, apply_theme, apply_theme_tokens, install_fonts};
 use crate::ui::top_bar::render_top_bar;
 use crate::ui::widgets::{
-    anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
+    ButtonTone, StyledButton, anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
     request_form_entry_focus, restore_focus_id, set_focus_region_bounds,
 };
 use crate::ui::wizard::{
-    WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
+    WizardActions, WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
 };
 use crate::updater::{UpdateMonitor, spawn_update_and_restart};
 
@@ -79,7 +79,19 @@ impl Default for MainView {
     }
 }
 
+// The focused pane uses the existing app selection and wizard fields so shortcuts
+// and commands always target it. The other pane lives only for this session.
+struct TaskPane {
+    id: Uuid,
+    step: WizardStep,
+    state: WizardState,
+    tab: OutputTab,
+    on_left: bool,
+    preview: Option<(i64, CompiledMission)>,
+}
+
 pub struct ShipDeckApp {
+    other_pane: Option<TaskPane>,
     pub storage: StorageManager,
     pub data: AppData,
     pub chips_catalog: Vec<FocusChip>,
@@ -210,6 +222,7 @@ impl ShipDeckApp {
             cached_step3_compiled: None,
             sidebar_filter: initial_sidebar_filter,
             left_rail_state,
+            other_pane: None,
             wizard_state: WizardState::default(),
             task_drafts: HashMap::new(),
             repos_state,
@@ -299,7 +312,10 @@ impl ShipDeckApp {
     }
 
     pub fn compiled_selected(&self) -> Option<CompiledMission> {
-        let m_id = self.selected_mission_id?;
+        self.compile_task(self.selected_mission_id?)
+    }
+
+    fn compile_task(&self, m_id: Uuid) -> Option<CompiledMission> {
         let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
         let repo = mission.resolve_repo(&self.data.repos);
         let playbook = mission.resolve_playbook(&self.data.playbooks);
@@ -352,6 +368,14 @@ impl ShipDeckApp {
     /// Also drops them when something mutated app data this frame and requests one repaint so
     /// an in-view Step 3 edit refreshes immediately on the next pass.
     fn invalidate_step3_compiled_cache(&mut self, ctx: &egui::Context) {
+        if let Some(other) = &mut self.other_pane
+            && (self.dirty
+                || !matches!(self.main_view, MainView::Wizard(_))
+                || self.active_app != ActiveApp::Missions)
+            && other.preview.take().is_some()
+        {
+            ctx.request_repaint();
+        }
         if !self.is_on_step3() {
             self.cached_step3_compiled = None;
         } else if self.dirty && self.cached_step3_compiled.take().is_some() {
@@ -427,16 +451,14 @@ impl ShipDeckApp {
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
             self.feedback.push_toast(msg, col);
         }
-        let (wt_dirty, wt_toasts) = self.wizard_state.poll_worktree_workers(
-            &mut self.data.missions,
-            self.selected_mission_id,
-            &tokens,
-        );
-        if wt_dirty {
-            self.dirty = true;
-        }
-        for (msg, col) in wt_toasts {
-            self.feedback.push_toast(msg, col);
+        let panes = std::iter::once((&mut self.wizard_state, self.selected_mission_id))
+            .chain(self.other_pane.as_mut().map(|p| (&mut p.state, Some(p.id))));
+        for (state, id) in panes {
+            let (dirty, toasts) = state.poll_worktree_workers(&mut self.data.missions, id, &tokens);
+            self.dirty |= dirty;
+            for (msg, col) in toasts {
+                self.feedback.push_toast(msg, col);
+            }
         }
         self.drain_menu_bar_commands(&ctx, &tokens);
         self.tick_sprint_timer(&ctx, &tokens);
@@ -525,6 +547,7 @@ impl ShipDeckApp {
 
         let max_col_width = match self.active_app {
             ActiveApp::Home => 820.0,
+            ActiveApp::Missions if self.other_pane.is_some() && matches!(self.main_view, MainView::Wizard(_)) => 1536.0,
             ActiveApp::Missions | ActiveApp::PortsConfig => 760.0,
         };
 
@@ -580,27 +603,10 @@ impl ShipDeckApp {
                                 }
                                 ActiveApp::Missions => match self.main_view {
                                     MainView::Wizard(step) => {
-                                        self.sync_step3_compiled_cache();
-                                        let compiled = self
-                                            .cached_step3_compiled
-                                            .as_ref()
-                                            .map(|(_, _, cached)| cached);
-                                        let w_actions = render_wizard(
-                                            ui,
-                                            &tokens,
-                                            step,
-                                            &mut self.data,
-                                            self.selected_mission_id,
-                                            &self.chips_catalog,
-                                            &mut self.output_tab,
-                                            compiled,
-                                            &mut self.wizard_state,
-                                        );
-                                        // Read everything the cached prompt is needed for before
-                                        // the `&mut self` action handlers below run.
+                                        let (step, w_actions) = self.task_panes(ui, &tokens, step);
                                         let copy_path_text = compiled_path_text(
                                             w_actions.copy_file_path,
-                                            compiled,
+                                            self.cached_step3_compiled.as_ref().map(|c| &c.2),
                                         );
                                         if w_actions.dirty {
                                             self.dirty = true;
@@ -903,7 +909,257 @@ impl ShipDeckApp {
             ^ flags.rotate_left(55)
     }
 
+    fn open_split(&mut self, id: Uuid) {
+        let Some(current) = self.selected_mission_id else {
+            return;
+        };
+        if current == id {
+            return;
+        }
+        let Some(target) = self.data.missions.iter().find(|m| m.id == id) else {
+            return;
+        };
+        let next = self.resolve_step_for_mission(target);
+        if !matches!(self.main_view, MainView::Wizard(_)) {
+            self.return_to_active_pr_wizard();
+        }
+        self.save_current_mission_step();
+        self.wizard_state.close_open_in_menu();
+        self.wizard_state.close_wt_menu();
+        if self.other_pane.is_some() {
+            self.focus_other();
+        } else {
+            let MainView::Wizard(step) = self.main_view else {
+                return;
+            };
+            self.other_pane = Some(TaskPane {
+                id: current,
+                step,
+                state: std::mem::take(&mut self.wizard_state),
+                tab: std::mem::replace(&mut self.output_tab, OutputTab::OneLiner),
+                on_left: true,
+                preview: None,
+            });
+            self.selected_mission_id = None;
+        }
+        if self.selected_mission_id != Some(id) {
+            self.set_selected_mission(Some(id));
+            self.main_view = MainView::Wizard(next);
+        }
+    }
+
+    fn focus_other(&mut self) {
+        let (Some(other), Some(current)) = (&mut self.other_pane, &mut self.selected_mission_id)
+        else {
+            return;
+        };
+        std::mem::swap(current, &mut other.id);
+        std::mem::swap(&mut self.wizard_state, &mut other.state);
+        std::mem::swap(&mut self.output_tab, &mut other.tab);
+        if let MainView::Wizard(step) = &mut self.main_view {
+            std::mem::swap(step, &mut other.step);
+        } else {
+            other.step = self
+                .return_wizard_step
+                .replace(other.step)
+                .unwrap_or_default();
+        }
+        other.on_left = !other.on_left;
+        other.preview = None;
+        other.state.close_open_in_menu();
+        other.state.close_wt_menu();
+        self.data.settings.selected_mission_id = Some(*current);
+        self.cached_step3_compiled = None;
+        self.dirty = true;
+    }
+
+    fn close_pane(&mut self, id: Uuid) {
+        if self.other_pane.is_none() {
+            return;
+        }
+        if self.selected_mission_id != Some(id) {
+            self.focus_other();
+        }
+        self.save_current_mission_step();
+        self.save_selected_task_draft();
+        self.focus_other();
+        self.other_pane = None;
+    }
+
+    fn reconcile_split(&mut self) {
+        let Some(other) = &self.other_pane else {
+            return;
+        };
+        if !self.data.missions.iter().any(|m| m.id == other.id) {
+            self.other_pane = None;
+        } else if !self
+            .data
+            .missions
+            .iter()
+            .any(|m| Some(m.id) == self.selected_mission_id)
+        {
+            self.focus_other();
+            self.other_pane = None;
+        }
+    }
+
+    fn render_selected_task(
+        &mut self,
+        ui: &mut egui::Ui,
+        tokens: &ThemeTokens,
+        step: WizardStep,
+    ) -> WizardActions {
+        self.sync_step3_compiled_cache();
+        render_wizard(
+            ui,
+            tokens,
+            step,
+            &mut self.data,
+            self.selected_mission_id,
+            &self.chips_catalog,
+            &mut self.output_tab,
+            self.cached_step3_compiled.as_ref().map(|c| &c.2),
+            &mut self.wizard_state,
+        )
+    }
+
+    fn task_panes(
+        &mut self,
+        ui: &mut egui::Ui,
+        tokens: &ThemeTokens,
+        step: WizardStep,
+    ) -> (WizardStep, WizardActions) {
+        let Some(other) = &self.other_pane else {
+            return (step, self.render_selected_task(ui, tokens, step));
+        };
+        let rect = ui.available_rect_before_wrap();
+        let (left, right) = if rect.width() >= 960.0 {
+            rect.split_left_right_at_fraction(0.5)
+        } else {
+            rect.split_top_bottom_at_fraction(0.5)
+        };
+        let (mut active, mut inactive) = if other.on_left {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        // Resolve focus before rendering so the first click (including on a step
+        // or copy button) goes through the selected task's normal action handlers.
+        let pressed = ui.input(|i| i.pointer.any_pressed());
+        let keyboard_focus = ui
+            .memory(|m| m.focused())
+            .and_then(|id| ui.ctx().read_response(id));
+        let step = if (pressed && ui.rect_contains_pointer(inactive))
+            || (!pressed
+                && keyboard_focus.is_some_and(|r| {
+                    r.layer_id == ui.layer_id() && inactive.contains(r.rect.center())
+                })) {
+            let next = other.step;
+            self.focus_other();
+            std::mem::swap(&mut active, &mut inactive);
+            next
+        } else {
+            step
+        };
+
+        // Render the focused pane first so it receives pending form focus requests.
+        let id = self.selected_mission_id.expect("split has a selected task");
+        let (mut pane, close_active) = self.pane_header(ui, tokens, active, id, true);
+        let actions = self.render_selected_task(&mut pane, tokens, step);
+
+        let other = self.other_pane.as_ref().expect("split has a second task");
+        let other_id = other.id;
+        let (mut pane, close_other) = self.pane_header(ui, tokens, inactive, other_id, false);
+        let day = Timestamp::now().as_second().div_euclid(86_400);
+        if other.step == WizardStep::Step3Copy
+            && (self.dirty
+                || other
+                    .preview
+                    .as_ref()
+                    .is_none_or(|(cached_day, _)| *cached_day != day))
+        {
+            let preview = self.compile_task(other_id).map(|prompt| (day, prompt));
+            self.other_pane.as_mut().unwrap().preview = preview;
+        }
+        let other = self.other_pane.as_mut().unwrap();
+        let background = render_wizard(
+            &mut pane,
+            tokens,
+            other.step,
+            &mut self.data,
+            Some(other_id),
+            &self.chips_catalog,
+            &mut other.tab,
+            other.preview.as_ref().map(|(_, prompt)| prompt),
+            &mut other.state,
+        );
+        self.dirty |= background.dirty;
+        if let Some((msg, color)) = background.toast {
+            self.feedback.push_toast(msg, color);
+        }
+        if close_active || close_other {
+            self.close_pane(if close_active { id } else { other_id });
+        }
+        (step, actions)
+    }
+
+    fn pane_header(
+        &self,
+        ui: &mut egui::Ui,
+        tokens: &ThemeTokens,
+        bounds: egui::Rect,
+        id: Uuid,
+        active: bool,
+    ) -> (egui::Ui, bool) {
+        let title = self
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == id)
+            .expect("pane task exists")
+            .display_label(&self.data.playbooks, "New Task");
+        let bounds = bounds.shrink(4.0);
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .scope_id(egui::Id::unique(("task_pane", id)))
+                .max_rect(bounds),
+        );
+        pane.shrink_clip_rect(bounds);
+        let color = if active {
+            tokens.accent_primary
+        } else {
+            tokens.text_muted
+        };
+        let close = pane
+            .horizontal(|ui| {
+                let width = (ui.available_width() - 76.0).max(0.0);
+                ui.add_sized(
+                    [width, 26.0],
+                    egui::Label::new(egui::RichText::new(&title).strong().color(color)).truncate(),
+                );
+                ui.add(
+                    StyledButton::new(tokens, "Close", ButtonTone::Ghost)
+                        .accessible_label(format!("Close pane: {title}")),
+                )
+                .clicked()
+            })
+            .inner;
+        pane.separator();
+        (pane, close)
+    }
+
     fn set_selected_mission(&mut self, id: Option<Uuid>) {
+        if self.other_pane.as_ref().is_some_and(|p| Some(p.id) == id) {
+            self.focus_other();
+            return;
+        }
+        if id.is_none()
+            && let Some(current) = self.selected_mission_id
+            && self.other_pane.is_some()
+        {
+            self.close_pane(current);
+            return;
+        }
         if self.selected_mission_id != id {
             self.save_selected_task_draft();
             self.cached_step3_compiled = None;
@@ -1080,6 +1336,9 @@ impl ShipDeckApp {
             self.left_rail_state.close_all_menus();
             self.open_new_pr_modal(ctx, Some(FOCUS_SLOT_NEW_PR_BTN));
         }
+        if let Some(id) = actions.split_mission {
+            self.open_split(id);
+        }
         if let Some(id) = actions.select_mission {
             let prev_id = self.selected_mission_id;
             let same_mission_in_wizard =
@@ -1200,6 +1459,7 @@ impl ShipDeckApp {
                 let group_key = self.data.missions[removed_pos].group_key();
                 let was_group_done = is_mission_group_done_in(&self.data.missions, group_key);
                 self.data.missions.remove(removed_pos);
+                self.reconcile_split();
 
                 // Preserve the mission's own Done/Active status on any remaining passes
                 // in the series so deleting the last active pass does not implicitly move
@@ -1291,10 +1551,9 @@ impl ShipDeckApp {
                     .iter()
                     .position(|m| m.group_key() == series_key)
                     .unwrap_or(0);
-                let selected_was_removed = self
-                    .selected_mission_id
-                    .is_some_and(|sel| group_ids.contains(&sel));
                 self.data.missions.retain(|m| m.group_key() != series_key);
+                self.reconcile_split();
+                let selected_was_removed = self.selected_mission_id.is_some_and(|sel| group_ids.contains(&sel));
 
                 let filter = self.sidebar_filter;
                 let matches_filter = |missions: &[Mission], m: &Mission| match filter {
@@ -2898,6 +3157,8 @@ impl ShipDeckApp {
 
         self.last_persisted.missions = new_missions.clone();
         self.data.missions = new_missions;
+        if let Some(other) = &mut self.other_pane { other.preview = None; }
+        self.reconcile_split();
         // The reload does not flag `dirty`, so drop the Step 3 prompt cache explicitly.
         self.cached_step3_compiled = None;
         if let Some(sel_id) = self.selected_mission_id
@@ -3133,6 +3394,42 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn deleting_either_split_task_keeps_the_surviving_editor() {
+        for delete_focused in [false, true] {
+            let tmp = TempDir::new("split_delete");
+            let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
+            let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+            app.data.missions = ids
+                .into_iter()
+                .map(|id| crate::model::Mission {
+                    id,
+                    ..Default::default()
+                })
+                .collect();
+            app.set_selected_mission(Some(ids[0]));
+            app.wizard_state.checks.draft = "left".into();
+            app.open_split(ids[2]);
+            app.wizard_state.checks.draft = "right".into();
+            let target = if delete_focused {
+                super::DeleteTarget::Mission { mission_id: ids[2] }
+            } else {
+                super::DeleteTarget::MissionSeries { series_key: ids[0] }
+            };
+            let tokens = app.current_tokens;
+            app.execute_delete(&egui::Context::default(), target, &tokens);
+            assert!(app.other_pane.is_none());
+            assert_eq!(
+                app.selected_mission_id,
+                Some(if delete_focused { ids[0] } else { ids[2] })
+            );
+            assert_eq!(
+                app.wizard_state.checks.draft,
+                if delete_focused { "left" } else { "right" }
+            );
         }
     }
 
