@@ -1057,17 +1057,27 @@ impl ShipDeckApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let panes = self.layout.as_mut().unwrap().arrange(ui, tokens, available);
-                let pressed = ui.input(|i| i.pointer.any_pressed());
-                let focused = ui
-                    .memory(|m| m.focused())
-                    .and_then(|id| ui.ctx().read_response(id));
+                let (pressed, pointer_active) = ui.input(|i| {
+                    let pressed = i.pointer.any_pressed();
+                    (
+                        pressed,
+                        pressed || i.pointer.any_down() || i.pointer.any_released(),
+                    )
+                });
+                // The old widget can keep keyboard focus until the click is
+                // released. Do not let it select its pane before the target
+                // widget gets to handle that release.
+                let focused = if !pointer_active && ui.ctx().dragged_id().is_none() {
+                    ui.memory(|m| m.focused())
+                        .and_then(|id| ui.ctx().read_response(id))
+                } else {
+                    None
+                };
                 for &(id, rect) in &panes {
                     if (pressed && ui.rect_contains_pointer(rect))
-                        || (!pressed
-                            && ui.ctx().dragged_id().is_none()
-                            && focused.as_ref().is_some_and(|r| {
-                                r.layer_id == ui.layer_id() && rect.contains(r.rect.center())
-                            }))
+                        || focused.as_ref().is_some_and(|r| {
+                            r.layer_id == ui.layer_id() && rect.contains(r.rect.center())
+                        })
                     {
                         self.focus_pane(id);
                         break;

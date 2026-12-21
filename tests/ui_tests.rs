@@ -2616,10 +2616,33 @@ fn split_tasks_focus_switch_resize_and_close_without_losing_drafts() {
     h.run();
     assert_eq!(h.state().selected_mission_id, Some(first));
     assert_eq!(h.state().wizard_state.checks.draft, "First draft");
-    h.query_all_by_label("2. Plan")
+    // Leave keyboard focus in the first pane, then deliver a real mouse
+    // press and release on separate frames like the desktop event loop.
+    h.get_by_label("Add Requirement or Check").click();
+    h.run();
+    assert!(h.get_by_label("Add Requirement or Check").is_focused());
+    let plan = h
+        .query_all_by_label("2. Plan")
         .find(|node| node.rect().left() > left.right())
         .unwrap()
-        .click();
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(plan));
+    h.step();
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: plan,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        assert_eq!(h.state().selected_mission_id, Some(second));
+        // A frame can render while the button is still held down.
+        h.step();
+        assert_eq!(h.state().selected_mission_id, Some(second));
+    }
     h.run();
     assert_eq!(h.state().selected_mission_id, Some(second));
     assert_eq!(h.query_all_by_label("Requirements & Checks").count(), 2);
