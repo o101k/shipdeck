@@ -345,6 +345,30 @@ fn new_pr_modal_focuses_primary_action_not_cancel() {
 }
 
 #[test]
+fn new_tasks_include_report_back_without_changing_saved_tasks() {
+    for (label, mode) in [
+        ("Normal Mode", MissionMode::Normal),
+        ("Fast Mode", MissionMode::Fast),
+    ] {
+        let temp = TempDir::new();
+        let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+        harness.run();
+        assert!(!harness.state().data.missions[0].include_report_instructions);
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+
+        let tasks = &harness.state().data.missions;
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].mode, mode);
+        assert!(tasks[0].include_report_instructions);
+        assert!(!tasks[1].include_report_instructions);
+    }
+}
+
+#[test]
 fn fast_mode_pr_end_to_end_direct_forms_without_saved_repos_or_playbooks() {
     let temp = TempDir::new();
     let mission = Mission {
@@ -653,10 +677,11 @@ fn playbooks_guardrails_fresh_review_and_report_flow() {
     harness.get_by_label("Feature Build").click();
     harness.run();
     assert!(harness.state().data.missions[0].fresh_review);
-    harness.state_mut().data.missions[0].include_report_instructions = true;
-    harness.run();
     harness.get_by_label("Next: Prompt").click();
     harness.run();
+    harness.get_by_label("Include report-back").click();
+    harness.run();
+    assert!(harness.state().data.missions[0].include_report_instructions);
     let compiled = harness.state().compiled_selected().expect("compiled prompt");
     assert!(compiled.mission_md.contains("Fresh-Context Review"));
     assert!(compiled.mission_md.contains("Add a regression test."));
