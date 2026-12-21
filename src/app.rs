@@ -1782,6 +1782,7 @@ impl ShipDeckApp {
             playbook_id: None,
             status: MissionStatus::Queued,
             mission_done: Some(false),
+            include_report_instructions: true,
             mode,
             created_at: Timestamp::now(),
             inline_repo: if mode.is_fast() {
