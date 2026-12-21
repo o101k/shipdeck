@@ -1714,9 +1714,19 @@ fn step1_repo_cards_show_only_repo_name() {
     let temp = TempDir::new();
     let mut data = fixture();
     data.repos[0].verification_notes = "- Run cargo test --locked".into();
-    data.repos[0].commands.test = "cargo test".into();
-    data.repos[0].commands.lint = "cargo clippy".into();
     data.repos[0].tech_stack = vec!["Rust".into(), "egui".into()];
+
+    // Without verification notes, older profiles used to display their commands.
+    let mut legacy = RepoProfile {
+        id: Uuid::new_v4(),
+        name: "Legacy Repo".into(),
+        slug: "legacy-repo".into(),
+        ..Default::default()
+    };
+    legacy.commands.test = "cargo test".into();
+    legacy.commands.lint = "cargo clippy".into();
+    let legacy_id = legacy.id;
+    data.repos.push(legacy);
 
     let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step1Repo));
     harness.run();
@@ -1727,6 +1737,10 @@ fn step1_repo_cards_show_only_repo_name() {
     assert!(harness.query_by_label("cargo test").is_none());
     assert!(harness.query_by_label("Rust").is_none());
     assert!(harness.query_by_label("egui").is_none());
+
+    harness.get_by_label("Select Repo: Legacy Repo").click();
+    harness.run();
+    assert_eq!(harness.state().data.missions[0].repo_id, Some(legacy_id));
 }
 
 #[test]
