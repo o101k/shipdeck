@@ -2787,3 +2787,58 @@ fn split_panes_drag_dividers_swap_dock_and_collapse() {
     assert_eq!(h.state().selected_mission_id, Some(gamma));
     assert_eq!(h.state().wizard_state.draft_report_summary, "in progress");
 }
+
+#[test]
+fn requirement_image_paste_preserves_text_and_follows_the_requirement() {
+    for mode in [MissionMode::Normal, MissionMode::Fast] {
+        let temp = TempDir::new();
+        let mut data = fixture();
+        data.missions[0].mode = mode;
+        let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+        h.run();
+        h.get_by_label("Add Requirement or Check").click();
+        h.run();
+        h.event(egui::Event::Paste("Match screenshot.".into()));
+        h.run();
+        let image = std::sync::Arc::new(egui::ColorImage::filled([16, 12], egui::Color32::BLUE));
+        h.event(egui::Event::PasteImage(image.clone()));
+        h.run();
+        h.event(egui::Event::PasteImage(image));
+        h.run();
+        assert!(h.query_by_label("Remove reference image 2").is_some());
+        let draft = &h.state().wizard_state.checks.draft;
+        assert!(draft.starts_with("Match screenshot."));
+        assert_eq!(draft.matches("![Reference image](<").count(), 2);
+        h.get_by_label("Remove reference image 1").click();
+        h.run();
+        assert_eq!(h.state().wizard_state.checks.draft.matches("![Reference image](<").count(), 1);
+        h.get_by_label("Add").scroll_to_me();
+        h.run();
+        h.get_by_label("Add").click();
+        h.run();
+        let mission = h.state().data.missions[0].clone();
+        let saved = mission.extra_checks[0].clone();
+        let path = saved.lines().find_map(|line| shipdeck::storage::reference_images::parse_line(&temp.0, line)).unwrap();
+        assert_eq!(image::open(&path).unwrap().width(), 16);
+        let storage = StorageManager::with_root(&temp.0);
+        assert_eq!(storage.load_missions().unwrap()[0].extra_checks[0], saved);
+        let next = mission.create_next_pass(2, mission.id);
+        assert_eq!(next.carried_checks[0].text, saved);
+        let duplicate = Mission::duplicate_task(&[mission.clone()], mission.id, &[]).unwrap();
+        assert_eq!(duplicate.extra_checks[0], saved);
+        h.get_by_label("Edit item 1").scroll_to_me();
+        h.run();
+        h.get_by_label("Edit item 1").click();
+        h.run();
+        assert!(h.query_by_label("Remove reference image 1").is_some());
+        h.get_by_label("Cancel item edit").click();
+        h.run();
+        h.get_by_label("Next: Prompt").scroll_to_me();
+        h.run();
+        h.get_by_label("Next: Prompt").click();
+        h.run();
+        let compiled = h.state().compiled_selected().unwrap();
+        assert!(compiled.full_prompt.contains(path.to_str().unwrap()));
+        assert!(compiled.full_prompt.contains("ask for the images to be attached separately"));
+    }
+}

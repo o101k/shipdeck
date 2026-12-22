@@ -112,6 +112,16 @@ pub fn render_mission_markdown(
         .collect();
     if !extra_checks.is_empty() || !active_carried.is_empty() {
         out.push_str("## Goals & Requirements\n\n");
+        if extra_checks
+            .iter()
+            .any(|check| check.contains("![Reference image](<"))
+            || active_carried
+                .iter()
+                .any(|check| check.text.contains("![Reference image](<"))
+        {
+            out.push_str("The requirements may include local reference images. Inspect accessible image files and compare them with the result. If the files are unavailable in your environment, ask for the images to be attached separately; do not claim to have inspected them.\n\n");
+        }
+
         for (index, check) in extra_checks.iter().enumerate() {
             out.push_str(&format!(
                 "{}. [ ] {}\n",

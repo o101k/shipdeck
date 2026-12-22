@@ -1,3 +1,6 @@
+use std::path::{Path, PathBuf};
+
+use crate::storage::reference_images;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
@@ -26,6 +29,8 @@ pub struct RichEditorConfig<'a> {
     pub submit_on_singleline_enter: bool,
     /// When `true`, the first text block claims form-entry focus when requested.
     pub claim_entry_focus: bool,
+    /// Accept pasted clipboard images as local reference attachments.
+    pub reference_images: bool,
 }
 
 impl<'a> RichEditorConfig<'a> {
@@ -36,6 +41,7 @@ impl<'a> RichEditorConfig<'a> {
             accessible_label: None,
             submit_on_singleline_enter: false,
             claim_entry_focus: false,
+            reference_images: false,
         }
     }
 
@@ -46,6 +52,11 @@ impl<'a> RichEditorConfig<'a> {
 
     pub fn with_submit_on_singleline_enter(mut self, enabled: bool) -> Self {
         self.submit_on_singleline_enter = enabled;
+        self
+    }
+
+    pub fn with_reference_images(mut self, enabled: bool) -> Self {
+        self.reference_images = enabled;
         self
     }
 
@@ -665,6 +676,8 @@ pub fn is_multiline_or_block_markdown(text: &str) -> bool {
 struct RichEditorUiState {
     doc: RichDoc,
     last_synced_markdown: String,
+    images: Vec<PathBuf>,
+    image_error: Option<String>,
     active_block: usize,
     last_selection: Option<(usize, usize)>,
     /// True when the user pressed Cmd/Ctrl+A to select the entire multi-block document.
@@ -674,6 +687,99 @@ struct RichEditorUiState {
     pending_focus: Option<(usize, usize, usize)>,
     /// Roving tabindex position (0..9) across the formatting toolbar (WAI-ARIA APG Toolbar pattern).
     toolbar_roving_idx: usize,
+}
+
+// The app supplies its actual storage directory, including --data-dir overrides.
+pub fn set_reference_image_root(ctx: &egui::Context, root: &Path) {
+    ctx.data_mut(|data| data.insert_temp(Id::NULL.with("shipdeck_image_root"), root.to_path_buf()));
+}
+
+fn image_root(ctx: &egui::Context) -> Option<PathBuf> {
+    ctx.data(|data| data.get_temp(Id::NULL.with("shipdeck_image_root")))
+}
+
+// Attachments are serialized as trailing Markdown image references. Keeping them
+// out of the text blocks avoids exposing raw paths or breaking text formatting.
+fn split_image_references(text: &str, root: Option<&Path>) -> (String, Vec<PathBuf>) {
+    let Some(root) = root else {
+        return (text.to_owned(), Vec::new());
+    };
+    let mut lines = text.lines().collect::<Vec<_>>();
+    let mut images = Vec::new();
+    while let Some(line) = lines.last() {
+        if let Some(path) = reference_images::parse_line(root, line) {
+            images.push(path);
+            lines.pop();
+        } else {
+            break;
+        }
+    }
+    if images.is_empty() {
+        return (text.to_owned(), images);
+    }
+    images.reverse();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    (lines.join("\n"), images)
+}
+
+fn markdown_with_images(doc: &RichDoc, images: &[PathBuf]) -> String {
+    let mut md = doc.to_markdown();
+    if !images.is_empty() {
+        if !md.is_empty() {
+            md.push_str("\n\n");
+        }
+        for (index, path) in images.iter().enumerate() {
+            if index > 0 {
+                md.push('\n');
+            }
+            md.push_str(&reference_images::markdown(path));
+        }
+    }
+    md
+}
+
+fn image_texture(ui: &Ui, root: &Path, path: &Path) -> Option<egui::TextureHandle> {
+    // Cache only small thumbnails and cap live textures, regardless of how many
+    // tasks the user opens. File bytes stay in the reference-images folder.
+    type TextureCache = Vec<(PathBuf, egui::TextureHandle)>;
+    let cache_id = Id::NULL.with("shipdeck_image_textures");
+    let mut cache: TextureCache = ui.ctx().data(|d| d.get_temp(cache_id)).unwrap_or_default();
+    if let Some(i) = cache.iter().position(|(p, _)| p == path) {
+        let entry = cache.remove(i);
+        let texture = entry.1.clone();
+        cache.push(entry);
+        ui.ctx().data_mut(|d| d.insert_temp(cache_id, cache));
+        return Some(texture);
+    }
+    let image = reference_images::thumbnail(root, path).ok()?;
+    let texture = ui.ctx().load_texture(
+        path.display().to_string(),
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    cache.push((path.to_owned(), texture.clone()));
+    if cache.len() > 32 {
+        drop(cache.remove(0));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(cache_id, cache));
+    Some(texture)
+}
+
+fn render_image_preview(ui: &mut Ui, tokens: &ThemeTokens, root: &Path, path: &Path) {
+    if let Some(texture) = image_texture(ui, root, path) {
+        ui.add(
+            egui::Image::new(&texture)
+                .alt_text("Reference image")
+                .max_width(ui.available_width().min(320.0))
+                .max_height(180.0),
+        )
+        .on_hover_text(path.display().to_string());
+    } else {
+        ui.label(RichText::new("Reference image unavailable").color(tokens.accent_amber))
+            .on_hover_text(path.display().to_string());
+    }
 }
 
 /// Most recently used editor states kept in `ctx.data`. Browsing many missions, repos, or
@@ -736,9 +842,18 @@ pub fn rich_text_editor(
         .data(|d| d.get_temp::<RichEditorUiState>(state_id))
         .unwrap_or_default();
 
+    let image_root = if config.reference_images {
+        image_root(ui.ctx())
+    } else {
+        None
+    };
+
     // Sync from external changes (quick-add chips, repo switching, form reset, tests).
     if ui_state.last_synced_markdown != *text {
-        ui_state.doc = RichDoc::from_markdown(text);
+        let (body, images) = split_image_references(text, image_root.as_deref());
+        ui_state.doc = RichDoc::from_markdown(&body);
+        ui_state.images = images;
+        ui_state.image_error = None;
         ui_state.last_synced_markdown = text.clone();
         ui_state.active_block = ui_state
             .active_block
@@ -778,6 +893,36 @@ pub fn rich_text_editor(
 
     // Keyboard shortcuts while any block in this editor has focus.
     if is_focused {
+        // egui-winit emits PasteImage for image clipboard contents with no text.
+        // Consume it only in the focused requirements editor; normal text paste
+        // remains entirely in egui's ordinary text editing path.
+        if let Some(root) = image_root.as_deref() {
+            let pasted = ui.input_mut(|input| {
+                let mut images = Vec::new();
+                input.events.retain(|event| {
+                    if let egui::Event::PasteImage(image) = event {
+                        images.push(image.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                images
+            });
+            for image in pasted {
+                match reference_images::save(root, &image) {
+                    Ok(path) => {
+                        ui_state.images.push(path);
+                        ui_state.image_error = None;
+                        ui_state.all_selected = false;
+                        doc_mutated = true;
+                    }
+                    Err(err) => ui_state.image_error = Some(err),
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+
         // Cmd/Ctrl+A selects the entire multi-block document instead of just the focused line.
         let select_all_pressed = ui.input_mut(|i| {
             let mut matched = false;
@@ -801,7 +946,9 @@ pub fn rich_text_editor(
             matched
         });
 
-        if select_all_pressed && !ui_state.doc.is_completely_empty() {
+        if select_all_pressed
+            && (!ui_state.doc.is_completely_empty() || !ui_state.images.is_empty())
+        {
             ui_state.all_selected = true;
             just_selected_all = true;
             ui_state.typing_style = ui_state.doc.effective_inline_style_all();
@@ -836,11 +983,14 @@ pub fn rich_text_editor(
             for cmd in commands {
                 match cmd {
                     WholeDocCommand::Copy => {
-                        ui.ctx().copy_text(ui_state.doc.to_markdown());
+                        ui.ctx()
+                            .copy_text(markdown_with_images(&ui_state.doc, &ui_state.images));
                     }
                     WholeDocCommand::Cut => {
-                        ui.ctx().copy_text(ui_state.doc.to_markdown());
+                        ui.ctx()
+                            .copy_text(markdown_with_images(&ui_state.doc, &ui_state.images));
                         ui_state.doc.clear();
+                        ui_state.images.clear();
                         ui_state.all_selected = false;
                         ui_state.typing_style = InlineStyle::default();
                         ui_state.pending_focus = Some((0, 0, 0));
@@ -849,7 +999,10 @@ pub fn rich_text_editor(
                     }
                     WholeDocCommand::Paste(pasted) => {
                         if !pasted.is_empty() {
-                            ui_state.doc.replace_all_with_markdown(&pasted);
+                            let (body, images) =
+                                split_image_references(&pasted, image_root.as_deref());
+                            ui_state.doc.replace_all_with_markdown(&body);
+                            ui_state.images = images;
                             ui_state.all_selected = false;
                             ui_state.typing_style = InlineStyle::default();
                             let last_idx = ui_state.doc.blocks.len().saturating_sub(1);
@@ -860,6 +1013,7 @@ pub fn rich_text_editor(
                         }
                     }
                     WholeDocCommand::InsertText(inserted) => {
+                        ui_state.images.clear();
                         ui_state
                             .doc
                             .replace_all_with_text(&inserted, ui_state.typing_style);
@@ -872,6 +1026,7 @@ pub fn rich_text_editor(
                     }
                     WholeDocCommand::Delete => {
                         ui_state.doc.clear();
+                        ui_state.images.clear();
                         ui_state.all_selected = false;
                         ui_state.typing_style = InlineStyle::default();
                         ui_state.pending_focus = Some((0, 0, 0));
@@ -883,6 +1038,7 @@ pub fn rich_text_editor(
                             result.submitted = true;
                         } else {
                             ui_state.doc.clear();
+                            ui_state.images.clear();
                             ui_state.all_selected = false;
                             ui_state.typing_style = InlineStyle::default();
                             ui_state.pending_focus = Some((0, 0, 0));
@@ -904,6 +1060,7 @@ pub fn rich_text_editor(
                     }
                     WholeDocCommand::ClearForPreedit => {
                         ui_state.doc.clear();
+                        ui_state.images.clear();
                         ui_state.all_selected = false;
                         ui_state.typing_style = InlineStyle::default();
                         ui_state.pending_focus = Some((0, 0, 0));
@@ -1603,6 +1760,32 @@ pub fn rich_text_editor(
                         }
                     }
 
+                    if let Some(root) = image_root.as_deref() {
+                        let mut removed = None;
+                        for (index, path) in ui_state.images.iter().enumerate() {
+                            ui.horizontal_top(|ui| {
+                                render_image_preview(ui, tokens, root, path);
+                                if ui.add(StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                    .accessible_label(format!("Remove reference image {}", index + 1)))
+                                    .clicked()
+                                {
+                                    removed = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = removed {
+                            ui_state.images.remove(index);
+                            doc_mutated = true;
+                        }
+                        if !ui_state.images.is_empty() {
+                            ui.label(RichText::new("Local images. Attach separately for agents without access to this computer.")
+                                .size(11.0).color(tokens.text_muted));
+                        }
+                        if let Some(error) = &ui_state.image_error {
+                            ui.label(RichText::new(error).color(tokens.accent_amber));
+                        }
+                    }
+
                     // Fill remaining min height with clickable canvas space that focuses the end
                     // of the last block (just like clicking empty paper in a .docx editor).
                     // Use Sense::CLICK (non-focusable) so keyboard Tab skips the empty filler rect.
@@ -1659,14 +1842,13 @@ pub fn rich_text_editor(
     }
 
     if doc_mutated {
-        let md = ui_state.doc.to_markdown();
+        let md = markdown_with_images(&ui_state.doc, &ui_state.images);
         *text = md.clone();
         ui_state.last_synced_markdown = md;
         result.changed = true;
     }
 
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(state_id, ui_state));
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, ui_state));
     track_rich_editor_mru(ui.ctx(), state_id);
 
     result
@@ -2242,7 +2424,9 @@ pub fn starts_with_structured_block(text: &str) -> bool {
 /// inline formatting (real SemiBold, italics, inline code pills, template vars),
 /// and block styling as [`rich_text_editor`].
 pub fn render_rich_markdown(ui: &mut Ui, tokens: &ThemeTokens, text: &str) {
-    let doc = RichDoc::from_markdown(text);
+    let root = image_root(ui.ctx());
+    let (body, images) = split_image_references(text, root.as_deref());
+    let doc = RichDoc::from_markdown(&body);
     let prev_spacing_y = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 4.0;
 
@@ -2256,6 +2440,11 @@ pub fn render_rich_markdown(ui: &mut Ui, tokens: &ThemeTokens, text: &str) {
         render_readonly_block(ui, tokens, block, numbered_counter);
     }
 
+    if let Some(root) = root.as_deref() {
+        for path in &images {
+            render_image_preview(ui, tokens, root, path);
+        }
+    }
     ui.spacing_mut().item_spacing.y = prev_spacing_y;
 }
 

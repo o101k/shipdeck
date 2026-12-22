@@ -396,6 +396,7 @@ impl ShipDeckApp {
 
     pub fn render_in_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        crate::ui::rich_editor::set_reference_image_root(&ctx, self.storage.root_dir());
         if !self.fonts_installed {
             install_fonts(&ctx);
             self.fonts_installed = true;

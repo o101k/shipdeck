@@ -63,7 +63,7 @@ impl CheckList {
         let (heading, hint_text, add_label, copy_label) = match kind {
             Kind::Task => (
                 "Requirements & Checks",
-                "Add a concrete outcome or verification criterion.",
+                "Add a concrete outcome or verification criterion. Paste images here.",
                 "Add Requirement or Check",
                 "Copy all requirements",
             ),
@@ -204,6 +204,7 @@ impl CheckList {
                                 &mut self.edit_buf,
                                 RichEditorConfig::new("Edit item...", 3)
                                     .with_accessible_label(&edit_acc_label)
+                                    .with_reference_images(matches!(kind, Kind::Task))
                                     .with_submit_on_singleline_enter(true),
                             );
                             ui.add_space(6.0);
@@ -393,6 +394,7 @@ impl CheckList {
             &mut self.draft,
             RichEditorConfig::new(hint_text, 3)
                 .with_accessible_label(add_label)
+                .with_reference_images(matches!(kind, Kind::Task))
                 .with_submit_on_singleline_enter(true)
                 .with_claim_entry_focus(matches!(kind, Kind::Task)),
         );

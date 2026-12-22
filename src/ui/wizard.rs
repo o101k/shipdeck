@@ -4253,6 +4253,7 @@ fn render_carried_checks_section(
                     &mut state.editing_carried_check_buf,
                     RichEditorConfig::new("Edit item...", 3)
                         .with_accessible_label(&edit_acc_label)
+                        .with_reference_images(true)
                         .with_submit_on_singleline_enter(true),
                 );
                 ui.add_space(6.0);
