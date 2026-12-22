@@ -12,6 +12,7 @@ use crate::model::{AppSettings, Mission, Playbook, RepoProfile};
 use crate::presets;
 
 pub mod mission_writer;
+pub mod reference_images;
 pub mod toml_store;
 
 /// Environment variable that overrides ShipDeck's storage root directory.
@@ -573,6 +574,7 @@ impl StorageManager {
         remove_file_if_exists(&self.missions_lock_path())?;
         remove_dir_if_exists(&self.root_dir.join("missions"))?;
         remove_dir_if_exists(&self.report_inbox_dir())?;
+        remove_dir_if_exists(&self.root_dir.join(reference_images::DIR_NAME))?;
         remove_dir_if_exists(&self.backups_dir())?;
 
         let entries = fs::read_dir(&self.root_dir)

@@ -17,6 +17,8 @@ In the Command Palette, type a repo name followed by part of a task title to nar
 
 Press **Enter** to add a single-line requirement. Use **Shift+Enter** for a new line and **Add** to save a multiline requirement. When switching tasks, ShipDeck keeps unfinished requirements and manual report drafts with their task for the current session. Add or clear a pending requirement before previewing or copying a prompt.
 
+Paste a screenshot or copied image directly into a requirement editor (Cmd/Ctrl+V). Preview or remove it there, then add/save the requirement as usual. ShipDeck stores a local PNG copy and includes its path in the prompt; the image stays with that requirement in later passes and duplicates. Attach images separately to an agent that cannot access your local filesystem. Removing an image from a requirement does not delete the shared file, so other tasks and backups keep working. Clear All Data removes the managed image folder.
+
 Write requirements as observable outcomes, such as “After reopening a task, its checklist still shows completed items.” The brief asks for evidence and any verification gaps. Checks are scoped to risk, and passing checks need not be repeated without a reason. The UI/UX and performance focus areas ask for direct interaction/visual comparison and measured before-and-after evidence, respectively. Configure permissions, sandboxing, hooks, and required CI checks in your tools and repository.
 
 **Playbooks** are opt-in reusable methodologies and checklists, not agent roles or execution plans. The four starter playbooks are Feature Build, Root-Cause Bugfix, Adversarial PR Review, and Safe Refactor. A playbook can default tasks to one independent fresh-context review pass; that preference can be changed per task.

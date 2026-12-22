@@ -1218,3 +1218,30 @@ fn report_verdict_and_mission_ref_support_generic_and_pr_workflows() {
     };
     assert_eq!(task_mission.display_label(&[], "New Task"), "ENG-456");
 }
+
+#[test]
+fn reference_images_are_scoped_to_managed_storage() {
+    use shipdeck::storage::reference_images::{markdown, parse_line, save, thumbnail};
+
+    let temp = TempDir::new("attachments with spaces");
+    let storage = StorageManager::with_root(&temp.0);
+    let oversized = egui::ColorImage::filled([8193, 1], egui::Color32::BLACK);
+    assert!(save(&temp.0, &oversized).is_err());
+    let image = egui::ColorImage::filled([8, 8], egui::Color32::WHITE);
+    let path = save(&temp.0, &image).unwrap();
+    assert!(thumbnail(&temp.0, &path).is_ok());
+    let mut task = Mission {
+        extra_checks: vec![markdown(&path)],
+        ..Default::default()
+    };
+    assert_eq!(task.display_label(&[], "Task"), "Reference image");
+    task.extra_checks[0].insert_str(0, "Match this icon.\n\n");
+    assert_eq!(task.display_label(&[], "Task"), "Match this icon.");
+    let external = temp.0.join(path.file_name().unwrap());
+    fs::copy(&path, &external).unwrap();
+    assert!(parse_line(&temp.0, &markdown(&external)).is_none());
+    assert!(thumbnail(&temp.0, &external).is_err());
+    storage.clear_all_data().unwrap();
+    assert!(!path.exists());
+    assert!(external.exists());
+}
