@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::model::mission::REFERENCE_IMAGE_PREFIX;
 use crate::model::{
     CarriedDisposition, FocusChip, Mission, Playbook, RepoProfile,
 };
@@ -114,10 +115,10 @@ pub fn render_mission_markdown(
         out.push_str("## Goals & Requirements\n\n");
         if extra_checks
             .iter()
-            .any(|check| check.contains("![Reference image](<"))
+            .any(|check| check.contains(REFERENCE_IMAGE_PREFIX))
             || active_carried
                 .iter()
-                .any(|check| check.text.contains("![Reference image](<"))
+                .any(|check| check.text.contains(REFERENCE_IMAGE_PREFIX))
         {
             out.push_str("The requirements may include local reference images. Inspect accessible image files and compare them with the result. If the files are unavailable in your environment, ask for the images to be attached separately; do not claim to have inspected them.\n\n");
         }

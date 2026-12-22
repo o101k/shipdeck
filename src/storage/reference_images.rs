@@ -2,13 +2,14 @@
 //! Files are shared across copied tasks/passes and kept until Clear All Data.
 use std::path::{Path, PathBuf};
 
+use crate::model::mission::REFERENCE_IMAGE_PREFIX as PREFIX;
 use image::{ImageEncoder, ImageFormat};
 use uuid::Uuid;
 
 pub const DIR_NAME: &str = "reference-images";
 const MAX_PIXELS: usize = 16_777_216;
 const MAX_DIMENSION: usize = 8192;
-const PREFIX: &str = "![Reference image](<";
+
 const SUFFIX: &str = ">)";
 
 pub fn save(root: &Path, image: &egui::ColorImage) -> Result<PathBuf, String> {

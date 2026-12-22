@@ -6,6 +6,19 @@ use uuid::Uuid;
 
 use super::{MissionStatus, Playbook, RepoProfile, ThemeMode, WizardStep};
 
+pub(crate) const REFERENCE_IMAGE_PREFIX: &str = "![Reference image](<";
+
+/// Keep local paths out of automatic task titles and exported filenames.
+pub(crate) fn requirement_label(text: &str) -> &str {
+    let text = text.trim();
+    if text.starts_with(REFERENCE_IMAGE_PREFIX) {
+        return "Reference image";
+    }
+    text.match_indices(REFERENCE_IMAGE_PREFIX)
+        .find(|(index, _)| text[..*index].ends_with('\n'))
+        .map_or(text, |(index, _)| text[..index].trim_end())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum MissionMode {
     #[default]
@@ -573,14 +586,14 @@ impl Mission {
             return self.title.trim().to_string();
         }
         if let Some(check) = self.extra_checks.iter().find(|check| !check.trim().is_empty()) {
-            return check.trim().to_string();
+            return requirement_label(check).to_string();
         }
         if let Some(check) = self
             .carried_checks
             .iter()
             .find(|check| !check.text.trim().is_empty())
         {
-            return check.text.trim().to_string();
+            return requirement_label(&check.text).to_string();
         }
         if let Some(playbook) = self.resolve_playbook(playbooks)
             && !playbook.name.trim().is_empty()

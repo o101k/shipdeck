@@ -912,6 +912,12 @@ pub fn rich_text_editor(
             for image in pasted {
                 match reference_images::save(root, &image) {
                     Ok(path) => {
+                        // Only replace the selection once the PNG is safely stored.
+                        if ui_state.all_selected {
+                            ui_state.doc.clear();
+                            ui_state.images.clear();
+                            ui_state.pending_focus = Some((0, 0, 0));
+                        }
                         ui_state.images.push(path);
                         ui_state.image_error = None;
                         ui_state.all_selected = false;
@@ -974,7 +980,19 @@ pub fn rich_text_editor(
 
         // Handle whole-document copy / cut / paste / delete / replace / collapse when all blocks
         // are selected, before the focused single-block TextEdit can intercept those events.
-        if ui_state.all_selected && pending_action.is_none() {
+        // Cutting and pasting a complete requirement into an empty editor
+        // should restore its thumbnails, without treating ordinary text as Markdown.
+        let restore_requirement = image_root.as_deref().is_some_and(|root| {
+            ui_state.images.is_empty()
+                && ui_state.doc.is_completely_empty()
+                && ui.input(|i| {
+                    i.events.iter().any(|event| {
+                        matches!(event, egui::Event::Paste(text)
+                            if text.lines().next_back().and_then(|line| reference_images::parse_line(root, line)).is_some())
+                    })
+                })
+        });
+        if (ui_state.all_selected || restore_requirement) && pending_action.is_none() {
             let submit_singleline_on_plain_enter =
                 config.submit_on_singleline_enter && ui_state.doc.is_single_plain_paragraph();
             let commands = ui.input_mut(|i| {
@@ -1778,7 +1796,7 @@ pub fn rich_text_editor(
                             doc_mutated = true;
                         }
                         if !ui_state.images.is_empty() {
-                            ui.label(RichText::new("Local images. Attach separately for agents without access to this computer.")
+                            ui.label(RichText::new("Saved locally. Attach the images separately if your cloud agent can’t access these files.")
                                 .size(11.0).color(tokens.text_muted));
                         }
                         if let Some(error) = &ui_state.image_error {

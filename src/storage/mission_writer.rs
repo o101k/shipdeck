@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use crate::model::{Mission, RepoProfile};
+use crate::model::{Mission, RepoProfile, mission::requirement_label};
 
 use super::toml_store::write_bytes_atomic;
 
@@ -80,13 +80,13 @@ pub fn mission_filename(
             .iter()
             .find(|c| !c.trim().is_empty())
         {
-            (first_check.clone(), true)
+            (requirement_label(first_check).to_string(), true)
         } else if let Some(first_carried) = mission
             .carried_checks
             .iter()
             .find(|c| !c.text.trim().is_empty())
         {
-            (first_carried.text.clone(), true)
+            (requirement_label(&first_carried.text).to_string(), true)
         } else if !mission.active_chip_ids.is_empty() {
             (mission.active_chip_ids.join("-"), true)
         } else {
