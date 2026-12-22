@@ -51,9 +51,9 @@ pub fn render_claude_skill(
         content.push('\n');
     }
     if playbook.fresh_review {
-        content.push_str(
-            "## Fresh-Context Review\n\nAfter completing the work and verification, perform one independent read-only review of the final diff.\n\n",
-        );
+        content.push_str("## Fresh-Context Review\n\n");
+        content.push_str(super::FRESH_REVIEW_GUIDANCE);
+        content.push_str("\n\n");
     }
     if !playbook.output_notes.trim().is_empty() {
         content.push_str("## Expected Summary\n\n");

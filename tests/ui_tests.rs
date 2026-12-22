@@ -1710,6 +1710,36 @@ fn clicking_repo_card_stays_on_step1_for_worktree_selection() {
 }
 
 #[test]
+fn plan_reference_files_are_visible_removable_and_saved_in_the_brief() {
+    for mode in [MissionMode::Normal, MissionMode::Fast] {
+        let temp = TempDir::new();
+        let mut data = fixture();
+        data.missions[0].mode = mode;
+        data.missions[0].extra_checks = vec!["Match the reference design.".into()];
+        data.missions[0].reference_files = vec!["inputs/old.png".into(), "inputs/expected.png".into()];
+        let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+        harness.run();
+        assert!(harness.query_by_label("Add reference files").is_some());
+        harness.get_by_label("Remove reference file 1").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Remove reference file 1").click();
+        harness.run();
+        assert_eq!(harness.state().data.missions[0].reference_files, ["inputs/expected.png"]);
+        harness.get_by_label("Next: Prompt").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Next: Prompt").click();
+        harness.run();
+        assert_eq!(harness.state().main_view, MainView::Wizard(WizardStep::Step3Copy));
+        let compiled = harness.state().compiled_selected().expect("compiled prompt");
+        assert!(compiled.mission_md.contains("inputs/expected.png"));
+        assert!(!compiled.mission_md.contains("inputs/old.png"));
+        harness.get_by_label("Full").click();
+        harness.run();
+        assert!(harness.query_by_value(compiled.full_prompt.as_str()).is_some());
+    }
+}
+
+#[test]
 fn step1_repo_cards_show_only_repo_name() {
     let temp = TempDir::new();
     let mut data = fixture();

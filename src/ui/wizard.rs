@@ -3281,6 +3281,83 @@ fn compact_path_display(path: &Path) -> String {
     format!("...{tail}")
 }
 
+fn render_add_reference_files(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    actions: &mut WizardActions,
+) {
+    right_aligned_horizontal(ui, ("wizard_add_references", mission.id), |ui| {
+        if ui
+            .add(
+                StyledButton::new(tokens, "+ References", ButtonTone::Ghost)
+                    .font_size(11.5)
+                    .accessible_label("Add reference files"),
+            )
+            .on_hover_text("Choose screenshots, sketches, or other reference files. Paths are saved in the brief; attach the files separately for remote agents.")
+            .clicked()
+            && let Some(paths) = rfd::FileDialog::new().pick_files()
+        {
+            for path in paths {
+                let Some(path) = path.to_str() else {
+                    actions.toast = Some((
+                        "Reference path is not valid UTF-8".into(),
+                        tokens.accent_amber,
+                    ));
+                    continue;
+                };
+                if !mission.reference_files.iter().any(|existing| existing == path) {
+                    mission.reference_files.push(path.to_string());
+                    actions.dirty = true;
+                }
+            }
+        }
+    });
+}
+
+fn render_reference_files(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    actions: &mut WizardActions,
+) {
+    if mission.reference_files.is_empty() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new("Reference files")
+            .size(12.5)
+            .strong()
+            .color(tokens.text_secondary),
+    );
+    ui.label(
+        RichText::new("Paths only. Attach files separately if your agent cannot access them.")
+            .size(11.0)
+            .color(tokens.text_muted),
+    );
+    let mut remove = None;
+    for (index, path) in mission.reference_files.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                        .font_size(12.0)
+                        .accessible_label(format!("Remove reference file {}", index + 1)),
+                )
+                .clicked()
+            {
+                remove = Some(index);
+            }
+            ui.add(egui::Label::new(path).truncate()).on_hover_text(path);
+        });
+    }
+    if let Some(index) = remove {
+        mission.reference_files.remove(index);
+        actions.dirty = true;
+    }
+}
+
 fn render_step2_checks(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -3299,12 +3376,15 @@ fn render_step2_checks(
     let playbooks: &[Playbook] = &data.playbooks;
     let mission = &mut data.missions[m_idx];
     section_card(ui, tokens, |ui| {
-        ui.label(
-            RichText::new("Plan")
-                .size(18.0)
-                .family(super::theme::semibold_family())
-                .color(tokens.text_primary),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Plan")
+                    .size(18.0)
+                    .family(super::theme::semibold_family())
+                    .color(tokens.text_primary),
+            );
+            render_add_reference_files(ui, tokens, mission, actions);
+        });
         ui.add_space(3.0);
         ui.label(
             RichText::new("Add at least one requirement, focus area, or playbook to unlock Prompt.")
@@ -3316,6 +3396,7 @@ fn render_step2_checks(
         render_extra_checks_section(ui, tokens, mission, state, actions);
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
+        render_reference_files(ui, tokens, mission, actions);
 
         ui.add_space(10.0);
         ui.label(
@@ -3487,6 +3568,7 @@ fn render_step2_fast_checks(
                     .color(tokens.text_primary),
             );
             badge_pill(ui, "FAST", tokens.accent_mint);
+            render_add_reference_files(ui, tokens, mission, actions);
         });
         ui.add_space(3.0);
         ui.label(
@@ -3498,6 +3580,7 @@ fn render_step2_fast_checks(
         render_extra_checks_section(ui, tokens, mission, state, actions);
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
+        render_reference_files(ui, tokens, mission, actions);
         ui.add_space(12.0);
         let lock_reason = step2_lock_reason(mission, playbooks, &state.checks.draft);
         let can_continue = lock_reason.is_none();

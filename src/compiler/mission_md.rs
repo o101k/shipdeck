@@ -19,7 +19,7 @@ pub fn render_mission_markdown(
 
     if mission.is_follow_up_pass() {
         context.push_str(&format!(
-            "Follow-up pass {} of this task. Preserve completed work and focus on remaining requirements.\n\n",
+            "Follow-up pass {} of this task. Apply the current changes, preserve unaffected behavior, and validate earlier findings against the current state. Flag conflicts between current and carried requirements.\n\n",
             mission.effective_pass_number()
         ));
     }
@@ -93,7 +93,7 @@ pub fn render_mission_markdown(
         .filter(|file| !file.is_empty())
         .collect();
     if !starting_files.is_empty() {
-        out.push_str("## Starting Files & Entrypoints\n\n");
+        out.push_str("## Starting Files & Entrypoints\n\nInspect accessible references directly; compare them with the result and flag discrepancies or missing inputs that affect the task.\n\n");
         for file in starting_files {
             out.push_str(&format!("- `{file}`\n"));
         }
@@ -124,7 +124,7 @@ pub fn render_mission_markdown(
         if !extra_checks.is_empty() {
             out.push('\n');
         }
-        out.push_str("### From Previous Passes (Already Covered — Keep Intact)\n\n");
+        out.push_str("### From Previous Passes (Still Applies)\n\nPreserve standing requirements and explicitly retest items marked Verify Fix.\n\n");
         for check in &active_carried {
             let verify_prefix = if check.disposition == CarriedDisposition::VerifyFix {
                 "[Verify Fix] "
@@ -223,7 +223,9 @@ pub fn render_mission_markdown(
             out.push_str("- **Plan First:** Present a concise plan and wait for confirmation before editing files.\n");
         }
         if mission.fresh_review {
-            out.push_str("- **Fresh-Context Review:** Review the final diff read-only in a fresh context for regressions and unmet requirements.\n");
+            out.push_str("- **Fresh-Context Review:** ");
+            out.push_str(super::FRESH_REVIEW_GUIDANCE);
+            out.push('\n');
         }
         if !budget.is_empty() {
             out.push_str(&format!(
@@ -234,9 +236,9 @@ pub fn render_mission_markdown(
         out.push('\n');
     }
 
-    out.push_str("## Autonomy and delegation\n\nUse subagents at your discretion when doing so would materially improve the quality, completeness, or efficiency of the result. Favor parallelizing independent work, exploration, and critical verification. Avoid unnecessary delegation and coordination overhead. Retain responsibility for overall coherence, integration, and final verification.\n\n");
+    out.push_str("## Autonomy and delegation\n\nUse subagents at your discretion when doing so would materially improve the quality, completeness, or efficiency of the result. Favor parallelizing independent work, exploration, and critical verification. Validate their findings independently; avoid unnecessary delegation and coordination. Retain responsibility for overall coherence, integration, and final verification.\n\n");
 
-    out.push_str("## Verification\n\nCheck the requested outcome with a pass/fail test, the actual user flow, or equivalent evidence. Report expected and observed results and any gaps.\n\n");
+    out.push_str("## Verification\n\nCheck the requested outcome with a pass/fail test, the actual user flow, or equivalent evidence. Match the depth of verification to the risk and repository requirements; avoid repeating successful checks unless the relevant state changes or there is a concrete reason. Stop when the requested outcome and applicable checks are satisfied. Report expected and observed results and any gaps.\n\n");
 
     if let Some(notes) = repo.map(|r| r.verification_notes.trim()).filter(|s| !s.is_empty()) {
         out.push_str(super::VERIFICATION_GUIDANCE);

@@ -28,12 +28,12 @@ pub fn focus_chips_catalog() -> Vec<FocusChip> {
         FocusChip {
             id: "ui-ux-check".into(),
             label: "+ UI/UX Check".into(),
-            prompt_injection: "Check keyboard navigation, focus behavior, loading and error states, and visual contrast.".into(),
+            prompt_injection: "Exercise the affected UI flow where available; compare against supplied visual references and inspect layout, contrast, keyboard navigation, focus, and loading/error states. Report what could not be checked.".into(),
         },
         FocusChip {
             id: "perf-check".into(),
             label: "+ Perf Check".into(),
-            prompt_injection: "Inspect hot paths for redundant work, allocations, lock contention, and blocking calls.".into(),
+            prompt_injection: "Inspect hot paths for redundant work or contention. When optimizing, measure a representative baseline, target the largest bottleneck, and compare before/after under equivalent conditions. Keep improvements supported by measurements and passing correctness checks; report results or limits.".into(),
         },
         FocusChip {
             id: "docs-sync".into(),

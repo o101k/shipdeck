@@ -391,6 +391,58 @@ fn mission_compiler_emits_high_signal_requirements_context_and_execution_notes()
 }
 
 #[test]
+fn prompts_keep_verification_bounded_and_follow_up_context_actionable() {
+    let first = Mission {
+        title: "Improve editor".into(),
+        extra_checks: vec!["Keep keyboard navigation working.".into()],
+        reference_files: vec!["design/expected.png".into(), "design/notes.md".into()],
+        ..Default::default()
+    };
+    let mut next = first.create_next_pass(2, first.id);
+    next.extra_checks.push("Use compact headers.".into());
+    next.carried_checks.push(CarriedCheck {
+        text: "Reproduce the focus bug.".into(),
+        from_pass: 1,
+        disposition: CarriedDisposition::VerifyFix,
+    });
+    next.carried_checks.push(CarriedCheck {
+        text: "Old header design.".into(),
+        from_pass: 1,
+        disposition: CarriedDisposition::Settled,
+    });
+    next.fresh_review = true;
+    next.active_chip_ids = vec!["ui-ux-check".into(), "perf-check".into()];
+    let compiled = compile_mission(
+        &next, None, None, &[], &std::env::temp_dir(), &std::env::temp_dir(), Timestamp::now(),
+    );
+    for prompt in [&compiled.mission_md, &compiled.full_prompt] {
+        for expected in [
+            "preserve unaffected behavior",
+            "validate earlier findings against the current state",
+            "Flag conflicts between current and carried requirements",
+            "Use compact headers.",
+            "Keep keyboard navigation working.",
+            "[Verify Fix] Reproduce the focus bug.",
+            "explicitly retest items marked Verify Fix",
+            "design/expected.png",
+            "design/notes.md",
+            "flag discrepancies or missing inputs",
+            "one independent read-only review",
+            "when edits are authorized",
+            "compare against supplied visual references",
+            "compare before/after under equivalent conditions",
+            "Match the depth of verification to the risk and repository requirements",
+            "avoid repeating successful checks unless the relevant state changes",
+            "Stop when the requested outcome and applicable checks are satisfied.",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected}");
+        }
+        assert!(!prompt.contains("Old header design."));
+    }
+    assert!(compiled.one_liner.contains("report what you verified"));
+}
+
+#[test]
 fn mission_compiler_omits_execution_notes_when_no_knob_is_active() {
     let mission = Mission {
         title: "Small task".into(),

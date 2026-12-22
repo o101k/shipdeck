@@ -14,6 +14,8 @@ pub mod one_liner;
 pub use agents_md::render_agents_md;
 pub use harness_export::{render_claude_skill, render_cursor_rule};
 
+const FRESH_REVIEW_GUIDANCE: &str = "After initial verification, request one independent read-only review of the result for regressions and unmet requirements in a fresh context if available (otherwise review the result yourself and report that limitation). Evaluate findings yourself; address confirmed in-scope issues when edits are authorized, then recheck affected behavior.";
+
 const VERIFICATION_GUIDANCE: &str = "Consider the repository checks relevant to this change. Use your judgment to choose which apply and what additional verification is useful.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
