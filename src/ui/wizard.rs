@@ -4128,41 +4128,61 @@ fn render_starting_files_section(
     ui.add_space(5.0);
 
     let mut remove_idx: Option<usize> = None;
+    let row_width = ui.available_width();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
         for (idx, path) in mission.reference_files.iter().enumerate() {
-            Frame::new()
-                .fill(tokens.bg_surface_elevated)
-                .stroke(Stroke::new(1.0, tokens.border_subtle))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(7, 3))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(
-                            RichText::new(path)
-                                .size(11.0)
-                                .monospace()
-                                .color(tokens.text_primary),
-                        )
-                        .on_hover_text(path);
-                        if ui
-                            .add(
-                                StyledButton::new(tokens, "×", ButtonTone::Ghost)
-                                    .font_size(11.5)
-                                    .text_color(tokens.accent_coral)
-                                    .corner_radius(5)
-                                    .min_size(egui::vec2(18.0, 18.0))
-                                    .padding(egui::vec2(3.0, 1.0))
-                                    .accessible_label(format!("Remove starting file {path}")),
-                            )
-                            .on_hover_text(format!("Remove {path}"))
-                            .clicked()
-                        {
-                            remove_idx = Some(idx);
-                        }
-                    });
-                });
+            // Reserve the frame, gap and remove button before wrapping the whole chip.
+            let chrome = 16.0 + 5.0 + 18.0;
+            let limit = (row_width - chrome).max(1.0);
+            let layout = |text: &str| {
+                egui::WidgetText::from(RichText::new(text).color(tokens.text_primary))
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        limit,
+                        egui::FontId::monospace(11.0),
+                    )
+            };
+            let mut galley = layout(path);
+            if galley.elided && let Some((_, name)) = path.rsplit_once(['/', '\\']) {
+                galley = layout(&format!("…/{name}"));
+            }
+            let label_width = galley.size().x.ceil();
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width + chrome, 26.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    Frame::new()
+                        .fill(tokens.bg_surface_elevated)
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(7, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(galley).on_hover_text(path);
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                            .font_size(11.5)
+                                            .text_color(tokens.accent_coral)
+                                            .corner_radius(5)
+                                            .min_size(egui::vec2(18.0, 18.0))
+                                            .padding(egui::vec2(3.0, 1.0))
+                                            .accessible_label(format!(
+                                                "Remove starting file {path}"
+                                            )),
+                                    )
+                                    .on_hover_text(format!("Remove {path}"))
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        });
+                },
+            );
         }
     });
 

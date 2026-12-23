@@ -740,27 +740,34 @@ fn render_listening_ports_card(
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
 
-                            let port_badge = monospace_badge_pill(
-                                ui,
-                                &format!(":{port}"),
-                                tokens.accent_sky,
-                            );
+                            let port_badge =
+                                monospace_badge_pill(ui, &format!(":{port}"), tokens.accent_sky);
+                            ui.add_space((56.0 - port_badge.rect.width()).max(0.0));
                             if !entry.address.is_empty() {
                                 port_badge.on_hover_text(format!("{}:{port}", entry.address));
                             }
 
-                            ui.label(
-                                RichText::new(proc_display)
-                                    .size(12.5)
-                                    .strong()
-                                    .color(tokens.text_primary),
-                            );
-                            ui.label(
+                            let process_width = (ui.available_width() * 0.32).min(200.0);
+                            ui.allocate_ui(egui::vec2(process_width, 18.0), |ui| {
+                                ui.set_min_width(process_width);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(proc_display)
+                                            .size(12.5)
+                                            .strong()
+                                            .color(tokens.text_primary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(proc_display);
+                            });
+                            let pid_label = ui.label(
                                 RichText::new(format!("PID {pid}"))
                                     .size(11.0)
                                     .monospace()
                                     .color(tokens.text_muted),
                             );
+                            ui.add_space((98.0 - pid_label.rect.width()).max(0.0));
 
                             if let Some(label) = ws_label {
                                 let ws_resp = Frame::new()
@@ -1071,6 +1078,10 @@ mod tests {
         assert!(harness.query_by_label("Filter").is_some());
         assert!(harness.query_by_label("Open localhost:3000").is_some());
 
+        assert_eq!(
+            harness.get_by_label("PID 1000").rect().left(),
+            harness.get_by_label("PID 1001").rect().left()
+        );
         harness.get_by_label("Kill port 3000 (PID 1000)").click();
         harness.run();
         assert_eq!(harness.state().last_kill_port, Some((3000, Some(1000))));

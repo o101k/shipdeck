@@ -3189,3 +3189,22 @@ fn drag_and_drop_attaches_directory_starting_file_and_png_reference() {
         .expect("dropped PNG must be stored in managed reference-images");
     assert!(parsed_img.is_file());
 }
+
+#[test]
+fn long_starting_file_stays_removable_at_minimum_window_width() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let path = format!("{}settings.tsx", "components/".repeat(14));
+    data.missions[0].reference_files = vec!["src/main.rs".into(), path.clone()];
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.set_size(egui::vec2(1024.0, 680.0));
+    harness.run();
+    let label = format!("Remove starting file {path}");
+    harness.get_by_label(&label).scroll_to_me();
+    harness.run();
+    let remove = harness.get_by_label(&label);
+    assert!(remove.rect().right() <= 1024.0);
+    remove.click();
+    harness.run();
+    assert_eq!(harness.state().data.missions[0].reference_files, ["src/main.rs"]);
+}
