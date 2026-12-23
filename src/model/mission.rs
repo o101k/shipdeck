@@ -130,6 +130,49 @@ pub struct FocusChip {
     pub prompt_injection: String,
 }
 
+mod serde_opt_u64 {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(v) => serializer.serialize_str(&format!("{v:016x}")),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum HashValue {
+            Str(String),
+            Uint(u64),
+            Int(i64),
+        }
+
+        match Option::<HashValue>::deserialize(deserializer)? {
+            None => Ok(None),
+            Some(HashValue::Uint(v)) => Ok(Some(v)),
+            Some(HashValue::Int(v)) => Ok(Some(v as u64)),
+            Some(HashValue::Str(s)) => {
+                let trimmed = s.trim();
+                let hex = trimmed
+                    .strip_prefix("0x")
+                    .or_else(|| trimmed.strip_prefix("0X"))
+                    .unwrap_or(trimmed);
+                u64::from_str_radix(hex, 16)
+                    .map(Some)
+                    .map_err(|_| de::Error::custom(format!("invalid u64 hash: {trimmed}")))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mission {
@@ -188,6 +231,14 @@ pub struct Mission {
     pub snoozed_until: Option<Timestamp>,
     #[serde(default)]
     pub reports: Vec<AgentReport>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unread_reports: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_opt_u64"
+    )]
+    pub last_copied_prompt_hash: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_repo: Option<RepoProfile>,
     #[serde(default = "default_pass_number", skip_serializing_if = "is_first_pass")]
@@ -241,6 +292,8 @@ impl Default for Mission {
             completed_at: None,
             snoozed_until: None,
             reports: Vec::new(),
+            has_unread_reports: false,
+            last_copied_prompt_hash: None,
             inline_repo: None,
             pass_number: 1,
             series_id: None,
@@ -477,6 +530,8 @@ impl Mission {
         duplicate.completed_at = None;
         duplicate.snoozed_until = None;
         duplicate.reports.clear();
+        duplicate.has_unread_reports = false;
+        duplicate.last_copied_prompt_hash = None;
         duplicate.series_id = None;
         duplicate.pass_number = 1;
         duplicate.last_step = None;
@@ -534,6 +589,8 @@ impl Mission {
         next.completed_at = None;
         next.snoozed_until = None;
         next.reports.clear();
+        next.has_unread_reports = false;
+        next.last_copied_prompt_hash = None;
         next.pass_number = next_pass_number.max(2);
         next.series_id = Some(series_id);
         next.pass_handoff_note.clear();
@@ -565,6 +622,41 @@ impl Mission {
         }
         follow_up.pass_handoff_note = summary;
         follow_up
+    }
+
+    pub fn next_pass_from_report_selection(
+        &self,
+        report: &AgentReport,
+        selected_finding_indices: &[usize],
+        next_pass_number: u16,
+        series_id: Uuid,
+    ) -> Self {
+        let mut seen = Vec::with_capacity(selected_finding_indices.len());
+        let mut selected_findings = Vec::with_capacity(selected_finding_indices.len());
+        for &idx in selected_finding_indices {
+            if !seen.contains(&idx)
+                && let Some(finding) = report.findings.get(idx)
+            {
+                seen.push(idx);
+                selected_findings.push(finding.clone());
+            }
+        }
+        let mut filtered = report.clone();
+        filtered.findings = selected_findings;
+        self.next_pass_from_report(&filtered, next_pass_number, series_id)
+    }
+
+    pub fn default_selected_finding_indices(report: &AgentReport) -> Vec<usize> {
+        default_selected_finding_indices(report)
+    }
+
+    pub fn prompt_fingerprint(text: &str) -> u64 {
+        prompt_fingerprint(text)
+    }
+
+    pub fn is_edited_since_last_copy(&self, current_prompt_text: &str) -> bool {
+        self.last_copied_prompt_hash
+            .is_some_and(|hash| hash != Self::prompt_fingerprint(current_prompt_text))
     }
 
     pub fn from_report_findings(&self, report: &AgentReport, playbooks: &[Playbook]) -> Self {
@@ -983,6 +1075,63 @@ pub fn default_open_targets() -> Vec<OpenTarget> {
     ]
 }
 
+/// Summary statistics for a compiled prompt or requirement text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptStats {
+    pub est_tokens: usize,
+    pub lines: usize,
+    pub image_count: usize,
+}
+
+/// Estimates token count, line count, and embedded reference image count for prompt text.
+pub fn estimate_prompt_stats(text: &str) -> PromptStats {
+    let lines = if text.is_empty() {
+        0
+    } else {
+        text.lines().count()
+    };
+    let est_tokens = text.len().div_ceil(4);
+    let image_count = text.matches(REFERENCE_IMAGE_PREFIX).count();
+    PromptStats {
+        est_tokens,
+        lines,
+        image_count,
+    }
+}
+
+/// Deterministic FNV-1a 64-bit hash suitable for persisting prompt fingerprints in TOML.
+pub fn prompt_fingerprint(text: &str) -> u64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// Returns indices of `Blocker` and `Major` findings, or all finding indices if none are high severity.
+pub fn default_selected_finding_indices(report: &AgentReport) -> Vec<usize> {
+    let high_priority: Vec<usize> = report
+        .findings
+        .iter()
+        .enumerate()
+        .filter(|(_, finding)| {
+            matches!(
+                finding.severity,
+                FindingSeverity::Blocker | FindingSeverity::Major
+            )
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    if high_priority.is_empty() {
+        (0..report.findings.len()).collect()
+    } else {
+        high_priority
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -995,6 +1144,8 @@ pub struct AppSettings {
     pub selected_mission_id: Option<Uuid>,
     #[serde(default = "default_open_targets")]
     pub open_targets: Vec<OpenTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_open_target_id: Option<String>,
 }
 
 impl AppSettings {
@@ -1020,6 +1171,228 @@ impl Default for AppSettings {
             missions_dir_override: None,
             selected_mission_id: None,
             open_targets: default_open_targets(),
+            last_open_target_id: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_fingerprint_is_deterministic_fnv1a64() {
+        assert_eq!(Mission::prompt_fingerprint(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(Mission::prompt_fingerprint("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(Mission::prompt_fingerprint("foobar"), 0x8594_4171_f739_67e8);
+        assert_eq!(
+            Mission::prompt_fingerprint("Implement notifications"),
+            prompt_fingerprint("Implement notifications")
+        );
+        assert_ne!(
+            Mission::prompt_fingerprint("Implement notifications"),
+            Mission::prompt_fingerprint("Implement notifications!")
+        );
+    }
+
+    #[test]
+    fn is_edited_since_last_copy_tracks_changes_and_clears_on_copy_or_next_pass() {
+        let mut mission = Mission::default();
+        assert!(!mission.is_edited_since_last_copy("hello prompt"));
+
+        mission.last_copied_prompt_hash = Some(Mission::prompt_fingerprint("hello prompt"));
+        mission.has_unread_reports = true;
+        assert!(!mission.is_edited_since_last_copy("hello prompt"));
+        assert!(mission.is_edited_since_last_copy("hello prompt (edited)"));
+
+        let duplicated = mission.duplicated(&[]);
+        assert!(!duplicated.has_unread_reports);
+        assert_eq!(duplicated.last_copied_prompt_hash, None);
+
+        let next_pass = mission.create_next_pass(2, Uuid::new_v4());
+        assert!(!next_pass.has_unread_reports);
+        assert_eq!(next_pass.last_copied_prompt_hash, None);
+    }
+
+    #[test]
+    fn estimate_prompt_stats_counts_tokens_lines_and_images() {
+        assert_eq!(
+            estimate_prompt_stats(""),
+            PromptStats {
+                est_tokens: 0,
+                lines: 0,
+                image_count: 0,
+            }
+        );
+
+        let text = format!(
+            "Fix login flow\n{REFERENCE_IMAGE_PREFIX}/tmp/a.png>)\nVerify error state\n{REFERENCE_IMAGE_PREFIX}/tmp/b.png>)"
+        );
+        let stats = estimate_prompt_stats(&text);
+        assert_eq!(stats.lines, 4);
+        assert_eq!(stats.est_tokens, text.len().div_ceil(4));
+        assert_eq!(stats.image_count, 2);
+    }
+
+    #[test]
+    fn default_selected_finding_indices_prefers_blocker_and_major() {
+        let mixed = AgentReport {
+            findings: vec![
+                ReportFinding {
+                    severity: FindingSeverity::Minor,
+                    title: "Minor style".into(),
+                    ..Default::default()
+                },
+                ReportFinding {
+                    severity: FindingSeverity::Blocker,
+                    title: "Crash on startup".into(),
+                    ..Default::default()
+                },
+                ReportFinding {
+                    severity: FindingSeverity::Nit,
+                    title: "Rename variable".into(),
+                    ..Default::default()
+                },
+                ReportFinding {
+                    severity: FindingSeverity::Major,
+                    title: "Missing auth check".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(Mission::default_selected_finding_indices(&mixed), vec![1, 3]);
+
+        let low_only = AgentReport {
+            findings: vec![
+                ReportFinding {
+                    severity: FindingSeverity::Minor,
+                    title: "Minor".into(),
+                    ..Default::default()
+                },
+                ReportFinding {
+                    severity: FindingSeverity::Info,
+                    title: "Info".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(default_selected_finding_indices(&low_only), vec![0, 1]);
+
+        let empty = AgentReport::default();
+        assert!(default_selected_finding_indices(&empty).is_empty());
+    }
+
+    #[test]
+    fn next_pass_from_report_selection_filters_findings_preserves_order_and_ignores_oob() {
+        let base = Mission {
+            title: "Auth hardening".into(),
+            ..Default::default()
+        };
+        let report = AgentReport {
+            agent: "Claude".into(),
+            verdict: ReportVerdict::RequestChanges,
+            summary: "Found three issues".into(),
+            findings: vec![
+                ReportFinding {
+                    severity: FindingSeverity::Minor,
+                    title: "Unused import".into(),
+                    file: Some("src/unused.rs".into()),
+                    line: Some(3),
+                    details: "Remove import".into(),
+                },
+                ReportFinding {
+                    severity: FindingSeverity::Blocker,
+                    title: "Token not verified".into(),
+                    file: Some("src/auth.rs".into()),
+                    line: Some(42),
+                    details: "Verify signature".into(),
+                },
+                ReportFinding {
+                    severity: FindingSeverity::Major,
+                    title: "Missing rate limit".into(),
+                    file: Some("src/api.rs".into()),
+                    line: None,
+                    details: "Throttle login".into(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let series_id = Uuid::new_v4();
+        let next = base.next_pass_from_report_selection(&report, &[2, 99, 1, 2], 2, series_id);
+        assert_eq!(next.pass_number, 2);
+        assert_eq!(next.series_id, Some(series_id));
+        assert_eq!(next.extra_checks.len(), 2);
+        assert!(next.extra_checks[0].contains("[MAJOR] Missing rate limit (src/api.rs)"));
+        assert!(next.extra_checks[1].contains("[BLOCKER] Token not verified (src/auth.rs:42)"));
+        assert_eq!(next.reference_files, vec!["src/api.rs", "src/auth.rs"]);
+        assert!(!next.reference_files.iter().any(|f| f == "src/unused.rs"));
+    }
+
+    #[test]
+    fn toml_round_trip_and_backward_compatibility() {
+        // Legacy TOML missing the new fields must deserialize cleanly with defaults.
+        let legacy_mission_toml = r#"
+id = "11111111-1111-1111-1111-111111111111"
+title = "Legacy Task"
+pr_ref = ""
+branch = "main"
+base_branch = "main"
+status = "Queued"
+active_chip_ids = []
+extra_checks = []
+notes = ""
+created_at = "2026-01-01T00:00:00Z"
+"#;
+        let legacy_mission: Mission =
+            toml::from_str(legacy_mission_toml).expect("deserialize legacy mission");
+        assert!(!legacy_mission.has_unread_reports);
+        assert_eq!(legacy_mission.last_copied_prompt_hash, None);
+
+        let legacy_settings_toml = r#"
+theme = "Dark"
+auto_copy_on_dispatch = true
+auto_mark_dispatched_on_copy = true
+default_sprint_minutes = 15
+hide_done_in_queue = false
+"#;
+        let legacy_settings: AppSettings =
+            toml::from_str(legacy_settings_toml).expect("deserialize legacy settings");
+        assert_eq!(legacy_settings.last_open_target_id, None);
+
+        // New fields including high-bit u64 hashes (> i64::MAX) must round-trip in TOML.
+        let high_bit_hash = Mission::prompt_fingerprint("");
+        assert!(high_bit_hash > i64::MAX as u64);
+        let mission = Mission {
+            title: "Updated Task".into(),
+            has_unread_reports: true,
+            last_copied_prompt_hash: Some(high_bit_hash),
+            ..Default::default()
+        };
+        let encoded_mission = toml::to_string(&mission).expect("serialize mission with high u64");
+        let decoded_mission: Mission =
+            toml::from_str(&encoded_mission).expect("deserialize round-tripped mission");
+        assert!(decoded_mission.has_unread_reports);
+        assert_eq!(decoded_mission.last_copied_prompt_hash, Some(high_bit_hash));
+
+        // Also accept integer TOML representation for backward/manual compatibility.
+        let int_hash_toml = format!(
+            "{legacy_mission_toml}\nlast_copied_prompt_hash = 42\nhas_unread_reports = true\n"
+        );
+        let parsed_int: Mission =
+            toml::from_str(&int_hash_toml).expect("deserialize integer hash");
+        assert!(parsed_int.has_unread_reports);
+        assert_eq!(parsed_int.last_copied_prompt_hash, Some(42));
+
+        let settings = AppSettings {
+            last_open_target_id: Some("herdr".into()),
+            ..Default::default()
+        };
+        let encoded_settings = toml::to_string(&settings).expect("serialize settings");
+        let decoded_settings: AppSettings =
+            toml::from_str(&encoded_settings).expect("deserialize settings");
+        assert_eq!(decoded_settings.last_open_target_id.as_deref(), Some("herdr"));
     }
 }

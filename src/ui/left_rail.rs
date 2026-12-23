@@ -118,6 +118,54 @@ impl<'a> SidebarGroup<'a> {
             .rev()
             .find_map(|p| p.latest_report().map(|r| (r, p.reports.len())))
     }
+
+    fn has_reports(&self) -> bool {
+        self.passes.iter().any(|pass| !pass.reports.is_empty())
+    }
+
+    fn has_unread_reports(&self) -> bool {
+        self.passes.iter().any(|pass| pass.has_unread_reports)
+    }
+
+    fn resolved_repo_name<'r>(&'r self, repos: &'r [RepoProfile]) -> Option<&'r str> {
+        let latest = self.latest_pass();
+        let attached_repo_name = latest.attached_repo_display_name();
+        if latest.is_fast_mode() {
+            latest
+                .inline_repo
+                .as_ref()
+                .map(|r| r.name.trim())
+                .filter(|s| !s.is_empty())
+                .or(attached_repo_name)
+        } else {
+            latest
+                .repo_id
+                .and_then(|id| repos.iter().find(|r| r.id == id))
+                .map(|r| r.name.trim())
+                .filter(|s| !s.is_empty())
+                .or(attached_repo_name)
+        }
+    }
+
+    fn matches_repo_filter(&self, repo_filter: Option<&str>, repos: &[RepoProfile]) -> bool {
+        let Some(target) = repo_filter.map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        self.resolved_repo_name(repos)
+            .is_some_and(|name| name.eq_ignore_ascii_case(target))
+    }
+
+    fn matches_triage_filters(
+        &self,
+        reported_only: bool,
+        repo_filter: Option<&str>,
+        repos: &[RepoProfile],
+    ) -> bool {
+        if reported_only && !self.has_reports() {
+            return false;
+        }
+        self.matches_repo_filter(repo_filter, repos)
+    }
 }
 
 fn build_sidebar_groups(missions: &[Mission]) -> Vec<SidebarGroup<'_>> {
@@ -143,6 +191,32 @@ fn build_sidebar_groups(missions: &[Mission]) -> Vec<SidebarGroup<'_>> {
         }
     }
     groups
+}
+
+fn collect_distinct_repos(
+    groups: &[SidebarGroup<'_>],
+    repos: &[RepoProfile],
+) -> Vec<(String, usize)> {
+    let mut index_by_lower: HashMap<String, usize> = HashMap::new();
+    let mut distinct: Vec<(String, usize)> = Vec::new();
+    for group in groups {
+        let Some(name) = group.resolved_repo_name(repos) else {
+            continue;
+        };
+        let key = name.to_ascii_lowercase();
+        if let Some(&idx) = index_by_lower.get(&key) {
+            distinct[idx].1 += 1;
+        } else {
+            index_by_lower.insert(key, distinct.len());
+            distinct.push((name.to_string(), 1));
+        }
+    }
+    distinct.sort_by(|(a, _), (b, _)| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    distinct
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,6 +266,8 @@ pub struct LeftRailState {
     snooze_menu_trigger_id: Option<egui::Id>,
     pub snooze_menu_presets: Vec<SnoozePreset>,
     pub snoozed_section_expanded: bool,
+    pub reported_only: bool,
+    pub repo_filter: Option<String>,
 }
 
 impl LeftRailState {
@@ -519,6 +595,129 @@ pub fn render_left_rail(
                 handle_horizontal_group_arrows(ui, &filter_items);
             });
 
+            let distinct_repos = collect_distinct_repos(&all_groups, repos);
+            if let Some(selected_repo) = state.repo_filter.as_deref()
+                && !distinct_repos
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(selected_repo))
+            {
+                state.repo_filter = None;
+            }
+
+            let mut reported_count = 0usize;
+            let mut unread_count = 0usize;
+            for group in &all_groups {
+                if !group.matches_filter(*filter)
+                    || !group.matches_repo_filter(state.repo_filter.as_deref(), repos)
+                {
+                    continue;
+                }
+                if group.has_reports() {
+                    reported_count += 1;
+                }
+                if group.has_unread_reports() {
+                    unread_count += 1;
+                }
+            }
+
+            let show_reported_pill = reported_count > 0 || state.reported_only;
+            let show_repo_selector = distinct_repos.len() >= 2 || state.repo_filter.is_some();
+            if show_reported_pill || show_repo_selector {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                    if show_reported_pill
+                        && reported_filter_pill(
+                            ui,
+                            tokens,
+                            reported_count,
+                            unread_count,
+                            state.reported_only,
+                        )
+                        .clicked()
+                    {
+                        state.reported_only = !state.reported_only;
+                    }
+
+                    if show_repo_selector {
+                        let repo_menu_id = ui.make_persistent_id("left_rail_repo_filter_menu");
+                        let repo_popup_id = repo_menu_id.with("popup");
+                        let repo_menu_open = egui::Popup::is_id_open(ui.ctx(), repo_popup_id);
+                        let active_repo = state.repo_filter.as_deref();
+                        let trigger_label = active_repo
+                            .map(|name| truncate_filter_label(name, 14))
+                            .unwrap_or_else(|| "All repos".to_string());
+                        let full_repo_label = active_repo.unwrap_or("All repos");
+                        let repo_btn_resp = ui
+                            .add(
+                                StyledButton::new(tokens, trigger_label, ButtonTone::Secondary)
+                                    .id(repo_menu_id)
+                                    .font_size(10.5)
+                                    .strong()
+                                    .selected(active_repo.is_some() || repo_menu_open)
+                                    .selected_accent(tokens.accent_primary)
+                                    .disclosure_chevron(repo_menu_open)
+                                    .icon_size(10.0)
+                                    .icon_gap(4.0)
+                                    .corner_radius(12)
+                                    .padding(egui::vec2(7.0, 2.5))
+                                    .accessible_label(format!(
+                                        "Filter by repo: {full_repo_label}"
+                                    )),
+                            )
+                            .on_hover_text(if let Some(name) = active_repo {
+                                format!("Filtering by repo: {name} — click to change")
+                            } else {
+                                "Filter tasks by repository".to_string()
+                            });
+
+                        egui::Popup::menu(&repo_btn_resp)
+                            .id(repo_popup_id)
+                            .show(|ui| {
+                                ui.set_min_width(156.0);
+                                ui.set_max_width(220.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+
+                                if repo_filter_menu_row(
+                                    ui,
+                                    tokens,
+                                    "All repos",
+                                    all_groups.len(),
+                                    state.repo_filter.is_none(),
+                                )
+                                .clicked()
+                                {
+                                    state.repo_filter = None;
+                                    ui.close();
+                                }
+
+                                if !distinct_repos.is_empty() {
+                                    snooze_menu_separator(ui, tokens);
+                                }
+
+                                for (repo_name, group_count) in &distinct_repos {
+                                    let is_selected = state
+                                        .repo_filter
+                                        .as_deref()
+                                        .is_some_and(|sel| sel.eq_ignore_ascii_case(repo_name));
+                                    if repo_filter_menu_row(
+                                        ui,
+                                        tokens,
+                                        repo_name,
+                                        *group_count,
+                                        is_selected,
+                                    )
+                                    .clicked()
+                                    {
+                                        state.repo_filter = Some(repo_name.clone());
+                                        ui.close();
+                                    }
+                                }
+                            });
+                    }
+                });
+            }
+
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
@@ -527,11 +726,11 @@ pub fn render_left_rail(
             let footer_reserve = 94.0;
             let list_height = (ui.available_height() - footer_reserve).max(120.0);
 
-            let filter_key = match *filter {
-                SidebarFilter::Active => 0u64,
-                SidebarFilter::Done => 1u64,
-                SidebarFilter::All => 2u64,
-            };
+            let filter_key = sidebar_filter_transition_key(
+                *filter,
+                state.reported_only,
+                state.repo_filter.as_deref(),
+            );
             let list_transition = transition_progress(
                 ui.ctx(),
                 egui::Id::unique("left_rail_filter_list_transition"),
@@ -562,6 +761,13 @@ pub fn render_left_rail(
                                     SidebarFilter::Active => g.is_unsnoozed_active_at(now),
                                     _ => g.matches_filter(*filter),
                                 })
+                                .filter(|g| {
+                                    g.matches_triage_filters(
+                                        state.reported_only,
+                                        state.repo_filter.as_deref(),
+                                        repos,
+                                    )
+                                })
                                 .collect();
 
                             let snoozed_groups: Vec<&SidebarGroup<'_>> =
@@ -569,6 +775,13 @@ pub fn render_left_rail(
                                     all_groups
                                         .iter()
                                         .filter(|g| g.is_snoozed_at(now))
+                                        .filter(|g| {
+                                            g.matches_triage_filters(
+                                                state.reported_only,
+                                                state.repo_filter.as_deref(),
+                                                repos,
+                                            )
+                                        })
                                         .collect()
                                 } else {
                                     Vec::new()
@@ -653,6 +866,7 @@ pub fn render_left_rail(
                                             tokens,
                                             report,
                                             sel_mission.reports.len(),
+                                            sel_mission.has_unread_reports,
                                         );
                                     }
                                 });
@@ -776,9 +990,21 @@ pub fn render_left_rail(
                                     state.close_menu();
                                     state.close_snooze_menu();
                                     state.expand_series(sel_mission.group_key());
-                                    let group_done = all_groups
-                                        .iter()
-                                        .find(|g| g.group_key == sel_mission.group_key())
+                                    if let Some(group) = sel_group {
+                                        if state.reported_only && !group.has_reports() {
+                                            state.reported_only = false;
+                                        }
+                                        if !group.matches_repo_filter(
+                                            state.repo_filter.as_deref(),
+                                            repos,
+                                        ) {
+                                            state.repo_filter = None;
+                                        }
+                                    } else {
+                                        state.reported_only = false;
+                                        state.repo_filter = None;
+                                    }
+                                    let group_done = sel_group
                                         .map_or(is_open_done, SidebarGroup::is_done);
                                     if is_open_snoozed {
                                         *filter = SidebarFilter::Active;
@@ -806,6 +1032,8 @@ pub fn render_left_rail(
                                 ui.add_space(6.0);
                             }
 
+                            let has_triage_filters =
+                                state.reported_only || state.repo_filter.is_some();
                             let snoozed_count = snoozed_groups.len();
                             if filtered_groups.is_empty() {
                                 let show_shelf =
@@ -813,15 +1041,53 @@ pub fn render_left_rail(
                                 if show_shelf {
                                     ui.add_space(8.0);
                                     ui.label(
-                                        RichText::new("No active tasks")
-                                            .size(11.5)
-                                            .color(tokens.text_muted),
+                                        RichText::new(if has_triage_filters {
+                                            "No matching active tasks"
+                                        } else {
+                                            "No active tasks"
+                                        })
+                                        .size(11.5)
+                                        .color(tokens.text_muted),
                                     );
+                                    if has_triage_filters {
+                                        ui.add_space(6.0);
+                                        if ui
+                                            .add(
+                                                StyledButton::new(
+                                                    tokens,
+                                                    "Clear filters",
+                                                    ButtonTone::Secondary,
+                                                )
+                                                .font_size(11.0)
+                                                .corner_radius(7)
+                                                .padding(egui::vec2(8.0, 3.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            state.reported_only = false;
+                                            state.repo_filter = None;
+                                        }
+                                    }
                                 } else {
-                                    let empty_msg = match filter {
-                                        SidebarFilter::Active => "No active tasks",
-                                        SidebarFilter::Done => "No done tasks",
-                                        SidebarFilter::All => "No tasks",
+                                    let empty_msg = if has_triage_filters {
+                                        match (state.reported_only, state.repo_filter.as_deref()) {
+                                            (true, Some(repo)) => {
+                                                format!("No reported tasks in {repo}")
+                                            }
+                                            (true, None) => {
+                                                "No reported tasks match this filter".to_string()
+                                            }
+                                            (false, Some(repo)) => {
+                                                format!("No tasks in {repo}")
+                                            }
+                                            (false, None) => "No matching tasks".to_string(),
+                                        }
+                                    } else {
+                                        match filter {
+                                            SidebarFilter::Active => "No active tasks".to_string(),
+                                            SidebarFilter::Done => "No done tasks".to_string(),
+                                            SidebarFilter::All => "No tasks".to_string(),
+                                        }
                                     };
                                     ui.add_space(20.0);
                                     ui.vertical_centered(|ui| {
@@ -830,6 +1096,25 @@ pub fn render_left_rail(
                                                 .size(12.0)
                                                 .color(tokens.text_muted),
                                         );
+                                        if has_triage_filters {
+                                            ui.add_space(8.0);
+                                            if ui
+                                                .add(
+                                                    StyledButton::new(
+                                                        tokens,
+                                                        "Clear filters",
+                                                        ButtonTone::Secondary,
+                                                    )
+                                                    .font_size(11.0)
+                                                    .corner_radius(7)
+                                                    .padding(egui::vec2(10.0, 4.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                state.reported_only = false;
+                                                state.repo_filter = None;
+                                            }
+                                        }
                                     });
                                     return;
                                 }
@@ -905,32 +1190,11 @@ pub fn render_left_rail(
                                 let is_snoozed = group.is_snoozed_at(now);
                                 let title_text = mission.display_label(playbooks, "New Task");
                                 let is_fast = mission.is_fast_mode();
-                                let attached_repo_name = mission.attached_repo_display_name();
                                 let attached_target = mission.attached_target_badge_and_label();
-                                let inline_repo_name = if is_fast {
-                                    mission
-                                        .inline_repo
-                                        .as_ref()
-                                        .map(|r| r.name.trim())
-                                        .filter(|s| !s.is_empty())
-                                } else {
-                                    None
-                                };
-                                let has_fast_repo_label =
-                                    inline_repo_name.is_some() || attached_repo_name.is_some();
-                                let repo_name = if is_fast {
-                                    inline_repo_name
-                                        .or(attached_repo_name)
-                                        .unwrap_or("Fast")
-                                } else {
-                                    mission
-                                        .repo_id
-                                        .and_then(|id| repos.iter().find(|r| r.id == id))
-                                        .map(|r| r.name.as_str())
-                                        .filter(|s| !s.trim().is_empty())
-                                        .or(attached_repo_name)
-                                        .unwrap_or("No repo")
-                                };
+                                let resolved_repo = group.resolved_repo_name(repos);
+                                let has_fast_repo_label = is_fast && resolved_repo.is_some();
+                                let repo_name = resolved_repo
+                                    .unwrap_or(if is_fast { "Fast" } else { "No repo" });
                                 let status_text = if is_done {
                                     "Done"
                                 } else if is_snoozed {
@@ -1277,6 +1541,7 @@ pub fn render_left_rail(
                                             tokens,
                                             report,
                                             mission.reports.len(),
+                                            mission.has_unread_reports,
                                         );
                                     }
                                 });
@@ -1743,28 +2008,10 @@ fn render_mission_series_card(
         state.collapsed_series.contains(&group.group_key) && renaming_in_group.is_none();
 
     let is_fast = latest.is_fast_mode();
-    let inline_repo_name = if is_fast {
-        latest
-            .inline_repo
-            .as_ref()
-            .map(|r| r.name.trim())
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
-    let attached_repo_name = latest.attached_repo_display_name();
     let attached_target = latest.attached_target_badge_and_label();
-    let has_fast_repo_label = inline_repo_name.is_some() || attached_repo_name.is_some();
-    let repo_name = if is_fast {
-        inline_repo_name.or(attached_repo_name).unwrap_or("Fast")
-    } else {
-        latest
-            .repo_id
-            .and_then(|id| repos.iter().find(|r| r.id == id))
-            .map(|r| r.name.as_str())
-            .or(attached_repo_name)
-            .unwrap_or("No repo")
-    };
+    let resolved_repo = group.resolved_repo_name(repos);
+    let has_fast_repo_label = is_fast && resolved_repo.is_some();
+    let repo_name = resolved_repo.unwrap_or(if is_fast { "Fast" } else { "No repo" });
 
     // The snooze button lives on the whole series card (snoozing applies to
     // every active pass in the group). Anchor it to the group's most recent
@@ -2072,7 +2319,13 @@ fn render_mission_series_card(
                     render_snooze_badge(ui, tokens, until, now, &now_zoned);
                 }
                 if is_collapsed && let Some((report, count)) = group.latest_report() {
-                    render_report_verdict_badge(ui, tokens, report, count);
+                    render_report_verdict_badge(
+                        ui,
+                        tokens,
+                        report,
+                        count,
+                        group.has_unread_reports(),
+                    );
                 }
             });
 
@@ -2206,6 +2459,7 @@ fn render_mission_series_card(
                                         tokens,
                                         report,
                                         pass.reports.len(),
+                                        pass.has_unread_reports,
                                     );
                                 }
                             },
@@ -4039,8 +4293,279 @@ fn report_verdict_accent(tokens: &ThemeTokens, verdict: ReportVerdict) -> Color3
     }
 }
 
-fn format_report_hover_text(report: &AgentReport, total_reports: usize) -> String {
-    let mut header = report.verdict.label().to_string();
+fn sidebar_filter_transition_key(
+    filter: SidebarFilter,
+    reported_only: bool,
+    repo_filter: Option<&str>,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mix = |h: &mut u64, byte: u8| {
+        *h ^= u64::from(byte);
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let filter_tag = match filter {
+        SidebarFilter::Active => 0u8,
+        SidebarFilter::Done => 1u8,
+        SidebarFilter::All => 2u8,
+    };
+    mix(&mut hash, filter_tag);
+    mix(&mut hash, u8::from(reported_only));
+    if let Some(repo) = repo_filter {
+        mix(&mut hash, 1);
+        for b in repo.bytes() {
+            mix(&mut hash, b.to_ascii_lowercase());
+        }
+    } else {
+        mix(&mut hash, 0);
+    }
+    hash
+}
+
+fn truncate_filter_label(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn reported_filter_pill(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    reported_count: usize,
+    unread_count: usize,
+    selected: bool,
+) -> egui::Response {
+    let accent = if unread_count > 0 {
+        tokens.accent_amber
+    } else {
+        tokens.accent_sky
+    };
+    let label = format!("Reported {reported_count}");
+    let id = ui.make_persistent_id("left_rail_reported_filter_pill");
+    let font_id = egui::FontId::new(10.5, super::theme::semibold_family());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, font_id, Color32::PLACEHOLDER);
+    let has_unread = unread_count > 0;
+    let dot_diameter = 6.0;
+    let dot_gap = 5.0;
+    let pad = egui::vec2(7.0, 2.5);
+    let content_w = galley.size().x + if has_unread { dot_diameter + dot_gap } else { 0.0 };
+    let desired = egui::vec2(
+        content_w + pad.x * 2.0,
+        galley.size().y.max(dot_diameter) + pad.y * 2.0,
+    );
+    let (_, rect) = ui.allocate_space(desired);
+    let resp = ui.interact(rect, id, Sense::click());
+    let enabled = ui.is_enabled();
+    let acc_label = if has_unread {
+        format!("Reported tasks ({reported_count}, {unread_count} unread)")
+    } else {
+        format!("Reported tasks ({reported_count})")
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, &acc_label)
+    });
+
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let hover_t = anim_bool(ui.ctx(), id.with("hover"), hovered, DURATION_MICRO);
+    let press_t = anim_bool(ui.ctx(), id.with("press"), pressed, 0.075);
+    let sel_t = anim_bool(ui.ctx(), id.with("sel"), selected, DURATION_FAST);
+    let active_t = sel_t.max(hover_t).max(press_t);
+
+    let radius = CornerRadius::same(12);
+    if ui.is_rect_visible(rect) {
+        let idle_fill = if has_unread {
+            blend_color(
+                tokens.bg_surface_elevated,
+                accent,
+                if tokens.is_dark { 0.10 } else { 0.06 },
+            )
+        } else {
+            tokens.bg_surface_elevated
+        };
+        let sel_fill = blend_color(
+            tokens.bg_surface_elevated,
+            accent,
+            if tokens.is_dark { 0.28 } else { 0.18 },
+        );
+        let unsel_fill = blend_color(
+            blend_color(idle_fill, tokens.hover_surface(), hover_t),
+            tokens.pressed_surface(),
+            press_t,
+        );
+        let fill = blend_color(unsel_fill, sel_fill, sel_t);
+
+        let idle_stroke = if has_unread {
+            color_with_alpha(accent, if tokens.is_dark { 130 } else { 105 })
+        } else {
+            tokens.border_subtle
+        };
+        let stroke = Stroke::new(
+            1.0 + 0.35 * sel_t.max(press_t),
+            blend_color(idle_stroke, accent, active_t),
+        );
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let mut x = rect.left() + pad.x;
+        let cy = rect.center().y;
+        if has_unread {
+            let dot_center = egui::pos2(x + dot_diameter * 0.5, cy);
+            ui.painter().circle_filled(
+                dot_center,
+                4.2,
+                color_with_alpha(accent, if tokens.is_dark { 65 } else { 55 }),
+            );
+            ui.painter().circle_filled(dot_center, 2.7, accent);
+            x += dot_diameter + dot_gap;
+        }
+
+        let text_col = if selected {
+            tokens.text_primary
+        } else if has_unread {
+            blend_color(accent, tokens.text_primary, hover_t.max(press_t) * 0.65)
+        } else {
+            blend_color(tokens.text_secondary, tokens.text_primary, active_t)
+        };
+        let text_pos = egui::pos2(x, cy - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, text_col);
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, false);
+
+    let hover_text = match (selected, unread_count) {
+        (true, 0) => "Showing reported tasks — click to show all".to_string(),
+        (true, n) => format!("Showing reported tasks ({n} unread) — click to show all"),
+        (false, 0) => "Filter to reported tasks".to_string(),
+        (false, n) => format!("Filter to reported tasks ({n} unread)"),
+    };
+    resp.on_hover_text(hover_text)
+}
+
+fn repo_filter_menu_row(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    label: &str,
+    count: usize,
+    is_selected: bool,
+) -> egui::Response {
+    let desired = egui::vec2(ui.available_width().max(144.0), 26.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            enabled,
+            is_selected,
+            format!("{label} ({count})"),
+        )
+    });
+
+    let radius = CornerRadius::same(6);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let active = hovered || pressed || is_selected;
+
+    if ui.is_rect_visible(rect) {
+        let fill = if active {
+            color_with_alpha(
+                tokens.accent_primary,
+                if is_selected && !hovered && !pressed {
+                    if tokens.is_dark { 36 } else { 24 }
+                } else if tokens.is_dark {
+                    46
+                } else {
+                    28
+                },
+            )
+        } else {
+            Color32::TRANSPARENT
+        };
+        let stroke = if is_selected {
+            Stroke::new(
+                1.0,
+                color_with_alpha(
+                    tokens.accent_primary,
+                    if tokens.is_dark { 130 } else { 100 },
+                ),
+            )
+        } else {
+            Stroke::NONE
+        };
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+
+        let dot_pos = egui::pos2(rect.left() + 10.0, rect.center().y);
+        let dot_col = if is_selected {
+            tokens.accent_primary
+        } else {
+            color_with_alpha(tokens.text_muted, 90)
+        };
+        ui.painter().circle_filled(dot_pos, 2.3, dot_col);
+
+        let count_galley = ui.painter().layout_no_wrap(
+            count.to_string(),
+            egui::FontId::new(10.5, super::theme::semibold_family()),
+            tokens.text_muted,
+        );
+        let count_x = rect.right() - 8.0 - count_galley.size().x;
+        ui.painter().galley(
+            egui::pos2(count_x, rect.center().y - count_galley.size().y * 0.5),
+            count_galley,
+            tokens.text_muted,
+        );
+
+        let text_col = if is_selected || hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        };
+        let max_label_w = (count_x - (rect.left() + 20.0) - 8.0).max(24.0);
+        let font_id = egui::FontId::new(11.5, super::theme::semibold_family());
+        let mut job = egui::text::LayoutJob::single_section(
+            label.to_string(),
+            egui::TextFormat {
+                font_id,
+                color: text_col,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: max_label_w,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let label_galley = ui.painter().layout_job(job);
+        ui.painter().galley(
+            egui::pos2(
+                rect.left() + 20.0,
+                rect.center().y - label_galley.size().y * 0.5,
+            ),
+            label_galley,
+            text_col,
+        );
+    }
+
+    finalize_interactive_response(ui, &resp, radius, tokens, false);
+    resp
+}
+
+fn format_report_hover_text(
+    report: &AgentReport,
+    total_reports: usize,
+    is_unread: bool,
+) -> String {
+    let mut header = if is_unread {
+        format!("Unread report • {}", report.verdict.label())
+    } else {
+        report.verdict.label().to_string()
+    };
     let agent = report.agent.trim();
     if !agent.is_empty() {
         header.push_str(&format!(" — {agent}"));
@@ -4069,13 +4594,54 @@ fn render_report_verdict_badge(
     tokens: &ThemeTokens,
     report: &AgentReport,
     total_reports: usize,
+    is_unread: bool,
 ) {
     let accent = report_verdict_accent(tokens, report.verdict);
     let label = report.verdict.short_label();
-    let response = icon_chip(ui, tokens, label, accent, 5.5, |painter, center| {
-        painter.circle_filled(center, 2.3, accent);
-    });
-    response.on_hover_text(format_report_hover_text(report, total_reports));
+    let response = if is_unread {
+        let unread_dot = if accent == tokens.accent_amber {
+            tokens.accent_sky
+        } else {
+            tokens.accent_amber
+        };
+        chip_frame()
+            .fill(color_with_alpha(
+                accent,
+                if tokens.is_dark { 52 } else { 36 },
+            ))
+            .stroke(Stroke::new(
+                1.05,
+                color_with_alpha(accent, if tokens.is_dark { 220 } else { 190 }),
+            ))
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(5.5), Sense::hover());
+                    let label_resp = ui.add(chip_label(
+                        RichText::new(label).strong().color(accent),
+                    ));
+                    let (unread_rect, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(6.0), Sense::hover());
+                    let cy = label_resp.rect.center().y;
+                    ui.painter()
+                        .circle_filled(egui::pos2(icon_rect.center().x, cy), 2.3, accent);
+                    let dot_center = egui::pos2(unread_rect.center().x, cy);
+                    ui.painter().circle_filled(
+                        dot_center,
+                        3.5,
+                        color_with_alpha(unread_dot, if tokens.is_dark { 75 } else { 60 }),
+                    );
+                    ui.painter().circle_filled(dot_center, 2.3, unread_dot);
+                });
+            })
+            .response
+    } else {
+        icon_chip(ui, tokens, label, accent, 5.5, |painter, center| {
+            painter.circle_filled(center, 2.3, accent);
+        })
+    };
+    response.on_hover_text(format_report_hover_text(report, total_reports, is_unread));
 }
 
 fn render_attached_target_line(ui: &mut Ui, tokens: &ThemeTokens, badge: &str, label: &str) {
@@ -4134,27 +4700,242 @@ fn nav_button(ui: &mut Ui, tokens: &ThemeTokens, label: &str, active: bool) -> e
     resp
 }
 
-#[test]
-fn sidebar_icon_chips_align_with_plain_chips() {
-    let output = egui::Context::default().run_ui(Default::default(), |ui| {
-        let tokens = ThemeTokens::dark();
-        ui.spacing_mut().interact_size.y = 32.0;
-        chip_row(ui, |ui| {
-            let plain = chip_frame().show(ui, |ui| {
-                ui.add(chip_label(RichText::new("FAST").strong()));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::MissionMode;
+
+    #[test]
+    fn sidebar_icon_chips_align_with_plain_chips() {
+        let output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let tokens = ThemeTokens::dark();
+            ui.spacing_mut().interact_size.y = 32.0;
+            chip_row(ui, |ui| {
+                let plain = chip_frame().show(ui, |ui| {
+                    ui.add(chip_label(RichText::new("FAST").strong()));
+                });
+                let reference = plain.response.rect;
+                assert!(reference.height() < 20.0, "plain chip {reference:?}");
+                for size in [5.5, 9.0] {
+                    let chip =
+                        icon_chip(ui, &tokens, "Done", tokens.accent_mint, size, |_, _| {});
+                    assert!(
+                        (chip.rect.top() - reference.top()).abs() < 0.5
+                            && (chip.rect.bottom() - reference.bottom()).abs() < 0.5,
+                        "plain {reference:?}, icon {:?}",
+                        chip.rect
+                    );
+                }
             });
-            let reference = plain.response.rect;
-            assert!(reference.height() < 20.0, "plain chip {reference:?}");
-            for size in [5.5, 9.0] {
-                let chip = icon_chip(ui, &tokens, "Done", tokens.accent_mint, size, |_, _| {});
-                assert!(
-                    (chip.rect.top() - reference.top()).abs() < 0.5
-                        && (chip.rect.bottom() - reference.bottom()).abs() < 0.5,
-                    "plain {reference:?}, icon {:?}",
-                    chip.rect
-                );
-            }
         });
-    });
-    output.drop_without_applying_deltas();
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn reported_only_filtering_and_unread_report_detection() {
+        let sample_report = AgentReport {
+            agent: "codex".into(),
+            verdict: ReportVerdict::Approve,
+            summary: "All tests pass".into(),
+            ..Default::default()
+        };
+
+        let unreported = Mission {
+            title: "No reports".into(),
+            ..Default::default()
+        };
+
+        let read_reported = Mission {
+            title: "Read report".into(),
+            reports: vec![sample_report.clone()],
+            has_unread_reports: false,
+            ..Default::default()
+        };
+
+        let series_id = Uuid::new_v4();
+        let pass1_unread = Mission {
+            title: "Series task".into(),
+            series_id: Some(series_id),
+            pass_number: 1,
+            reports: vec![sample_report.clone()],
+            has_unread_reports: true,
+            ..Default::default()
+        };
+        let pass2_clean = Mission {
+            title: "Series task".into(),
+            series_id: Some(series_id),
+            pass_number: 2,
+            ..Default::default()
+        };
+
+        let missions = vec![unreported, read_reported, pass1_unread, pass2_clean];
+        let groups = build_sidebar_groups(&missions);
+        assert_eq!(groups.len(), 3);
+
+        assert!(!groups[0].has_reports());
+        assert!(!groups[0].has_unread_reports());
+
+        assert!(groups[1].has_reports());
+        assert!(!groups[1].has_unread_reports());
+
+        assert!(groups[2].has_reports());
+        assert!(groups[2].has_unread_reports());
+
+        let reported_only: Vec<&SidebarGroup<'_>> = groups
+            .iter()
+            .filter(|g| g.matches_triage_filters(true, None, &[]))
+            .collect();
+        assert_eq!(reported_only.len(), 2);
+        assert_eq!(reported_only[0].latest_pass().title, "Read report");
+        assert_eq!(reported_only[1].latest_pass().title, "Series task");
+
+        let all_groups: Vec<&SidebarGroup<'_>> = groups
+            .iter()
+            .filter(|g| g.matches_triage_filters(false, None, &[]))
+            .collect();
+        assert_eq!(all_groups.len(), 3);
+
+        let unread_hover = format_report_hover_text(&sample_report, 1, true);
+        assert!(unread_hover.contains("Unread report"));
+        let read_hover = format_report_hover_text(&sample_report, 1, false);
+        assert!(!read_hover.contains("Unread report"));
+    }
+
+    #[test]
+    fn repo_filter_matching_and_distinct_repo_collection() {
+        let saved_repo = RepoProfile {
+            name: "ShipDeck".into(),
+            ..Default::default()
+        };
+        let saved_repo_id = saved_repo.id;
+        let repos = vec![saved_repo];
+
+        let m_saved = Mission {
+            title: "Saved repo task".into(),
+            repo_id: Some(saved_repo_id),
+            ..Default::default()
+        };
+        let m_inline_fast = Mission {
+            title: "Fast inline task".into(),
+            mode: MissionMode::Fast,
+            inline_repo: Some(RepoProfile {
+                name: "alpha-service".into(),
+                ..Default::default()
+            }),
+            reports: vec![AgentReport::default()],
+            ..Default::default()
+        };
+        let m_attached_case = Mission {
+            title: "Attached same repo lowercase".into(),
+            attached_repo_name: "shipdeck".into(),
+            ..Default::default()
+        };
+        let m_no_repo = Mission {
+            title: "No repo task".into(),
+            ..Default::default()
+        };
+        let m_bare_fast = Mission {
+            title: "Bare fast task".into(),
+            mode: MissionMode::Fast,
+            ..Default::default()
+        };
+
+        let missions = vec![
+            m_saved,
+            m_inline_fast,
+            m_attached_case,
+            m_no_repo,
+            m_bare_fast,
+        ];
+        let groups = build_sidebar_groups(&missions);
+
+        assert_eq!(groups[0].resolved_repo_name(&repos), Some("ShipDeck"));
+        assert_eq!(groups[1].resolved_repo_name(&repos), Some("alpha-service"));
+        assert_eq!(groups[2].resolved_repo_name(&repos), Some("shipdeck"));
+        assert_eq!(groups[3].resolved_repo_name(&repos), None);
+        assert_eq!(groups[4].resolved_repo_name(&repos), None);
+
+        let distinct = collect_distinct_repos(&groups, &repos);
+        assert_eq!(
+            distinct,
+            vec![
+                ("alpha-service".to_string(), 1),
+                ("ShipDeck".to_string(), 2),
+            ]
+        );
+
+        let shipdeck_matches: Vec<&str> = groups
+            .iter()
+            .filter(|g| g.matches_repo_filter(Some("SHIPDECK"), &repos))
+            .map(|g| g.latest_pass().title.as_str())
+            .collect();
+        assert_eq!(
+            shipdeck_matches,
+            vec!["Saved repo task", "Attached same repo lowercase"]
+        );
+
+        let reported_alpha: Vec<&str> = groups
+            .iter()
+            .filter(|g| g.matches_triage_filters(true, Some("alpha-service"), &repos))
+            .map(|g| g.latest_pass().title.as_str())
+            .collect();
+        assert_eq!(reported_alpha, vec!["Fast inline task"]);
+
+        assert!(!groups[3].matches_repo_filter(Some("No repo"), &repos));
+        assert!(!groups[4].matches_repo_filter(Some("Fast"), &repos));
+    }
+
+    #[test]
+    fn left_rail_autoclears_stale_repo_filter_and_renders_unread_badges() {
+        let repo_a = RepoProfile {
+            name: "alpha".into(),
+            ..Default::default()
+        };
+        let repo_b = RepoProfile {
+            name: "beta".into(),
+            ..Default::default()
+        };
+        let m1 = Mission {
+            title: "Task A".into(),
+            repo_id: Some(repo_a.id),
+            reports: vec![AgentReport {
+                verdict: ReportVerdict::RequestChanges,
+                summary: "Needs fix".into(),
+                ..Default::default()
+            }],
+            has_unread_reports: true,
+            ..Default::default()
+        };
+        let m2 = Mission {
+            title: "Task B".into(),
+            repo_id: Some(repo_b.id),
+            ..Default::default()
+        };
+        let repos = vec![repo_a, repo_b];
+        let missions = vec![m1, m2];
+        let mut filter = SidebarFilter::Active;
+        let mut state = LeftRailState {
+            repo_filter: Some("nonexistent-repo".into()),
+            ..Default::default()
+        };
+
+        let output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let tokens = ThemeTokens::dark();
+            let _ = render_left_rail(
+                ui,
+                &tokens,
+                &missions,
+                &repos,
+                &[],
+                Some(missions[0].id),
+                &mut filter,
+                &mut state,
+                false,
+                false,
+            );
+        });
+        output.drop_without_applying_deltas();
+
+        assert_eq!(state.repo_filter, None);
+    }
 }

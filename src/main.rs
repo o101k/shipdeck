@@ -110,8 +110,11 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| {
             let menu_bar = shipdeck::menu_bar::create_platform_menu_bar(cc.egui_ctx.clone());
+            let notifier = shipdeck::notify::create_platform_notifier();
             Ok(Box::new(
-                ShipDeckApp::new(storage).with_focus_menu_bar(menu_bar),
+                ShipDeckApp::new(storage)
+                    .with_focus_menu_bar(menu_bar)
+                    .with_desktop_notifier(notifier),
             ))
         }),
     )
