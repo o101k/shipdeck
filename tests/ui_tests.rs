@@ -697,7 +697,20 @@ fn playbooks_guardrails_fresh_review_and_report_flow() {
         harness.get_by_label(tab).click();
         harness.run();
         assert!(harness.query_by_value(preview.as_str()).is_some(), "{tab}");
+        let lines = preview.lines().count();
+        let label = if lines == 1 {
+            "1 line".into()
+        } else {
+            format!("{lines} lines")
+        };
+        assert!(harness.query_by_label(&label).is_some(), "{tab}");
     }
+    harness.get_by_label("Expand").click();
+    harness.run();
+    assert!(harness.state().wizard_state.preview_expanded);
+    harness.get_by_label("Compact").click();
+    harness.run();
+    assert!(!harness.state().wizard_state.preview_expanded);
     assert!(compiled.mission_md.contains("report-inbox"));
     assert!(compiled.mission_md.contains("[[findings]]"));
     assert!(!compiled.mission_md.contains("shipdeck report --mission"));
@@ -1628,6 +1641,18 @@ fn worktree_menus_include_copy_worktree_path_option() {
         MainView::Wizard(WizardStep::Step1Repo),
     );
     harness.run();
+
+    // Status is unavailable for this synthetic checkout. Never assume it's clean.
+    let sync = "Sync selected worktree to its origin branch";
+    harness.get_by_label(sync).scroll_to_me();
+    harness.run_steps(2);
+    harness.get_by_label(sync).click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Reset to Origin").is_some());
+    assert!(!harness.state().wizard_state.is_wt_mutating());
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(3);
+    assert!(!harness.state().wizard_state.is_wt_mutating());
 
     // Linked worktree "..." menu exposes Copy worktree path + Delete worktree.
     harness
@@ -2868,4 +2893,379 @@ fn pasted_requirement_restores_previews_and_select_all_replaces_images() {
     let replaced = shipdeck::storage::reference_images::parse_line(&temp.0, draft).unwrap();
     assert_ne!(replaced, path);
     assert!(path.is_file());
+}
+
+#[test]
+fn copy_full_prompt_marks_dispatched_records_hash_and_flags_edits() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks = vec!["Verify auth edge cases".into()];
+    data.missions[0].status = MissionStatus::Queued;
+    data.settings.auto_mark_dispatched_on_copy = true;
+
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert_eq!(h.state().data.missions[0].status, MissionStatus::Queued);
+    assert!(h.state().data.missions[0].last_copied_prompt_hash.is_none());
+
+    h.get_by_label("Copy Full Prompt").click();
+    h.run();
+
+    let compiled_before = h.state().compiled_selected().expect("compiled prompt");
+    let mission = &h.state().data.missions[0];
+    assert_eq!(mission.status, MissionStatus::Dispatched);
+    assert!(mission.dispatched_at.is_some());
+    assert_eq!(
+        mission.last_copied_prompt_hash,
+        Some(Mission::prompt_fingerprint(&compiled_before.mission_md))
+    );
+    assert!(!mission.is_edited_since_last_copy(&compiled_before.mission_md));
+
+    // Mutating the task invalidates the fingerprint and displays the edited badge on Step 3.
+    h.state_mut().data.missions[0]
+        .extra_checks
+        .push("Also check session rotation".into());
+    h.run();
+    let compiled_after = h.state().compiled_selected().expect("recompiled prompt");
+    assert!(
+        h.state().data.missions[0].is_edited_since_last_copy(&compiled_after.mission_md)
+    );
+    // Force cache refresh by toggling dirty/step and re-rendering Step 3.
+    h.state_mut().main_view = MainView::Wizard(WizardStep::Step2Checks);
+    h.run();
+    h.state_mut().main_view = MainView::Wizard(WizardStep::Step3Copy);
+    h.run();
+    assert!(h.query_by_label("Edited since copy").is_some());
+}
+
+#[test]
+fn desktop_notifier_fires_on_report_inbox_and_snooze_wake_and_clears_unread_on_view() {
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingNotifier(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl shipdeck::notify::DesktopNotifier for RecordingNotifier {
+        fn notify(&self, title: &str, body: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((title.to_string(), body.to_string()));
+        }
+    }
+
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first_id = data.missions[0].id;
+    let second = Mission {
+        title: "Inbox target task".into(),
+        extra_checks: vec!["Check logs".into()],
+        status: MissionStatus::Dispatched,
+        ..Default::default()
+    };
+    let second_id = second.id;
+    let snoozed = Mission {
+        title: "Waking snoozed task".into(),
+        snoozed_until: Some(
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 60).unwrap(),
+        ),
+        ..Default::default()
+    };
+    data.missions.push(second);
+    data.missions.push(snoozed);
+    data.settings.selected_mission_id = Some(first_id);
+
+    let storage = StorageManager::with_root(&temp.0);
+    storage.save_all(&data).expect("save fixture");
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut app = ShipDeckApp::new(storage)
+        .with_desktop_notifier(Box::new(RecordingNotifier(Arc::clone(&events))));
+    app.active_app = ActiveApp::Missions;
+    app.main_view = MainView::Wizard(WizardStep::Step1Repo);
+
+    // Drop a valid report inbox TOML file for `second_id`.
+    let inbox_dir = app.storage.report_inbox_dir();
+    fs::create_dir_all(&inbox_dir).expect("create report inbox");
+    let inbox_payload = format!(
+        "mission_id = \"{second_id}\"\nagent = \"Codex\"\nverdict = \"request_changes\"\nsummary = \"Found one issue.\"\n"
+    );
+    fs::write(inbox_dir.join("codex-report.toml"), inbox_payload).expect("write inbox report");
+
+    let tokens = shipdeck::ui::theme::ThemeTokens::dark();
+    app.poll_external_mission_changes_now(&tokens);
+
+    let second_mission = app
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == second_id)
+        .expect("second mission");
+    assert_eq!(second_mission.reports.len(), 1);
+    assert!(
+        second_mission.has_unread_reports,
+        "unread flag must be set when report arrives while viewing another task"
+    );
+    {
+        let logged = events.lock().unwrap();
+        assert!(
+            logged.iter().any(|(title, body)| {
+                title == "Agent Report Ready"
+                    && body.contains("Inbox target task")
+                    && body.contains("Needs Follow-up")
+            }),
+            "expected Agent Report Ready notification, got {logged:?}"
+        );
+    }
+
+    // Running the UI wakes the expired snoozed task and fires the Snooze Ended notification.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    h.run();
+    {
+        let logged = events.lock().unwrap();
+        assert!(
+            logged.iter().any(|(title, body)| {
+                title == "Snooze Ended" && body.contains("Waking snoozed task")
+            }),
+            "expected Snooze Ended notification, got {logged:?}"
+        );
+    }
+
+    // Selecting the task with unread reports clears the unread flag and jumps straight to Step 3.
+    h.get_by_label("Inbox target task").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second_id));
+    assert_eq!(
+        h.state().main_view,
+        MainView::Wizard(WizardStep::Step3Copy)
+    );
+    let viewed = h
+        .state()
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == second_id)
+        .unwrap();
+    assert!(!viewed.has_unread_reports);
+}
+
+#[derive(Debug)]
+struct TestDroppedFile(PathBuf);
+
+impl egui::DroppedFile for TestDroppedFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn file_drop_targets_the_hovered_split_pane_and_ignores_management_views() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first = data.missions[0].id;
+    data.settings.selected_mission_id = Some(first);
+    let mut second = data.missions[0].clone();
+    second.id = Uuid::new_v4();
+    second.title = "Beta".into();
+    data.missions.push(second);
+    let path = temp.0.join("example.rs");
+    fs::write(&path, "fn main() {}").unwrap();
+    let file = std::sync::Arc::new(TestDroppedFile(path));
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    h.get_by_label("Task actions: Beta").click();
+    h.run();
+    h.get_by_label("Open in split").click();
+    h.run();
+    assert_ne!(h.state().selected_mission_id, Some(first));
+
+    let target = h.get_by_label("Requirements & Checks").rect().center();
+    h.event(egui::Event::PointerMoved(target));
+    h.input_mut().dropped_files.push(file);
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    assert_eq!(h.state().data.missions[0].reference_files.len(), 1);
+    assert!(h.state().data.missions[1].reference_files.is_empty());
+
+    h.state_mut().main_view = MainView::Repos;
+    h.input_mut().dropped_files.push(std::sync::Arc::new(TestDroppedFile(temp.0.clone())));
+    h.run();
+    assert!(h.state().data.missions.iter().all(|m| m.attached_repo_path.is_none()));
+}
+
+#[test]
+fn drag_and_drop_attaches_directory_starting_file_and_png_reference() {
+    use std::sync::Arc;
+
+    let temp = TempDir::new();
+    let repo_dir = temp.0.join("dropped_repo");
+    let src_dir = repo_dir.join("src");
+    fs::create_dir_all(&src_dir).expect("create repo src dir");
+    // Bound discovery to the fixture even if the host temp directory is inside a checkout.
+    fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    fs::write(repo_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let rs_file = src_dir.join("main.rs");
+    fs::write(&rs_file, "fn main() {}\n").expect("write repo file");
+
+    // Create a valid PNG file outside ShipDeck storage to drop in.
+    let seed_img = egui::ColorImage::filled([12, 10], egui::Color32::GREEN);
+    let saved_tmp_png =
+        shipdeck::storage::reference_images::save(&temp.0.join("png_stage"), &seed_img)
+            .expect("encode test png");
+    let dropped_png = temp.0.join("mockup.png");
+    fs::copy(&saved_tmp_png, &dropped_png).expect("copy png");
+
+    let mut h = harness_with_data(&temp, fixture(), MainView::Wizard(WizardStep::Step1Repo));
+    h.run();
+    let ctx = h.ctx.clone();
+    let run_raw = |input: egui::RawInput, h: &mut Harness<'static, ShipDeckApp>| {
+        let mut out = ctx.run_ui(input, |ui| h.state_mut().render_in_ui(ui));
+        out.textures_delta.clear();
+    };
+
+    // 1. Hovering a file renders the drag-and-drop overlay banner without panicking.
+    let mut hover_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1360.0, 860.0),
+        )),
+        hovered_files: vec![egui::HoveredFile {
+            path: Some(repo_dir.clone()),
+            mime: String::new(),
+        }],
+        ..Default::default()
+    };
+    run_raw(hover_input.take(), &mut h);
+
+    // 2. Dropping a directory attaches the local repo to the selected task.
+    let drop_dir_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1360.0, 860.0),
+        )),
+        dropped_files: vec![Arc::new(TestDroppedFile(repo_dir.clone()))],
+        ..Default::default()
+    };
+    run_raw(drop_dir_input, &mut h);
+    let expected_repo = fs::canonicalize(&repo_dir).unwrap_or_else(|_| repo_dir.clone());
+    assert!(
+        h.state().data.missions[0]
+            .attached_repo_path
+            .as_ref()
+            .is_some_and(|p| {
+                p == &repo_dir
+                    || fs::canonicalize(p).ok().as_deref() == Some(expected_repo.as_path())
+            }),
+        "expected attached_repo_path {:?}, got {:?}",
+        repo_dir,
+        h.state().data.missions[0].attached_repo_path
+    );
+
+    // 3. Dropping a file inside the attached repo adds its repo-relative path to reference_files.
+    let drop_file_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1360.0, 860.0),
+        )),
+        dropped_files: vec![Arc::new(TestDroppedFile(rs_file))],
+        ..Default::default()
+    };
+    run_raw(drop_file_input, &mut h);
+    assert_eq!(
+        h.state().data.missions[0].reference_files,
+        vec!["src/main.rs".to_string()]
+    );
+
+    // 4. Dropping a PNG image imports it into reference-images, appends Markdown to checks.draft,
+    //    and switches to Step 2 so the user sees the attachment immediately.
+    let drop_png_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1360.0, 860.0),
+        )),
+        dropped_files: vec![Arc::new(TestDroppedFile(dropped_png))],
+        ..Default::default()
+    };
+    run_raw(drop_png_input, &mut h);
+    assert_eq!(
+        h.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    let draft = h.state().wizard_state.checks.draft.clone();
+    let parsed_img = shipdeck::storage::reference_images::parse_line(&temp.0, draft.trim())
+        .expect("dropped PNG must be stored in managed reference-images");
+    assert!(parsed_img.is_file());
+}
+
+#[test]
+fn long_starting_file_stays_removable_at_minimum_window_width() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let path = format!("{}settings.tsx", "components/".repeat(14));
+    data.missions[0].reference_files = vec!["src/main.rs".into(), path.clone()];
+    let mut harness = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    harness.set_size(egui::vec2(1024.0, 680.0));
+    harness.run();
+    let label = format!("Remove starting file {path}");
+    harness.get_by_label(&label).scroll_to_me();
+    harness.run();
+    let remove = harness.get_by_label(&label);
+    assert!(remove.rect().right() <= 1024.0);
+    remove.click();
+    harness.run();
+    assert_eq!(harness.state().data.missions[0].reference_files, ["src/main.rs"]);
+}
+
+#[test]
+fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
+    use shipdeck::model::{OpenTarget, OpenTargetKind};
+
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].attached_repo_path = Some(temp.0.clone());
+    data.missions[0].branch = "feature/demo".into();
+    data.missions[0].extra_checks.push("Verify the launcher".into());
+    data.settings.open_targets = ["First editor", "Other editor"]
+        .into_iter()
+        .map(|name| OpenTarget {
+            id: name.into(),
+            label: name.into(),
+            kind: OpenTargetKind::CustomCommand {
+                program: "git".into(),
+                args: vec!["--version".into()],
+            },
+            enabled: true,
+        })
+        .collect();
+    let view = MainView::Wizard(WizardStep::Step3Copy);
+    let mut plain = harness_with_data(&temp, data.clone(), view);
+    plain.run();
+    plain.get_by_label("Open feature/demo in external app").click();
+    plain.run_steps(3);
+    plain.get_by_role_and_label(egui::accesskit::Role::Button, "First editor").click();
+    plain.run_steps(3);
+    assert_eq!(plain.state().data.settings.last_open_target_id.as_deref(), Some("First editor"));
+    assert!(plain.state().data.missions[0].last_copied_prompt_hash.is_none());
+    drop(plain);
+
+    data.settings.last_open_target_id = Some("First editor".into());
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert!(h.query_by_label_contains("Copy & Open in").is_none());
+    h.get_by_label("Open feature/demo in external app").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Copy prompt and open in First editor").is_some());
+    h.get_by_label("Copy prompt and open in Other editor").click();
+    h.run_steps(3);
+    assert!(!h.state().wizard_state.is_open_in_menu_open());
+    assert_eq!(h.state().data.settings.last_open_target_id.as_deref(), Some("Other editor"));
+    let task = &h.state().data.missions[0];
+    assert!(task.last_copied_prompt_hash.is_some());
+    assert!(task.last_mission_file.as_ref().unwrap().is_file());
 }

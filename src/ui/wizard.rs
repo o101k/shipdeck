@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -9,9 +10,10 @@ use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
 use crate::model::{
-    AgentReport, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity, FocusChip, Mission, MissionStatus,
-    OpenTarget, OpenTargetKind, OutputTab, Playbook, RepoProfile, ReportVerdict,
-    is_mission_group_done_in,
+    AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
+    FocusChip, Mission, MissionStatus, OpenTarget, OpenTargetKind, OutputTab, Playbook,
+    RepoProfile, ReportFinding, ReportVerdict, default_selected_finding_indices,
+    is_mission_group_done_in, prompt_stats,
 };
 use crate::open_in::{
     LaunchOutcome, WorktreeLaunchContext, is_open_target_available, launch_open_target,
@@ -21,8 +23,9 @@ use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
 use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 use crate::worktree::{
-    WorktreeCheckoutOutcome, create_or_sync_origin_worktree, fetch_and_list_origin_branches,
-    force_remove_worktree, sync_worktree_to_origin,
+    WorktreeCheckoutOutcome, WorktreeHealth, create_new_branch_worktree,
+    create_or_sync_origin_worktree, fetch_and_list_origin_branches, force_remove_worktree,
+    inspect_worktree_health, sync_worktree_to_origin,
 };
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -99,6 +102,9 @@ enum WorktreeMutationKind {
     Create {
         branch_label: String,
     },
+    CreateNewBranch {
+        branch_label: String,
+    },
     Sync {
         branch_label: String,
     },
@@ -112,6 +118,11 @@ type CreatedWorktreePayload = (WorktreeCheckoutOutcome, Result<GitWorkspaceInfo,
 
 enum WorktreeMutationOutcome {
     Created {
+        mission_id: Uuid,
+        main_root: PathBuf,
+        outcome: Result<CreatedWorktreePayload, String>,
+    },
+    CreatedNewBranch {
         mission_id: Uuid,
         main_root: PathBuf,
         outcome: Result<CreatedWorktreePayload, String>,
@@ -131,7 +142,6 @@ enum WorktreeMutationOutcome {
     },
 }
 
-#[derive(Default)]
 pub struct WizardState {
     pub add_repo_open: bool,
     pub new_repo_name: String,
@@ -145,16 +155,29 @@ pub struct WizardState {
     pub draft_report_verdict: ReportVerdict,
     pub draft_report_summary: String,
     pub draft_report_finding: String,
+    pub draft_finding_severity: FindingSeverity,
+    pub draft_finding_title: String,
+    pub draft_finding_location: String,
+    pub draft_finding_details: String,
+    pub draft_report_findings: Vec<ReportFinding>,
+    pub report_selected_findings: HashMap<Uuid, BTreeSet<usize>>,
     pub verification: super::verification::VerificationEditor,
     pub attached_repo_path_buf: String,
     attached_repo_buf_mission: Option<Uuid>,
     attached_git_cache_key: Option<(Uuid, PathBuf)>,
     attached_git_cache: Option<Result<GitWorkspaceInfo, String>>,
+    wt_health_cache: HashMap<PathBuf, WorktreeHealth>,
+    wt_health_rx: Option<Receiver<Vec<(PathBuf, WorktreeHealth)>>>,
+    wt_health_in_flight: bool,
+    wt_health_probe_key: Option<(Uuid, PathBuf, String)>,
     pub wt_create_open: bool,
     pub wt_branch_query: String,
     pub wt_origin_branches: Vec<String>,
     pub wt_origin_branches_repo: Option<PathBuf>,
     pub wt_origin_error: Option<String>,
+    pub wt_new_branch_open: bool,
+    pub wt_new_branch_name: String,
+    pub wt_new_branch_error: Option<String>,
     wt_fetch_rx: Option<Receiver<FetchBranchesResult>>,
     wt_fetch_repo: Option<PathBuf>,
     wt_mutation_rx: Option<Receiver<WorktreeMutationOutcome>>,
@@ -172,9 +195,73 @@ pub struct WizardState {
     open_in_availability: Vec<(String, bool)>,
     open_in_rx: Option<Receiver<Result<LaunchOutcome, String>>>,
     open_in_busy_label: Option<String>,
+    pub preview_expanded: bool,
     last_rendered_step: Option<WizardStep>,
     last_rendered_mission: Option<Uuid>,
     step_slide_dir: f32,
+}
+
+impl Default for WizardState {
+    fn default() -> Self {
+        Self {
+            add_repo_open: false,
+            new_repo_name: String::new(),
+            new_repo_guidance: String::new(),
+            checks: Default::default(),
+            new_repo_checks: Default::default(),
+            editing_carried_check_idx: None,
+            editing_carried_check_buf: String::new(),
+            add_report_open: false,
+            draft_report_agent: String::new(),
+            draft_report_verdict: ReportVerdict::default(),
+            draft_report_summary: String::new(),
+            draft_report_finding: String::new(),
+            draft_finding_severity: FindingSeverity::Major,
+            draft_finding_title: String::new(),
+            draft_finding_location: String::new(),
+            draft_finding_details: String::new(),
+            draft_report_findings: Vec::new(),
+            report_selected_findings: HashMap::new(),
+            verification: Default::default(),
+            attached_repo_path_buf: String::new(),
+            attached_repo_buf_mission: None,
+            attached_git_cache_key: None,
+            attached_git_cache: None,
+            wt_health_cache: HashMap::new(),
+            wt_health_rx: None,
+            wt_health_in_flight: false,
+            wt_health_probe_key: None,
+            wt_create_open: false,
+            wt_branch_query: String::new(),
+            wt_origin_branches: Vec::new(),
+            wt_origin_branches_repo: None,
+            wt_origin_error: None,
+            wt_new_branch_open: false,
+            wt_new_branch_name: String::new(),
+            wt_new_branch_error: None,
+            wt_fetch_rx: None,
+            wt_fetch_repo: None,
+            wt_mutation_rx: None,
+            wt_mutation_kind: None,
+            open_wt_menu_path: None,
+            open_wt_menu_anchor: None,
+            wt_menu_opened_this_frame: false,
+            open_in_menu_open: false,
+            open_in_menu_anchor: None,
+            open_in_menu_opened_this_frame: false,
+            open_in_manage_open: false,
+            open_in_draft_label: String::new(),
+            open_in_draft_program: String::new(),
+            open_in_draft_args: String::new(),
+            open_in_availability: Vec::new(),
+            open_in_rx: None,
+            open_in_busy_label: None,
+            preview_expanded: false,
+            last_rendered_step: None,
+            last_rendered_mission: None,
+            step_slide_dir: 0.0,
+        }
+    }
 }
 
 impl WizardState {
@@ -182,6 +269,8 @@ impl WizardState {
     pub fn invalidate_attached_git_cache(&mut self) {
         self.attached_git_cache_key = None;
         self.attached_git_cache = None;
+        self.wt_health_probe_key = None;
+        self.wt_health_cache.clear();
     }
 
     pub fn is_wt_fetching(&self) -> bool {
@@ -224,12 +313,63 @@ impl WizardState {
             .collect();
     }
 
+    fn ensure_open_in_availability(&mut self, targets: &[OpenTarget]) {
+        if self.open_in_availability.is_empty() && !targets.is_empty() {
+            self.refresh_open_in_availability(targets);
+        }
+    }
+
     fn is_target_cached_available(&self, target: &OpenTarget) -> bool {
         self.open_in_availability
             .iter()
             .find(|(id, _)| id == &target.id)
             .map(|(_, avail)| *avail)
             .unwrap_or(false)
+    }
+
+    /// Resolves the preferred enabled + available launcher from `settings.open_targets`,
+    /// preferring `settings.last_open_target_id` first and falling back to the first available target.
+    pub fn preferred_open_target(&mut self, settings: &AppSettings) -> Option<OpenTarget> {
+        self.ensure_open_in_availability(&settings.open_targets);
+        resolve_preferred_open_target(
+            &settings.open_targets,
+            settings.last_open_target_id.as_deref(),
+            |target| self.is_target_cached_available(target),
+        )
+    }
+
+    fn cached_worktree_health(&self, path: &Path) -> Option<&WorktreeHealth> {
+        self.wt_health_cache.get(path).or_else(|| {
+            self.wt_health_cache
+                .iter()
+                .find(|(cached, _)| paths_match(cached, path))
+                .map(|(_, health)| health)
+        })
+    }
+
+    fn start_worktree_health_probe(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        base_branch: Option<String>,
+    ) {
+        if self.wt_health_in_flight || paths.is_empty() {
+            return;
+        }
+        self.wt_health_in_flight = true;
+        let (tx, rx) = mpsc::channel();
+        self.wt_health_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut results = Vec::with_capacity(paths.len());
+            for path in paths {
+                if let Ok(health) = inspect_worktree_health(&path, base_branch.as_deref()) {
+                    results.push((path, health));
+                }
+            }
+            let _ = tx.send(results);
+            repaint_ctx.request_repaint();
+        });
     }
 
     /// Launches the given `OpenTarget` against `launch_ctx` on a background thread.
@@ -327,8 +467,46 @@ impl WizardState {
         true
     }
 
+    /// Starts a non-blocking creation of a new local branch worktree off `base_ref`.
+    pub fn start_create_new_branch_worktree(
+        &mut self,
+        ctx: &egui::Context,
+        mission_id: Uuid,
+        main_root: PathBuf,
+        branch_name: String,
+        base_ref: Option<String>,
+    ) -> bool {
+        if self.wt_mutation_rx.is_some() {
+            return false;
+        }
+        self.wt_new_branch_error = None;
+        self.wt_mutation_kind = Some(WorktreeMutationKind::CreateNewBranch {
+            branch_label: branch_name.trim().to_string(),
+        });
+
+        let (tx, rx) = mpsc::channel();
+        self.wt_mutation_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome =
+                create_new_branch_worktree(&main_root, &branch_name, base_ref.as_deref()).map(
+                    |checkout| {
+                        let inspection = inspect_git_workspace(&main_root);
+                        (checkout, inspection)
+                    },
+                );
+            let _ = tx.send(WorktreeMutationOutcome::CreatedNewBranch {
+                mission_id,
+                main_root,
+                outcome,
+            });
+            repaint_ctx.request_repaint();
+        });
+        true
+    }
+
     /// Starts a non-blocking hard sync of an existing linked worktree to `origin/<branch>`.
-    pub fn start_sync_origin_worktree(
+    pub fn start_sync_origin_worktree_confirmed(
         &mut self,
         ctx: &egui::Context,
         mission_id: Uuid,
@@ -446,6 +624,23 @@ impl WizardState {
             }
         }
 
+        if let Some(rx) = self.wt_health_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(entries) => {
+                    self.wt_health_rx = None;
+                    self.wt_health_in_flight = false;
+                    for (path, health) in entries {
+                        self.wt_health_cache.insert(path, health);
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.wt_health_rx = None;
+                    self.wt_health_in_flight = false;
+                }
+            }
+        }
+
         if let Some(rx) = self.wt_mutation_rx.as_ref() {
             match rx.try_recv() {
                 Ok(WorktreeMutationOutcome::Created {
@@ -457,52 +652,18 @@ impl WizardState {
                     self.wt_mutation_kind = None;
                     match outcome {
                         Ok((checkout, inspection)) => {
-                            let is_selected = selected_mission_id == Some(mission_id);
-                            if let Some(mission) =
-                                missions.iter_mut().find(|m| m.id == mission_id)
-                            {
-                                match inspection {
-                                    Ok(info) => {
-                                        let matched_idx = info.worktrees.iter().position(|wt| {
-                                            paths_match(&wt.path, &checkout.worktree_path)
-                                        });
-                                        if let Some(wt) =
-                                            matched_idx.and_then(|idx| info.worktrees.get(idx))
-                                        {
-                                            info.apply_checkout_to_mission(mission, wt);
-                                        } else {
-                                            mission.worktree_path =
-                                                Some(checkout.worktree_path.clone());
-                                            mission.branch = checkout.branch.clone();
-                                        }
-                                        if is_selected {
-                                            let key_path = mission
-                                                .attached_repo_path
-                                                .clone()
-                                                .unwrap_or_else(|| main_root.clone());
-                                            self.attached_repo_path_buf =
-                                                key_path.display().to_string();
-                                            self.attached_git_cache_key =
-                                                Some((mission.id, key_path));
-                                            self.attached_git_cache = Some(Ok(info));
-                                            self.wt_origin_error = None;
-                                        }
-                                    }
-                                    Err(err) => {
-                                        mission.worktree_path =
-                                            Some(checkout.worktree_path.clone());
-                                        mission.branch = checkout.branch.clone();
-                                        if is_selected {
-                                            self.invalidate_attached_git_cache();
-                                            self.wt_origin_error = Some(err);
-                                        }
-                                    }
-                                }
-                            } else {
-                                self.invalidate_attached_git_cache();
-                            }
+                            self.apply_created_worktree_outcome(
+                                missions,
+                                selected_mission_id,
+                                mission_id,
+                                main_root,
+                                &checkout,
+                                inspection,
+                                false,
+                            );
                             self.wt_create_open = false;
                             self.wt_branch_query.clear();
+                            self.wt_health_probe_key = None;
                             dirty = true;
                             let verb = if checkout.reused_existing {
                                 "Synced"
@@ -516,6 +677,40 @@ impl WizardState {
                         }
                         Err(err) => {
                             self.wt_origin_error = Some(err.clone());
+                            toasts.push((err, tokens.accent_coral));
+                        }
+                    }
+                }
+                Ok(WorktreeMutationOutcome::CreatedNewBranch {
+                    mission_id,
+                    main_root,
+                    outcome,
+                }) => {
+                    self.wt_mutation_rx = None;
+                    self.wt_mutation_kind = None;
+                    match outcome {
+                        Ok((checkout, inspection)) => {
+                            self.apply_created_worktree_outcome(
+                                missions,
+                                selected_mission_id,
+                                mission_id,
+                                main_root,
+                                &checkout,
+                                inspection,
+                                true,
+                            );
+                            self.wt_new_branch_open = false;
+                            self.wt_new_branch_name.clear();
+                            self.wt_new_branch_error = None;
+                            self.wt_health_probe_key = None;
+                            dirty = true;
+                            toasts.push((
+                                format!("Created worktree for '{}'", checkout.branch),
+                                tokens.accent_mint,
+                            ));
+                        }
+                        Err(err) => {
+                            self.wt_new_branch_error = Some(err.clone());
                             toasts.push((err, tokens.accent_coral));
                         }
                     }
@@ -565,6 +760,7 @@ impl WizardState {
                             } else {
                                 self.invalidate_attached_git_cache();
                             }
+                            self.wt_health_probe_key = None;
                             dirty = true;
                             toasts.push((
                                 format!("Synced '{branch}' to origin"),
@@ -587,6 +783,9 @@ impl WizardState {
                     self.wt_mutation_kind = None;
                     match outcome {
                         Ok(inspection) => {
+                            self.wt_health_cache
+                                .retain(|cached, _| !paths_match(cached, &worktree_path));
+                            self.wt_health_probe_key = None;
                             for mission in missions.iter_mut() {
                                 let matches_removed = mission.id == mission_id
                                     || mission
@@ -678,6 +877,64 @@ impl WizardState {
         (dirty, toasts)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn apply_created_worktree_outcome(
+        &mut self,
+        missions: &mut [Mission],
+        selected_mission_id: Option<Uuid>,
+        mission_id: Uuid,
+        main_root: PathBuf,
+        checkout: &WorktreeCheckoutOutcome,
+        inspection: Result<GitWorkspaceInfo, String>,
+        is_new_branch: bool,
+    ) {
+        let is_selected = selected_mission_id == Some(mission_id);
+        if let Some(mission) = missions.iter_mut().find(|m| m.id == mission_id) {
+            match inspection {
+                Ok(info) => {
+                    let matched_idx = info
+                        .worktrees
+                        .iter()
+                        .position(|wt| paths_match(&wt.path, &checkout.worktree_path));
+                    if let Some(wt) = matched_idx.and_then(|idx| info.worktrees.get(idx)) {
+                        info.apply_checkout_to_mission(mission, wt);
+                    } else {
+                        mission.worktree_path = Some(checkout.worktree_path.clone());
+                        mission.branch = checkout.branch.clone();
+                    }
+                    if is_selected {
+                        let key_path = mission
+                            .attached_repo_path
+                            .clone()
+                            .unwrap_or_else(|| main_root.clone());
+                        self.attached_repo_path_buf = key_path.display().to_string();
+                        self.attached_git_cache_key = Some((mission.id, key_path));
+                        self.attached_git_cache = Some(Ok(info));
+                        if is_new_branch {
+                            self.wt_new_branch_error = None;
+                        } else {
+                            self.wt_origin_error = None;
+                        }
+                    }
+                }
+                Err(err) => {
+                    mission.worktree_path = Some(checkout.worktree_path.clone());
+                    mission.branch = checkout.branch.clone();
+                    if is_selected {
+                        self.invalidate_attached_git_cache();
+                        if is_new_branch {
+                            self.wt_new_branch_error = Some(err);
+                        } else {
+                            self.wt_origin_error = Some(err);
+                        }
+                    }
+                }
+            }
+        } else {
+            self.invalidate_attached_git_cache();
+        }
+    }
+
     pub fn reset_step2_editors(&mut self) {
         self.checks.cancel_edit();
         self.editing_carried_check_idx = None;
@@ -696,12 +953,35 @@ impl WizardState {
     }
 }
 
+fn resolve_preferred_open_target<F>(
+    targets: &[OpenTarget],
+    last_open_target_id: Option<&str>,
+    is_available: F,
+) -> Option<OpenTarget>
+where
+    F: Fn(&OpenTarget) -> bool,
+{
+    if let Some(last_id) = last_open_target_id
+        && let Some(target) = targets
+            .iter()
+            .find(|t| t.id == last_id && t.enabled && is_available(t))
+    {
+        return Some(target.clone());
+    }
+    targets
+        .iter()
+        .find(|t| t.enabled && is_available(t))
+        .cloned()
+}
+
 pub struct WizardActions {
     pub dirty: bool,
     pub toast: Option<(String, Color32)>,
     pub next_step: Option<WizardStep>,
     pub copy_prompt_and_write: Option<Pos2>,
     pub copy_full_prompt: Option<Pos2>,
+    pub copy_and_open_target: Option<(OpenTarget, WorktreeLaunchContext, Pos2)>,
+    pub open_target_selected: Option<String>,
     pub copy_file_path: bool,
     pub copy_text: Option<String>,
     pub toggle_done: Option<Pos2>,
@@ -710,7 +990,11 @@ pub struct WizardActions {
     pub open_playbooks: bool,
     pub create_new_playbook: bool,
     pub edit_playbook: Option<Uuid>,
+    /// Legacy fallback emitted alongside `create_fix_pass_from_report_selection` for backward
+    /// compatibility; callers handling `create_fix_pass_from_report_selection` should check it
+    /// first (with `else if` for this field) to avoid creating two passes.
     pub create_fix_pass_from_report: Option<(Uuid, Uuid)>,
+    pub create_fix_pass_from_report_selection: Option<(Uuid, Uuid, Vec<usize>)>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -722,6 +1006,8 @@ impl WizardActions {
             next_step: None,
             copy_prompt_and_write: None,
             copy_full_prompt: None,
+            copy_and_open_target: None,
+            open_target_selected: None,
             copy_file_path: false,
             copy_text: None,
             toggle_done: None,
@@ -731,6 +1017,7 @@ impl WizardActions {
             create_new_playbook: false,
             edit_playbook: None,
             create_fix_pass_from_report: None,
+            create_fix_pass_from_report_selection: None,
             request_delete: None,
         }
     }
@@ -903,6 +1190,8 @@ pub fn render_wizard(
                 ui.ctx(),
                 tokens,
                 &mut data.settings.open_targets,
+                &mut data.settings.last_open_target_id,
+                step3_lock_reason,
                 ctx,
                 state,
                 &mut actions,
@@ -1183,7 +1472,7 @@ fn render_stepper_bar(
                                 format!("Opening '{}' in {busy}…", lctx.worktree_label())
                             } else {
                                 format!(
-                                    "Open '{}' in T3 Code, Herdr, or a custom app",
+                                    "Open '{}' in an app, optionally copying the prompt first",
                                     lctx.worktree_label()
                                 )
                             };
@@ -1295,10 +1584,53 @@ fn render_stepper_bar(
         });
 }
 
+fn open_target_row(ui: &mut Ui, tokens: &ThemeTokens, target: &OpenTarget) -> egui::Response {
+    let accent = match target.kind {
+        OpenTargetKind::T3Code => tokens.accent_primary,
+        OpenTargetKind::Herdr => tokens.accent_mint,
+        OpenTargetKind::ClaudeDesktop => tokens.accent_amber,
+        OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,
+    };
+    let subtitle = target.subtitle();
+    interactive_card_labelled_by(
+        ui,
+        tokens,
+        InteractiveCardStyle::new(accent)
+            .corner_radius(7)
+            .inner_margin(Margin::symmetric(8, 6))
+            .idle_fill(Color32::TRANSPARENT)
+            .idle_border(Color32::TRANSPARENT),
+        |ui| {
+            let lbl_id = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(&target.label)
+                            .size(12.5)
+                            .family(super::theme::semibold_family())
+                            .color(tokens.text_primary),
+                    )
+                    .truncate()
+                    .selectable(false),
+                )
+                .id;
+            ui.add(
+                egui::Label::new(RichText::new(&subtitle).size(10.5).color(tokens.text_muted))
+                    .truncate()
+                    .selectable(false),
+            );
+            lbl_id
+        },
+    )
+    .on_hover_text(&target.label)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_open_in_menu(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
     open_targets: &mut Vec<OpenTarget>,
+    last_open_target_id: &mut Option<String>,
+    copy_lock_reason: Option<&str>,
     launch_ctx: &WorktreeLaunchContext,
     state: &mut WizardState,
     actions: &mut WizardActions,
@@ -1308,7 +1640,7 @@ fn render_open_in_menu(
         return;
     }
 
-    let menu_width = if state.open_in_manage_open { 324.0 } else { 276.0 };
+    let menu_width = if state.open_in_manage_open { 324.0 } else { 316.0 };
     let screen = ctx.content_rect();
     let anchor = state
         .open_in_menu_anchor
@@ -1409,54 +1741,37 @@ fn render_open_in_menu(
                             );
                         } else {
                             for (idx, target) in available_targets.iter().enumerate() {
-                                let accent = match target.kind {
-                                    OpenTargetKind::T3Code => tokens.accent_primary,
-                                    OpenTargetKind::Herdr => tokens.accent_mint,
-                                    OpenTargetKind::ClaudeDesktop => tokens.accent_amber,
-                                    OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,
-                                };
-                                let subtitle = target.subtitle();
-                                let row_resp = ui
-                                    .add_enabled_ui(!is_launching, |ui| {
-                                        interactive_card_labelled_by(
-                                            ui,
-                                            tokens,
-                                            InteractiveCardStyle::new(accent)
+                                ui.add_enabled_ui(!is_launching, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let width = inner_w - 100.0 - ui.spacing().item_spacing.x;
+                                        let row = ui.allocate_ui_with_layout(
+                                            egui::vec2(width, 46.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| open_target_row(ui, tokens, target),
+                                        );
+                                        if row.inner.clicked() {
+                                            chosen_target = Some(target.clone());
+                                        }
+                                        let copy = ui.add_enabled(
+                                            copy_lock_reason.is_none(),
+                                            StyledButton::new(tokens, "Copy & Open", ButtonTone::Secondary)
+                                                .font_size(11.5)
                                                 .corner_radius(7)
-                                                .inner_margin(Margin::symmetric(8, 6))
-                                                .idle_fill(Color32::TRANSPARENT)
-                                                .idle_border(Color32::TRANSPARENT),
-                                            |ui| {
-                                                let lbl_id = ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            RichText::new(&target.label)
-                                                                .size(12.5)
-                                                                .family(
-                                                                    super::theme::semibold_family(),
-                                                                )
-                                                                .color(tokens.text_primary),
-                                                        )
-                                                        .selectable(false),
-                                                    )
-                                                    .id;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&subtitle)
-                                                            .size(10.5)
-                                                            .color(tokens.text_muted),
-                                                    )
-                                                    .truncate()
-                                                    .selectable(false),
-                                                );
-                                                lbl_id
-                                            },
-                                        )
-                                    })
-                                    .inner;
-                                if row_resp.clicked() {
-                                    chosen_target = Some(target.clone());
-                                }
+                                                .min_size(egui::vec2(100.0, 28.0))
+                                                .accessible_label(format!("Copy prompt and open in {}", target.label)),
+                                        );
+                                        if copy.clicked() {
+                                            actions.copy_and_open_target = Some((
+                                                target.clone(), launch_ctx.clone(), copy.rect.center(),
+                                            ));
+                                        }
+                                        if let Some(reason) = copy_lock_reason {
+                                            copy.on_disabled_hover_text(reason);
+                                        } else {
+                                            copy.on_hover_text(format!("Copy prompt and open '{}' in {}", launch_ctx.worktree_label(), target.label));
+                                        }
+                                    });
+                                });
                                 if idx + 1 < available_targets.len() {
                                     ui.add_space(2.0);
                                 }
@@ -1654,8 +1969,16 @@ fn render_open_in_menu(
                 });
         });
 
+    if actions.copy_and_open_target.is_some() {
+        state.close_open_in_menu();
+        return;
+    }
+
     if let Some(target) = chosen_target {
         state.close_open_in_menu();
+        *last_open_target_id = Some(target.id.clone());
+        actions.open_target_selected = Some(target.id.clone());
+        actions.dirty = true;
         if !state.start_open_worktree_in(ctx, target, launch_ctx.clone()) {
             actions.toast = Some((
                 "Another launcher is already running.".to_string(),
@@ -2179,6 +2502,7 @@ fn attach_local_folder_to_mission(
             };
             state.attached_git_cache_key = Some((mission.id, stored_path));
             state.attached_git_cache = Some(Ok(info));
+            state.wt_health_probe_key = None;
             actions.dirty = true;
             actions.toast = Some((toast_msg, tokens.accent_mint));
         }
@@ -2210,6 +2534,9 @@ fn render_local_repo_attachment_section(
         state.wt_create_open = false;
         state.wt_branch_query.clear();
         state.wt_origin_error = None;
+        state.wt_new_branch_open = false;
+        state.wt_new_branch_name.clear();
+        state.wt_new_branch_error = None;
         state.close_wt_menu();
     }
 
@@ -2245,6 +2572,7 @@ fn render_local_repo_attachment_section(
                         .or_else(|| mission.worktree_path.clone())
                 {
                     state.attached_git_cache_key = None;
+                    state.wt_health_probe_key = None;
                     match inspect_git_workspace(&scan_path) {
                         Ok(info) => {
                             let matched_idx = info.selected_checkout_index(mission);
@@ -2288,9 +2616,14 @@ fn render_local_repo_attachment_section(
                     state.attached_repo_path_buf.clear();
                     state.attached_git_cache_key = None;
                     state.attached_git_cache = None;
+                    state.wt_health_probe_key = None;
+                    state.wt_health_cache.clear();
                     state.wt_create_open = false;
                     state.wt_branch_query.clear();
                     state.wt_origin_error = None;
+                    state.wt_new_branch_open = false;
+                    state.wt_new_branch_name.clear();
+                    state.wt_new_branch_error = None;
                     state.close_wt_menu();
                     actions.dirty = true;
                     actions.toast = Some(("Detached local repo".to_string(), tokens.accent_sky));
@@ -2497,6 +2830,25 @@ fn render_local_repo_attachment_section(
 
             match cached_snapshot {
                 Some(Ok(info)) if info.is_git_repo && !info.worktrees.is_empty() => {
+                    let effective_base = if !mission.base_branch.trim().is_empty() {
+                        Some(mission.base_branch.trim().to_string())
+                    } else {
+                        info.default_base_branch.clone()
+                    };
+                    let probe_key = (
+                        mission.id,
+                        attached_path.clone(),
+                        effective_base.clone().unwrap_or_default(),
+                    );
+                    if state.wt_health_probe_key.as_ref() != Some(&probe_key)
+                        && !state.wt_health_in_flight
+                    {
+                        state.wt_health_probe_key = Some(probe_key);
+                        let wt_paths: Vec<PathBuf> =
+                            info.worktrees.iter().map(|wt| wt.path.clone()).collect();
+                        state.start_worktree_health_probe(ui.ctx(), wt_paths, effective_base);
+                    }
+
                     ui.add_space(8.0);
                     let heading = if info.worktrees.len() > 1 {
                         format!(
@@ -2516,7 +2868,8 @@ fn render_local_repo_attachment_section(
                     let is_syncing =
                         matches!(state.wt_mutation_kind, Some(WorktreeMutationKind::Sync { .. }));
                     let active_status_text = state.wt_mutation_kind.as_ref().map(|kind| match kind {
-                        WorktreeMutationKind::Create { branch_label } => {
+                        WorktreeMutationKind::Create { branch_label }
+                        | WorktreeMutationKind::CreateNewBranch { branch_label } => {
                             if branch_label.is_empty() {
                                 "Creating worktree...".to_string()
                             } else {
@@ -2594,13 +2947,51 @@ fn render_local_repo_attachment_section(
                                             .clicked()
                                             && let Some(main_root) = main_root.as_deref()
                                         {
-                                            state.start_sync_origin_worktree(
-                                                ui.ctx(),
-                                                mission.id,
-                                                main_root.to_path_buf(),
-                                                wt_path,
-                                                branch,
+                                            // A clean status can still hide unpushed commits.
+                                            let description = format!(
+                                                "Resetting {} to origin/{branch} will discard local commits, uncommitted changes and untracked files.",
+                                                wt_path.display()
                                             );
+                                            actions.request_delete = Some(
+                                                DeleteRequest::new(
+                                                    DeleteTarget::SyncWorktree {
+                                                        mission_id: mission.id,
+                                                        main_repo_root: main_root.to_path_buf(),
+                                                        worktree_path: wt_path,
+                                                        branch: branch.clone(),
+                                                    },
+                                                    "Reset worktree to origin?",
+                                                    branch,
+                                                    description,
+                                                )
+                                                .with_confirm_label("Reset to Origin"),
+                                            );
+                                        }
+                                    }
+                                    let new_branch_open = state.wt_new_branch_open;
+                                    if ui
+                                        .add(
+                                            StyledButton::new(
+                                                tokens,
+                                                "+ New Branch",
+                                                ButtonTone::SoftAccent(tokens.accent_sky),
+                                            )
+                                            .disclosure_chevron(new_branch_open)
+                                            .font_size(11.0)
+                                            .corner_radius(7)
+                                            .padding(egui::vec2(8.0, 3.0))
+                                            .accessible_label(
+                                                "Create a new local branch worktree",
+                                            ),
+                                        )
+                                        .on_hover_text(
+                                            "Create a new local branch in a linked worktree",
+                                        )
+                                        .clicked()
+                                    {
+                                        state.wt_new_branch_open = !new_branch_open;
+                                        if state.wt_new_branch_open {
+                                            state.wt_create_open = false;
                                         }
                                     }
                                     let open = state.wt_create_open;
@@ -2625,12 +3016,29 @@ fn render_local_repo_attachment_section(
                                         .clicked()
                                     {
                                         state.wt_create_open = !open;
+                                        if state.wt_create_open {
+                                            state.wt_new_branch_open = false;
+                                        }
                                     }
                                 },
                             );
                         }
                     });
                     ui.add_space(5.0);
+
+                    if let Some(main_root) = main_root.as_deref()
+                        && state.wt_new_branch_open
+                    {
+                        render_new_branch_worktree_panel(
+                            ui,
+                            tokens,
+                            mission,
+                            main_root,
+                            info.default_base_branch.as_deref(),
+                            state,
+                        );
+                        ui.add_space(5.0);
+                    }
 
                     if let Some(main_root) = main_root.as_deref()
                         && state.wt_create_open
@@ -2660,6 +3068,7 @@ fn render_local_repo_attachment_section(
                             wt.path.display()
                         );
                         let can_delete_wt = !wt.is_main && main_root.is_some();
+                        let wt_health = state.cached_worktree_health(&wt.path).cloned();
 
                         let mut card_clicked = false;
                         let row_w = ui.available_width();
@@ -2687,6 +3096,7 @@ fn render_local_repo_attachment_section(
                                         &wt.path,
                                         is_selected,
                                         is_removing_this,
+                                        wt_health.as_ref(),
                                     );
                                     card_clicked = card_resp.clicked();
                                 },
@@ -2819,6 +3229,40 @@ fn render_local_repo_attachment_section(
         });
 }
 
+fn build_worktree_cleanup_delete_request(
+    mission_id: Uuid,
+    main_root: &Path,
+    wt_path: &Path,
+    raw_branch: &str,
+) -> DeleteRequest {
+    let item_label = if raw_branch.trim().is_empty() {
+        wt_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| wt_path.display().to_string())
+    } else {
+        raw_branch.to_string()
+    };
+    let description = format!(
+        "Confirming force-removes the worktree at {} and discards any uncommitted or untracked changes in it.",
+        wt_path.display()
+    );
+    DeleteRequest::new(
+        DeleteTarget::WorktreeCleanup {
+            mission_id,
+            main_repo_root: main_root.to_path_buf(),
+            worktree_path: wt_path.to_path_buf(),
+            branch: raw_branch.to_string(),
+        },
+        "Delete worktree?",
+        item_label,
+        description,
+    )
+    .with_cancel_label("Keep Worktree")
+    .with_confirm_label("Force Remove")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_worktree_target_card(
     ui: &mut Ui,
@@ -2831,6 +3275,7 @@ fn render_worktree_target_card(
     full_path: &Path,
     is_selected: bool,
     is_removing: bool,
+    health: Option<&WorktreeHealth>,
 ) -> egui::Response {
     interactive_card(
         ui,
@@ -2919,6 +3364,30 @@ fn render_worktree_target_card(
                 .truncate()
                 .selectable(false),
             );
+            if let Some(h) = health {
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 3.0);
+                    if h.is_clean() {
+                        badge_pill(ui, "clean", tokens.accent_mint);
+                    } else {
+                        badge_pill(ui, &format!("{} dirty", h.dirty_count), tokens.accent_amber);
+                    }
+                    if h.ahead > 0 {
+                        badge_pill(ui, &format!("↑{}", h.ahead), tokens.accent_sky);
+                    }
+                    if h.behind > 0 {
+                        badge_pill(ui, &format!("↓{}", h.behind), tokens.accent_amber);
+                    }
+                    if h.diff_added > 0 || h.diff_deleted > 0 {
+                        badge_pill(
+                            ui,
+                            &format!("+{} -{}", h.diff_added, h.diff_deleted),
+                            tokens.accent_mint,
+                        );
+                    }
+                });
+            }
         },
     )
     .on_hover_text(full_path.display().to_string())
@@ -3035,39 +3504,136 @@ fn render_worktree_actions_menu(
 
     if delete_clicked && let Some(main_root) = main_root {
         state.close_wt_menu();
-        let item_label = if raw_branch.trim().is_empty() {
-            wt_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| wt_path.display().to_string())
-        } else {
-            raw_branch.to_string()
-        };
-        let description = format!(
-            "Confirming force-removes the worktree at {} and discards any uncommitted or untracked changes in it.",
-            wt_path.display()
-        );
-        actions.request_delete = Some(
-            DeleteRequest::new(
-                DeleteTarget::WorktreeCleanup {
-                    mission_id,
-                    main_repo_root: main_root.to_path_buf(),
-                    worktree_path: wt_path.to_path_buf(),
-                    branch: raw_branch.to_string(),
-                },
-                "Delete worktree?",
-                item_label,
-                description,
-            )
-            .with_cancel_label("Keep Worktree")
-            .with_confirm_label("Force Remove"),
-        );
+        actions.request_delete = Some(build_worktree_cleanup_delete_request(
+            mission_id, main_root, wt_path, raw_branch,
+        ));
         return;
     }
 
     if !state.wt_menu_opened_this_frame && area_resp.response.clicked_elsewhere() {
         state.close_wt_menu();
+    }
+}
+
+/// Renders the inline "+ New Branch" worktree creation panel under the detected worktrees heading.
+fn render_new_branch_worktree_panel(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &Mission,
+    main_root: &Path,
+    default_base_branch: Option<&str>,
+    state: &mut WizardState,
+) {
+    if !state.wt_new_branch_open {
+        return;
+    }
+
+    let base_ref = if !mission.base_branch.trim().is_empty() {
+        Some(mission.base_branch.trim().to_string())
+    } else {
+        default_base_branch
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(str::to_string)
+    };
+    let is_mutating = state.is_wt_mutating();
+    let is_creating = matches!(
+        state.wt_mutation_kind,
+        Some(WorktreeMutationKind::CreateNewBranch { .. })
+    );
+    let mut create_clicked = false;
+
+    Frame::new()
+        .fill(tokens.bg_surface)
+        .stroke(Stroke::new(
+            1.0,
+            color_with_alpha(tokens.accent_sky, if tokens.is_dark { 110 } else { 90 }),
+        ))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let subtitle = match &base_ref {
+                Some(base) => {
+                    format!("Create a new local branch worktree off '{base}' (never mutates main).")
+                }
+                None => "Create a new local branch worktree off HEAD (never mutates main)."
+                    .to_string(),
+            };
+            ui.label(RichText::new(subtitle).size(11.0).color(tokens.text_muted));
+            ui.add_space(5.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let branch_resp = ui.add_enabled(
+                    !is_mutating,
+                    egui::TextEdit::singleline(&mut state.wt_new_branch_name)
+                        .id_salt(("wizard_wt_new_branch_name", mission.id))
+                        .hint_text("new branch (e.g. feat/my-feature)")
+                        .desired_width((ui.available_width() - 134.0).max(140.0))
+                        .margin(Margin::symmetric(9, 5)),
+                );
+                branch_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::TextInput,
+                        ui.is_enabled(),
+                        "New branch name",
+                    )
+                });
+                enhance_standard_focus(ui, &branch_resp, 6, tokens);
+                if !is_mutating
+                    && branch_resp.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !state.wt_new_branch_name.trim().is_empty()
+                {
+                    create_clicked = true;
+                }
+
+                let btn_label = if is_creating {
+                    "Creating..."
+                } else {
+                    "Create Worktree"
+                };
+                let can_create = !is_mutating && !state.wt_new_branch_name.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        can_create,
+                        StyledButton::new(
+                            tokens,
+                            btn_label,
+                            ButtonTone::SoftAccent(tokens.accent_sky),
+                        )
+                        .font_size(11.5)
+                        .strong()
+                        .corner_radius(7)
+                        .padding(egui::vec2(9.0, 3.0))
+                        .accessible_label("Create new branch worktree"),
+                    )
+                    .on_disabled_hover_text("Enter a local branch name to create")
+                    .clicked()
+                {
+                    create_clicked = true;
+                }
+            });
+
+            if let Some(err) = &state.wt_new_branch_error {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(RichText::new(err).size(10.5).color(tokens.accent_coral))
+                        .wrap(),
+                );
+            }
+        });
+
+    if create_clicked {
+        let branch_name = state.wt_new_branch_name.clone();
+        state.start_create_new_branch_worktree(
+            ui.ctx(),
+            mission.id,
+            main_root.to_path_buf(),
+            branch_name,
+            base_ref,
+        );
     }
 }
 
@@ -3111,7 +3677,7 @@ fn render_origin_worktree_panel(
             ui.set_min_width(ui.available_width());
             ui.label(
                 RichText::new(
-                    "Checkout an origin branch into a local worktree that hard-matches the remote.",
+                    "Check out an origin branch or fast-forward a clean worktree.",
                 )
                 .size(11.0)
                 .color(tokens.text_muted),
@@ -3178,7 +3744,7 @@ fn render_origin_worktree_panel(
                         .padding(egui::vec2(9.0, 3.0))
                         .accessible_label("Create worktree and match origin"),
                     )
-                    .on_hover_text("Create (or reuse) the worktree and hard-reset it to origin")
+                    .on_hover_text("Create or fast-forward a clean worktree to origin")
                     .clicked()
                 {
                     create_clicked = true;
@@ -3316,6 +3882,7 @@ fn render_step2_checks(
         render_extra_checks_section(ui, tokens, mission, state, actions);
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
+        render_starting_files_section(ui, tokens, mission, actions);
 
         ui.add_space(10.0);
         ui.label(
@@ -3498,6 +4065,7 @@ fn render_step2_fast_checks(
         render_extra_checks_section(ui, tokens, mission, state, actions);
         render_carried_checks_section(ui, tokens, mission, state, actions);
         render_carried_notes_section(ui, tokens, mission, actions);
+        render_starting_files_section(ui, tokens, mission, actions);
         ui.add_space(12.0);
         let lock_reason = step2_lock_reason(mission, playbooks, &state.checks.draft);
         let can_continue = lock_reason.is_none();
@@ -3540,6 +4108,119 @@ fn render_step2_fast_checks(
             });
         });
     });
+}
+
+fn render_starting_files_section(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    mission: &mut Mission,
+    actions: &mut WizardActions,
+) {
+    if mission.reference_files.is_empty() {
+        return;
+    }
+
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            RichText::new("Starting Files")
+                .size(12.5)
+                .strong()
+                .color(tokens.text_secondary),
+        );
+        badge_pill(
+            ui,
+            &mission.reference_files.len().to_string(),
+            tokens.accent_sky,
+        );
+        if mission.reference_files.len() > 1 {
+            right_aligned_horizontal(ui, ("wizard_starting_files_clear", mission.id), |ui| {
+                if ui
+                    .add(
+                        StyledButton::new(tokens, "Clear", ButtonTone::Ghost)
+                            .font_size(10.5)
+                            .text_color(tokens.text_muted)
+                            .corner_radius(6)
+                            .padding(egui::vec2(6.0, 2.0))
+                            .accessible_label("Clear all starting files"),
+                    )
+                    .on_hover_text("Remove all starting files from this task")
+                    .clicked()
+                {
+                    mission.reference_files.clear();
+                    actions.dirty = true;
+                }
+            });
+        }
+    });
+    ui.add_space(5.0);
+
+    let mut remove_idx: Option<usize> = None;
+    let row_width = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
+        for (idx, path) in mission.reference_files.iter().enumerate() {
+            // Reserve the frame, gap and remove button before wrapping the whole chip.
+            let chrome = 16.0 + 5.0 + 18.0;
+            let limit = (row_width - chrome).max(1.0);
+            let layout = |text: &str| {
+                egui::WidgetText::from(RichText::new(text).color(tokens.text_primary))
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        limit,
+                        egui::FontId::monospace(11.0),
+                    )
+            };
+            let mut galley = layout(path);
+            if galley.elided && let Some((_, name)) = path.rsplit_once(['/', '\\']) {
+                galley = layout(&format!("…/{name}"));
+            }
+            let label_width = galley.size().x.ceil();
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width + chrome, 26.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    Frame::new()
+                        .fill(tokens.bg_surface_elevated)
+                        .stroke(Stroke::new(1.0, tokens.border_subtle))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(7, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(galley).on_hover_text(path);
+                                if ui
+                                    .add(
+                                        StyledButton::new(tokens, "×", ButtonTone::Ghost)
+                                            .font_size(11.5)
+                                            .text_color(tokens.accent_coral)
+                                            .corner_radius(5)
+                                            .min_size(egui::vec2(18.0, 18.0))
+                                            .padding(egui::vec2(3.0, 1.0))
+                                            .accessible_label(format!(
+                                                "Remove starting file {path}"
+                                            )),
+                                    )
+                                    .on_hover_text(format!("Remove {path}"))
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        });
+                },
+            );
+        }
+    });
+
+    if let Some(idx) = remove_idx
+        && idx < mission.reference_files.len()
+    {
+        mission.reference_files.remove(idx);
+        actions.dirty = true;
+    }
 }
 
 fn render_extra_checks_section(
@@ -3585,6 +4266,15 @@ fn render_extra_checks_section(
         }
     }
     actions.dirty = true;
+}
+
+fn format_prompt_stats_label(stats: crate::model::PromptStats) -> String {
+    let line_unit = if stats.lines == 1 { "line" } else { "lines" };
+    if stats.image_count > 0 {
+        format!("{} {line_unit} · {} img", stats.lines, stats.image_count)
+    } else {
+        format!("{} {line_unit}", stats.lines)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3641,7 +4331,11 @@ fn render_step3_copy(
                     tokens.accent_sky,
                 );
             }
-            let requirements = mission.extra_checks.iter().filter(|check| !check.trim().is_empty()).count();
+            let requirements = mission
+                .extra_checks
+                .iter()
+                .filter(|check| !check.trim().is_empty())
+                .count();
             if requirements > 0 {
                 let label = if requirements == 1 {
                     "1 requirement".to_string()
@@ -3656,11 +4350,20 @@ fn render_step3_copy(
             if mission.fresh_review {
                 badge_pill(ui, "Fresh review", tokens.accent_mint);
             }
+            if let Some(c) = compiled
+                && mission.is_edited_since_last_copy(&c.mission_md)
+            {
+                ui.scope(|ui| {
+                    badge_pill(ui, "Edited since copy", tokens.accent_amber);
+                })
+                .response
+                .on_hover_text("This task changed since you last copied its prompt.");
+            }
         });
 
         ui.add_space(12.0);
 
-        // Short / Full / .md preview selector.
+        // Short / Full / .md preview selector + live stats & Expand/Compact toggle.
         ui.horizontal_wrapped(|ui| {
             Frame::new()
                 .fill(tokens.bg_input)
@@ -3708,7 +4411,10 @@ fn render_step3_copy(
                                 DURATION_FAST,
                             );
                             let radius = CornerRadius::same(6);
-                            ui.painter().set(fill_slot, Shape::rect_filled(gliding, radius, tokens.bg_surface_elevated));
+                            ui.painter().set(
+                                fill_slot,
+                                Shape::rect_filled(gliding, radius, tokens.bg_surface_elevated),
+                            );
                             ui.painter().set(
                                 stroke_slot,
                                 Shape::rect_stroke(
@@ -3722,11 +4428,51 @@ fn render_step3_copy(
                         handle_horizontal_group_arrows(ui, &mode_items);
                     });
                 });
+
+            if let Some(c) = compiled {
+                let active_preview_str: &str = match output_tab {
+                    OutputTab::OneLiner => &c.one_liner,
+                    OutputTab::FullPrompt => &c.full_prompt,
+                    OutputTab::MissionMarkdown => &c.mission_md,
+                };
+                let stats_label = format_prompt_stats_label(prompt_stats(active_preview_str));
+                right_aligned_horizontal(ui, ("wizard_step3_preview_meta", mission.id), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(&stats_label)
+                            .size(11.0)
+                            .monospace()
+                            .color(tokens.text_muted),
+                    );
+                    let toggle_label = if state.preview_expanded {
+                        "Compact"
+                    } else {
+                        "Expand"
+                    };
+                    let toggle_hover = if state.preview_expanded {
+                        "Shrink prompt preview"
+                    } else {
+                        "Expand prompt preview"
+                    };
+                    if ui
+                        .add(
+                            StyledButton::new(tokens, toggle_label, ButtonTone::Ghost)
+                                .font_size(11.0)
+                                .corner_radius(6)
+                                .padding(egui::vec2(8.0, 3.0)),
+                        )
+                        .on_hover_text(toggle_hover)
+                        .clicked()
+                    {
+                        state.preview_expanded = !state.preview_expanded;
+                    }
+                });
+            }
         });
 
         ui.add_space(10.0);
 
-        // Clean Read-Only Monospace Preview Box (~210px tall) with subtle tab switch crossfade
+        // Clean Read-Only Monospace Preview Box with dynamic height and subtle tab switch crossfade
         let tab_key = match output_tab {
             OutputTab::OneLiner => 0u64,
             OutputTab::FullPrompt => 1u64,
@@ -3738,6 +4484,14 @@ fn render_step3_copy(
             tab_key,
             DURATION_FAST,
         );
+        let viewport_h = ui.ctx().content_rect().height();
+        let preview_max_h = if state.preview_expanded {
+            (viewport_h * 0.56).clamp(320.0, 620.0)
+        } else {
+            (viewport_h * 0.30).clamp(185.0, 340.0)
+        };
+        let preview_min_h = if state.preview_expanded { 280.0 } else { 145.0 };
+
         if let Some(c) = compiled {
             Frame::new()
                 .fill(tokens.bg_input)
@@ -3750,8 +4504,8 @@ fn render_step3_copy(
                         searchable_scroll_area(
                             ScrollArea::vertical()
                                 .id_salt("wizard_step4_preview_scroll")
-                                .max_height(185.0)
-                                .min_scrolled_height(145.0)
+                                .max_height(preview_max_h)
+                                .min_scrolled_height(preview_min_h)
                                 .auto_shrink([false, false]),
                             ui,
                             "wizard_step4_preview_scroll",
@@ -3854,6 +4608,7 @@ fn render_step3_copy(
                 tokens,
                 mission_id,
                 &data.missions[m_idx].reports,
+                state,
                 actions,
             );
         });
@@ -3864,6 +4619,32 @@ fn render_step3_copy(
     // Bottom Completion Card (with actions first so Mark Done stays above the fold)
     let group_key = data.missions[m_idx].group_key();
     let is_done = is_mission_group_done_in(&data.missions, group_key);
+    let done_cleanup_candidate = if is_done {
+        let m = &data.missions[m_idx];
+        match (&m.worktree_path, &m.attached_repo_path) {
+            (Some(wt_path), Some(main_root))
+                if !paths_match(wt_path, main_root) && wt_path.exists() =>
+            {
+                let referenced_by_other_active = data.missions.iter().any(|other| {
+                    other.id != mission_id
+                        && !is_mission_group_done_in(&data.missions, other.group_key())
+                        && other
+                            .worktree_path
+                            .as_deref()
+                            .is_some_and(|p| paths_match(p, wt_path))
+                });
+                if referenced_by_other_active {
+                    None
+                } else {
+                    Some((main_root.clone(), wt_path.clone(), m.branch.clone()))
+                }
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     section_card(ui, tokens, |ui| {
         ui.horizontal(|ui| {
             if ui
@@ -3940,6 +4721,60 @@ fn render_step3_copy(
                 }
             });
         });
+
+        if let Some((main_root, wt_path, branch)) = done_cleanup_candidate {
+            ui.add_space(8.0);
+            Frame::new()
+                .fill(tokens.bg_surface_elevated)
+                .stroke(Stroke::new(
+                    1.0,
+                    color_with_alpha(tokens.accent_coral, if tokens.is_dark { 85 } else { 70 }),
+                ))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            RichText::new("Linked worktree is still on disk")
+                                .size(11.5)
+                                .color(tokens.text_secondary),
+                        )
+                        .on_hover_text(wt_path.display().to_string());
+                        right_aligned_horizontal(
+                            ui,
+                            ("wizard_step3_done_wt_cleanup", mission_id),
+                            |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !state.is_wt_mutating(),
+                                        StyledButton::new(
+                                            tokens,
+                                            "Clean up worktree",
+                                            ButtonTone::SoftAccent(tokens.accent_coral),
+                                        )
+                                        .font_size(11.5)
+                                        .corner_radius(7)
+                                        .padding(egui::vec2(10.0, 4.0)),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Force-remove linked worktree at {}",
+                                        wt_path.display()
+                                    ))
+                                    .clicked()
+                                {
+                                    actions.request_delete = Some(
+                                        build_worktree_cleanup_delete_request(
+                                            mission_id, &main_root, &wt_path, &branch,
+                                        ),
+                                    );
+                                }
+                            },
+                        );
+                    });
+                });
+        }
 
         let (before, rest) = data.missions.split_at_mut(m_idx);
         let (mission, after) = rest.split_first_mut().expect("selected task");
@@ -4414,6 +5249,59 @@ fn render_carried_notes_section(
     }
 }
 
+fn parse_finding_location(raw: &str) -> (Option<String>, Option<u32>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if let Some((file_part, line_part)) = trimmed.rsplit_once(':')
+        && !file_part.trim().is_empty()
+        && let Ok(line) = line_part.trim().parse::<u32>()
+    {
+        return (Some(file_part.trim().to_string()), Some(line));
+    }
+    (Some(trimmed.to_string()), None)
+}
+
+fn severity_option_label(severity: FindingSeverity) -> &'static str {
+    match severity {
+        FindingSeverity::Blocker => "Blocker",
+        FindingSeverity::Major => "Major",
+        FindingSeverity::Minor => "Minor",
+        FindingSeverity::Nit => "Nit",
+        FindingSeverity::Info => "Info",
+    }
+}
+
+fn severity_color(tokens: &ThemeTokens, severity: FindingSeverity) -> Color32 {
+    match severity {
+        FindingSeverity::Blocker => tokens.accent_coral,
+        FindingSeverity::Major => tokens.accent_amber,
+        FindingSeverity::Minor => tokens.accent_sky,
+        FindingSeverity::Nit | FindingSeverity::Info => tokens.text_muted,
+    }
+}
+
+fn build_draft_finding(
+    severity: FindingSeverity,
+    title: &str,
+    location: &str,
+    details: &str,
+) -> Option<ReportFinding> {
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return None;
+    }
+    let (file, line) = parse_finding_location(location);
+    Some(ReportFinding {
+        severity,
+        title: trimmed_title.to_string(),
+        file,
+        line,
+        details: details.trim().to_string(),
+    })
+}
+
 fn render_log_report_body(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -4434,131 +5322,329 @@ fn render_log_report_body(
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let agent_lbl = ui.label(
-                        RichText::new("Agent:")
+                    ui.horizontal_wrapped(|ui| {
+                        let agent_lbl = ui.label(
+                            RichText::new("Agent:")
+                                .size(11.5)
+                                .color(tokens.text_secondary),
+                        );
+                        let agent_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut state.draft_report_agent)
+                                    .id_salt(("wizard_report_agent", mission.id))
+                                    .hint_text("Agent")
+                                    .desired_width(150.0)
+                                    .margin(Margin::symmetric(8, 5)),
+                            )
+                            .labelled_by(agent_lbl.id);
+                        enhance_standard_focus(ui, &agent_resp, 6, tokens);
+
+                        let verdict_lbl = ui.label(
+                            RichText::new("Outcome:")
+                                .size(11.5)
+                                .color(tokens.text_secondary),
+                        );
+                        let verdict_resp = egui::ComboBox::from_id_salt(("wizard_report_verdict", mission.id))
+                            .selected_text(state.draft_report_verdict.label())
+                            .width(145.0)
+                            .show_ui(ui, |ui| {
+                                for v in [
+                                    ReportVerdict::Approve,
+                                    ReportVerdict::RequestChanges,
+                                    ReportVerdict::Comment,
+                                    ReportVerdict::Blocked,
+                                ] {
+                                    ui.selectable_value(&mut state.draft_report_verdict, v, v.label());
+                                }
+                            })
+                            .response
+                            .labelled_by(verdict_lbl.id);
+                        enhance_standard_focus(ui, &verdict_resp, 6, tokens);
+                    });
+
+                    ui.add_space(6.0);
+                    let summary_lbl = ui.label(
+                        RichText::new("Summary")
                             .size(11.5)
                             .color(tokens.text_secondary),
                     );
-                    let agent_resp = ui
+                    ui.add_space(2.0);
+                    let summary_resp = ui
                         .add(
-                            egui::TextEdit::singleline(&mut state.draft_report_agent)
-                                .id_salt(("wizard_report_agent", mission.id))
-                                .hint_text("Agent")
-                                .desired_width(150.0)
+                            egui::TextEdit::multiline(&mut state.draft_report_summary)
+                                .id_salt(("wizard_report_summary", mission.id))
+                                .hint_text("Paste what was done, changed, verified, or found...")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(8, 5)),
                         )
-                        .labelled_by(agent_lbl.id);
-                    enhance_standard_focus(ui, &agent_resp, 6, tokens);
+                        .labelled_by(summary_lbl.id);
+                    enhance_standard_focus(ui, &summary_resp, 6, tokens);
 
-                    let verdict_lbl = ui.label(
-                        RichText::new("Outcome:")
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    );
-                    let verdict_resp = egui::ComboBox::from_id_salt(("wizard_report_verdict", mission.id))
-                        .selected_text(state.draft_report_verdict.label())
-                        .width(145.0)
-                        .show_ui(ui, |ui| {
-                            for v in [
-                                ReportVerdict::Approve,
-                                ReportVerdict::RequestChanges,
-                                ReportVerdict::Comment,
-                                ReportVerdict::Blocked,
-                            ] {
-                                ui.selectable_value(&mut state.draft_report_verdict, v, v.label());
-                            }
-                        })
-                        .response
-                        .labelled_by(verdict_lbl.id);
-                    enhance_standard_focus(ui, &verdict_resp, 6, tokens);
-                });
+                    ui.add_space(8.0);
+                    optional_field_label(ui, tokens, "Findings", 11.5, false);
+                    ui.add_space(4.0);
 
-                ui.add_space(6.0);
-                let summary_lbl = ui.label(
-                    RichText::new("Summary")
-                        .size(11.5)
-                        .color(tokens.text_secondary),
-                );
-                ui.add_space(2.0);
-                let summary_resp = ui
-                    .add(
-                        egui::TextEdit::multiline(&mut state.draft_report_summary)
-                            .id_salt(("wizard_report_summary", mission.id))
-                            .hint_text("Paste what was done, changed, verified, or found...")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .margin(Margin::symmetric(8, 5)),
-                    )
-                    .labelled_by(summary_lbl.id);
-                enhance_standard_focus(ui, &summary_resp, 6, tokens);
-
-                ui.add_space(6.0);
-                let finding_lbl =
-                    optional_field_label(ui, tokens, "Finding (severity|title|file:line|details)", 11.5, false);
-                ui.add_space(2.0);
-                let finding_resp = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut state.draft_report_finding)
-                            .id_salt(("wizard_report_finding", mission.id))
-                            .hint_text("e.g. major|Missing signature check|src/auth.rs:42|Verify HMAC before decode")
-                            .desired_width(f32::INFINITY)
-                            .margin(Margin::symmetric(8, 5)),
-                    )
-                    .labelled_by(finding_lbl.id);
-                enhance_standard_focus(ui, &finding_resp, 6, tokens);
-
-                ui.add_space(8.0);
-                let can_attach = !state.draft_report_summary.trim().is_empty()
-                    || !state.draft_report_finding.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        can_attach,
-                        StyledButton::new(tokens, "Attach Report", ButtonTone::Primary)
-                            .font_size(12.0)
-                            .strong()
-                            .corner_radius(7),
-                    )
-                    .clicked()
-                {
-                    let mut findings = Vec::new();
-                    let raw_finding = state.draft_report_finding.trim();
-                    let mut parse_err = None;
-                    if !raw_finding.is_empty() {
-                        match parse_finding_spec(raw_finding) {
-                            Ok(f) => findings.push(f),
-                            Err(err) => parse_err = Some(err),
+                    if !state.draft_report_findings.is_empty() {
+                        let mut remove_idx: Option<usize> = None;
+                        for (idx, queued) in state.draft_report_findings.iter().enumerate() {
+                            let sev_col = severity_color(tokens, queued.severity);
+                            Frame::new()
+                                .fill(tokens.bg_input)
+                                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        badge_pill(ui, queued.severity.label(), sev_col);
+                                        ui.label(
+                                            RichText::new(&queued.title)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(tokens.text_primary),
+                                        );
+                                        if let Some(file) = &queued.file
+                                            && !file.trim().is_empty()
+                                        {
+                                            let loc = match queued.line {
+                                                Some(line) => format!("{}:{line}", file.trim()),
+                                                None => file.trim().to_string(),
+                                            };
+                                            ui.label(
+                                                RichText::new(loc)
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(tokens.text_muted),
+                                            );
+                                        }
+                                        right_aligned_horizontal(
+                                            ui,
+                                            ("wizard_queued_finding_rm", mission.id, idx),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        StyledButton::new(
+                                                            tokens,
+                                                            "×",
+                                                            ButtonTone::Ghost,
+                                                        )
+                                                        .font_size(12.0)
+                                                        .text_color(tokens.accent_coral)
+                                                        .corner_radius(5)
+                                                        .min_size(egui::vec2(20.0, 20.0))
+                                                        .padding(egui::vec2(4.0, 1.0))
+                                                        .accessible_label(format!(
+                                                            "Remove queued finding {}",
+                                                            idx + 1
+                                                        )),
+                                                    )
+                                                    .on_hover_text("Remove finding")
+                                                    .clicked()
+                                                {
+                                                    remove_idx = Some(idx);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if !queued.details.trim().is_empty() {
+                                        ui.add_space(2.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(queued.details.trim())
+                                                    .size(11.0)
+                                                    .color(tokens.text_secondary),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                });
+                            ui.add_space(4.0);
+                        }
+                        if let Some(idx) = remove_idx
+                            && idx < state.draft_report_findings.len()
+                        {
+                            state.draft_report_findings.remove(idx);
                         }
                     }
-                    if let Some(err) = parse_err {
-                        actions.toast = Some((err, tokens.accent_coral));
-                    } else {
-                        let agent = if state.draft_report_agent.trim().is_empty() {
-                            "Agent".to_string()
-                        } else {
-                            state.draft_report_agent.trim().to_string()
-                        };
-                        mission.reports.push(AgentReport {
-                            agent,
-                            verdict: state.draft_report_verdict,
-                            summary: state.draft_report_summary.trim().to_string(),
-                            findings,
-                            ..Default::default()
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let sev_resp =
+                            egui::ComboBox::from_id_salt(("wizard_finding_severity", mission.id))
+                                .selected_text(severity_option_label(state.draft_finding_severity))
+                                .width(92.0)
+                                .show_ui(ui, |ui| {
+                                    for sev in [
+                                        FindingSeverity::Blocker,
+                                        FindingSeverity::Major,
+                                        FindingSeverity::Minor,
+                                        FindingSeverity::Nit,
+                                        FindingSeverity::Info,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut state.draft_finding_severity,
+                                            sev,
+                                            severity_option_label(sev),
+                                        );
+                                    }
+                                })
+                                .response;
+                        sev_resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::ComboBox,
+                                ui.is_enabled(),
+                                "Finding severity",
+                            )
                         });
-                        if matches!(
-                            mission.status,
-                            MissionStatus::Queued | MissionStatus::Dispatched
-                        ) {
-                            mission.status = MissionStatus::Reviewing;
+                        enhance_standard_focus(ui, &sev_resp, 6, tokens);
+
+                        let title_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.draft_finding_title)
+                                .id_salt(("wizard_finding_title", mission.id))
+                                .hint_text("Finding title (e.g. Missing signature check)")
+                                .desired_width(ui.available_width().max(140.0))
+                                .margin(Margin::symmetric(8, 5)),
+                        );
+                        title_resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::TextInput,
+                                ui.is_enabled(),
+                                "Finding title",
+                            )
+                        });
+                        enhance_standard_focus(ui, &title_resp, 6, tokens);
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let loc_w = (ui.available_width() * 0.38).clamp(120.0, 220.0);
+                        let loc_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.draft_finding_location)
+                                .id_salt(("wizard_finding_location", mission.id))
+                                .hint_text("file:line (e.g. src/auth.rs:42)")
+                                .desired_width(loc_w)
+                                .margin(Margin::symmetric(8, 5)),
+                        );
+                        loc_resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::TextInput,
+                                ui.is_enabled(),
+                                "Finding location",
+                            )
+                        });
+                        enhance_standard_focus(ui, &loc_resp, 6, tokens);
+
+                        let details_w = (ui.available_width() - 106.0).max(110.0);
+                        let details_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.draft_finding_details)
+                                .id_salt(("wizard_finding_details", mission.id))
+                                .hint_text("Details (optional)")
+                                .desired_width(details_w)
+                                .margin(Margin::symmetric(8, 5)),
+                        );
+                        details_resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::TextInput,
+                                ui.is_enabled(),
+                                "Finding details",
+                            )
+                        });
+                        enhance_standard_focus(ui, &details_resp, 6, tokens);
+
+                        let can_add_finding = !state.draft_finding_title.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                can_add_finding,
+                                StyledButton::new(tokens, "+ Add Finding", ButtonTone::Secondary)
+                                    .font_size(11.0)
+                                    .corner_radius(7)
+                                    .padding(egui::vec2(8.0, 4.0)),
+                            )
+                            .on_disabled_hover_text("Enter a finding title first")
+                            .clicked()
+                            && let Some(finding) = build_draft_finding(
+                                state.draft_finding_severity,
+                                &state.draft_finding_title,
+                                &state.draft_finding_location,
+                                &state.draft_finding_details,
+                            )
+                        {
+                            state.draft_report_findings.push(finding);
+                            state.draft_finding_title.clear();
+                            state.draft_finding_location.clear();
+                            state.draft_finding_details.clear();
                         }
-                        state.draft_report_summary.clear();
-                        state.draft_report_finding.clear();
-                        state.add_report_open = false;
-                        actions.dirty = true;
-                        actions.toast = Some(("Report attached".to_string(), tokens.accent_sky));
+                    });
+
+                    ui.add_space(8.0);
+                    let can_attach = !state.draft_report_summary.trim().is_empty()
+                        || !state.draft_report_findings.is_empty()
+                        || !state.draft_finding_title.trim().is_empty()
+                        || !state.draft_report_finding.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            can_attach,
+                            StyledButton::new(tokens, "Attach Report", ButtonTone::Primary)
+                                .font_size(12.0)
+                                .strong()
+                                .corner_radius(7),
+                        )
+                        .clicked()
+                    {
+                        let mut findings = state.draft_report_findings.clone();
+                        if let Some(pending) = build_draft_finding(
+                            state.draft_finding_severity,
+                            &state.draft_finding_title,
+                            &state.draft_finding_location,
+                            &state.draft_finding_details,
+                        ) {
+                            findings.push(pending);
+                        }
+                        let raw_finding = state.draft_report_finding.trim();
+                        let mut parse_err = None;
+                        if !raw_finding.is_empty() {
+                            match parse_finding_spec(raw_finding) {
+                                Ok(f) => findings.push(f),
+                                Err(err) => parse_err = Some(err),
+                            }
+                        }
+                        if let Some(err) = parse_err {
+                            actions.toast = Some((err, tokens.accent_coral));
+                        } else {
+                            let agent = if state.draft_report_agent.trim().is_empty() {
+                                "Agent".to_string()
+                            } else {
+                                state.draft_report_agent.trim().to_string()
+                            };
+                            mission.reports.push(AgentReport {
+                                agent,
+                                verdict: state.draft_report_verdict,
+                                summary: state.draft_report_summary.trim().to_string(),
+                                findings,
+                                ..Default::default()
+                            });
+                            if matches!(
+                                mission.status,
+                                MissionStatus::Queued | MissionStatus::Dispatched
+                            ) {
+                                mission.status = MissionStatus::Reviewing;
+                            }
+                            state.draft_report_summary.clear();
+                            state.draft_report_finding.clear();
+                            state.draft_finding_severity = FindingSeverity::Major;
+                            state.draft_finding_title.clear();
+                            state.draft_finding_location.clear();
+                            state.draft_finding_details.clear();
+                            state.draft_report_findings.clear();
+                            state.add_report_open = false;
+                            actions.dirty = true;
+                            actions.toast = Some(("Report attached".to_string(), tokens.accent_sky));
+                        }
                     }
-                }
-            });
+                });
         },
     );
 }
@@ -4568,6 +5654,7 @@ fn render_agent_reports_card(
     tokens: &ThemeTokens,
     mission_id: Uuid,
     reports: &[crate::model::AgentReport],
+    state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
     section_card(ui, tokens, |ui| {
@@ -4602,6 +5689,16 @@ fn render_agent_reports_card(
                 .to_zoned_datetime(jiff::tz::TimeZone::system())
                 .strftime("%Y-%m-%d %H:%M")
                 .to_string();
+
+            let selected_set = state
+                .report_selected_findings
+                .entry(report.id)
+                .or_insert_with(|| {
+                    default_selected_finding_indices(report)
+                        .into_iter()
+                        .collect()
+                });
+            selected_set.retain(|&i| i < report.findings.len());
 
             Frame::new()
                 .fill(tokens.bg_surface_elevated)
@@ -4642,13 +5739,8 @@ fn render_agent_reports_card(
 
                     if !report.findings.is_empty() {
                         ui.add_space(8.0);
-                        for finding in &report.findings {
-                            let sev_color = match finding.severity {
-                                FindingSeverity::Blocker => tokens.accent_coral,
-                                FindingSeverity::Major => tokens.accent_amber,
-                                FindingSeverity::Minor => tokens.accent_sky,
-                                FindingSeverity::Nit | FindingSeverity::Info => tokens.text_muted,
-                            };
+                        for (finding_idx, finding) in report.findings.iter().enumerate() {
+                            let sev_color = severity_color(tokens, finding.severity);
                             Frame::new()
                                 .fill(tokens.bg_input)
                                 .stroke(Stroke::new(1.0, tokens.border_subtle))
@@ -4657,6 +5749,30 @@ fn render_agent_reports_card(
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
+                                        let mut is_selected = selected_set.contains(&finding_idx);
+                                        let cb_resp = ui.checkbox(&mut is_selected, "");
+                                        let cb_label = format!(
+                                            "Select finding {}: {}",
+                                            finding_idx + 1,
+                                            finding.title
+                                        );
+                                        cb_resp.widget_info(|| {
+                                            egui::WidgetInfo::selected(
+                                                egui::Role::CheckBox,
+                                                ui.is_enabled(),
+                                                is_selected,
+                                                &cb_label,
+                                            )
+                                        });
+                                        enhance_checkbox_focus(ui, &cb_resp, tokens);
+                                        if cb_resp.changed() {
+                                            if is_selected {
+                                                selected_set.insert(finding_idx);
+                                            } else {
+                                                selected_set.remove(&finding_idx);
+                                            }
+                                        }
+
                                         badge_pill(ui, finding.severity.label(), sev_color);
                                         ui.label(
                                             RichText::new(&finding.title)
@@ -4671,12 +5787,33 @@ fn render_agent_reports_card(
                                                 Some(line) => format!("{}:{line}", file.trim()),
                                                 None => file.trim().to_string(),
                                             };
-                                            ui.label(
-                                                RichText::new(loc)
-                                                    .size(11.0)
-                                                    .monospace()
-                                                    .color(tokens.text_muted),
-                                            );
+                                            let loc_resp = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(&loc)
+                                                            .size(11.0)
+                                                            .monospace()
+                                                            .color(tokens.accent_sky),
+                                                    )
+                                                    .fill(color_with_alpha(
+                                                        tokens.accent_sky,
+                                                        if tokens.is_dark { 22 } else { 16 },
+                                                    ))
+                                                    .stroke(Stroke::new(
+                                                        1.0,
+                                                        color_with_alpha(tokens.accent_sky, 75),
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(5)),
+                                                )
+                                                .on_hover_text("Click to copy location");
+                                            enhance_standard_focus(ui, &loc_resp, 5, tokens);
+                                            if loc_resp.clicked() {
+                                                actions.copy_text = Some(loc.clone());
+                                                actions.toast = Some((
+                                                    format!("Copied {loc}"),
+                                                    tokens.accent_sky,
+                                                ));
+                                            }
                                         }
                                     });
                                     if !finding.details.trim().is_empty() {
@@ -4695,28 +5832,43 @@ fn render_agent_reports_card(
                         }
                     }
 
-                    let actionable = !report.findings.is_empty()
-                        || matches!(
-                            report.verdict,
-                            ReportVerdict::RequestChanges | ReportVerdict::Blocked
-                        );
+                    let verdict_actionable = matches!(
+                        report.verdict,
+                        ReportVerdict::RequestChanges | ReportVerdict::Blocked
+                    );
+                    let actionable = !report.findings.is_empty() || verdict_actionable;
                     if actionable {
+                        let selected_indices: Vec<usize> = selected_set.iter().copied().collect();
+                        let selected_count = selected_indices.len();
+                        let (btn_label, btn_enabled) = if !report.findings.is_empty() {
+                            (
+                                format!("Create Follow-up Pass ({selected_count} selected)"),
+                                selected_count > 0 || verdict_actionable,
+                            )
+                        } else {
+                            ("Create Follow-up Pass".to_string(), true)
+                        };
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    StyledButton::new(
-                                        tokens,
-                                        "Create Follow-up Pass",
-                                        ButtonTone::SoftAccent(tokens.accent_amber),
-                                    )
-                                    .font_size(11.5)
-                                    .corner_radius(7),
-                                )
-                                .clicked()
-                            {
-                                actions.create_fix_pass_from_report =
-                                    Some((mission_id, report.id));
+                            let mut btn = StyledButton::new(
+                                tokens,
+                                btn_label,
+                                ButtonTone::SoftAccent(tokens.accent_amber),
+                            )
+                            .font_size(11.5)
+                            .corner_radius(7);
+                            if !report.findings.is_empty() {
+                                btn = btn.accessible_label("Create Follow-up Pass");
+                            }
+                            let resp = ui
+                                .add_enabled(btn_enabled, btn)
+                                .on_disabled_hover_text(
+                                    "Select at least one finding to create a follow-up pass",
+                                );
+                            if btn_enabled && resp.clicked() {
+                                actions.create_fix_pass_from_report_selection =
+                                    Some((mission_id, report.id, selected_indices));
+                                actions.create_fix_pass_from_report = Some((mission_id, report.id));
                             }
                         });
                     }
@@ -4746,3 +5898,209 @@ fn slugify_simple(input: &str) -> String {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{PromptStats, ThemeMode};
+
+    fn sample_target(id: &str, label: &str, enabled: bool) -> OpenTarget {
+        OpenTarget {
+            id: id.to_string(),
+            label: label.to_string(),
+            kind: OpenTargetKind::CustomCommand {
+                program: id.to_string(),
+                args: vec!["{{worktree_path}}".to_string()],
+            },
+            enabled,
+        }
+    }
+
+    #[test]
+    fn preferred_open_target_uses_last_used_then_falls_back_to_first_available() {
+        let targets = vec![
+            sample_target("t3", "T3 Code", true),
+            sample_target("herdr", "Herdr", true),
+            sample_target("disabled", "Disabled", false),
+        ];
+
+        let preferred = resolve_preferred_open_target(&targets, Some("herdr"), |_| true);
+        assert_eq!(preferred.as_ref().map(|t| t.id.as_str()), Some("herdr"));
+
+        // Falls back when last_open_target_id is unavailable or disabled.
+        let fallback_unavail =
+            resolve_preferred_open_target(&targets, Some("herdr"), |t| t.id == "t3");
+        assert_eq!(
+            fallback_unavail.as_ref().map(|t| t.id.as_str()),
+            Some("t3")
+        );
+
+        let fallback_disabled = resolve_preferred_open_target(&targets, Some("disabled"), |_| true);
+        assert_eq!(
+            fallback_disabled.as_ref().map(|t| t.id.as_str()),
+            Some("t3")
+        );
+
+        let none_avail = resolve_preferred_open_target(&targets, Some("herdr"), |_| false);
+        assert!(none_avail.is_none());
+    }
+
+    #[test]
+    fn parse_finding_location_handles_posix_windows_and_plain_paths() {
+        assert_eq!(parse_finding_location(""), (None, None));
+        assert_eq!(parse_finding_location("   "), (None, None));
+        assert_eq!(
+            parse_finding_location("src/auth.rs:42"),
+            (Some("src/auth.rs".to_string()), Some(42))
+        );
+        assert_eq!(
+            parse_finding_location("src/auth.rs"),
+            (Some("src/auth.rs".to_string()), None)
+        );
+        assert_eq!(
+            parse_finding_location(r"C:\repo\src\auth.rs:19"),
+            (Some(r"C:\repo\src\auth.rs".to_string()), Some(19))
+        );
+        assert_eq!(
+            parse_finding_location(r"C:\repo\src\auth.rs"),
+            (Some(r"C:\repo\src\auth.rs".to_string()), None)
+        );
+        assert_eq!(
+            parse_finding_location("src/auth.rs:notanumber"),
+            (Some("src/auth.rs:notanumber".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn build_draft_finding_defaults_and_trims() {
+        let state = WizardState::default();
+        assert_eq!(state.draft_finding_severity, FindingSeverity::Major);
+        assert!(!state.preview_expanded);
+
+        assert!(build_draft_finding(FindingSeverity::Major, "   ", "a.rs:1", "d").is_none());
+        let finding = build_draft_finding(
+            FindingSeverity::Blocker,
+            " Missing check ",
+            " src/lib.rs:88 ",
+            " Verify signature ",
+        )
+        .expect("finding built");
+        assert_eq!(finding.severity, FindingSeverity::Blocker);
+        assert_eq!(finding.title, "Missing check");
+        assert_eq!(finding.file.as_deref(), Some("src/lib.rs"));
+        assert_eq!(finding.line, Some(88));
+        assert_eq!(finding.details, "Verify signature");
+    }
+
+    #[test]
+    fn format_prompt_stats_label_formats_lines_and_images() {
+        assert_eq!(
+            format_prompt_stats_label(PromptStats {
+                lines: 1,
+                image_count: 0,
+            }),
+            "1 line"
+        );
+        assert_eq!(
+            format_prompt_stats_label(PromptStats {
+                lines: 28,
+                image_count: 2,
+            }),
+            "28 lines · 2 img"
+        );
+    }
+
+    #[test]
+    fn poll_worktree_workers_ingests_health_and_new_branch_outcomes() {
+        let tokens = ThemeTokens::for_mode(ThemeMode::Dark);
+        let mut state = WizardState::default();
+        let wt_path = PathBuf::from("/tmp/repo-worktrees/feat-health");
+        let main_root = PathBuf::from("/tmp/repo");
+
+        let (health_tx, health_rx) = mpsc::channel();
+        state.wt_health_rx = Some(health_rx);
+        state.wt_health_in_flight = true;
+        health_tx
+            .send(vec![(
+                wt_path.clone(),
+                WorktreeHealth {
+                    dirty_count: 3,
+                    ahead: 2,
+                    behind: 1,
+                    diff_added: 40,
+                    diff_deleted: 12,
+                },
+            )])
+            .expect("send health");
+
+        let mission = Mission::default();
+        let mission_id = mission.id;
+        let mut missions = vec![mission];
+        let (dirty, toasts) = state.poll_worktree_workers(&mut missions, Some(mission_id), &tokens);
+        assert!(!dirty);
+        assert!(toasts.is_empty());
+        assert!(!state.wt_health_in_flight);
+        let cached = state.cached_worktree_health(&wt_path).expect("cached health");
+        assert_eq!(cached.dirty_count, 3);
+        assert_eq!(cached.ahead, 2);
+        assert_eq!(cached.behind, 1);
+
+        // Now test CreatedNewBranch outcome updates mission and clears panel drafts.
+        state.wt_new_branch_open = true;
+        state.wt_new_branch_name = "feat/health".to_string();
+        let (mut_tx, mut_rx) = mpsc::channel();
+        state.wt_mutation_rx = Some(mut_rx);
+        state.wt_mutation_kind = Some(WorktreeMutationKind::CreateNewBranch {
+            branch_label: "feat/health".to_string(),
+        });
+        mut_tx
+            .send(WorktreeMutationOutcome::CreatedNewBranch {
+                mission_id,
+                main_root: main_root.clone(),
+                outcome: Ok((
+                    WorktreeCheckoutOutcome {
+                        main_repo_root: main_root,
+                        worktree_path: wt_path.clone(),
+                        branch: "feat/health".to_string(),
+                        reused_existing: false,
+                    },
+                    Err("skip disk inspect".to_string()),
+                )),
+            })
+            .expect("send created new branch");
+
+        let (dirty, toasts) = state.poll_worktree_workers(&mut missions, Some(mission_id), &tokens);
+        assert!(dirty);
+        assert!(!state.wt_new_branch_open);
+        assert!(state.wt_new_branch_name.is_empty());
+        assert_eq!(missions[0].worktree_path.as_ref(), Some(&wt_path));
+        assert_eq!(missions[0].branch, "feat/health");
+        assert!(toasts.iter().any(|(msg, _)| msg.contains("feat/health")));
+    }
+
+    #[test]
+    fn build_worktree_cleanup_delete_request_sets_expected_target() {
+        let mission_id = Uuid::new_v4();
+        let main_root = PathBuf::from("/tmp/demo");
+        let wt_path = PathBuf::from("/tmp/demo-worktrees/feat-clean");
+        let req = build_worktree_cleanup_delete_request(
+            mission_id,
+            &main_root,
+            &wt_path,
+            "feat/clean",
+        );
+        assert_eq!(req.item_label, "feat/clean");
+        assert_eq!(req.confirm_label.as_deref(), Some("Force Remove"));
+        assert_eq!(req.cancel_label.as_deref(), Some("Keep Worktree"));
+        assert_eq!(
+            req.target,
+            DeleteTarget::WorktreeCleanup {
+                mission_id,
+                main_repo_root: main_root,
+                worktree_path: wt_path,
+                branch: "feat/clean".to_string(),
+            }
+        );
+    }
+}
+

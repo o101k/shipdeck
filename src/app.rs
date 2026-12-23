@@ -10,10 +10,13 @@ use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
 use crate::model::{
-    AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OutputTab, RepoProfile,
-    ReportVerdict, ThemeMode, is_mission_group_done_in, is_mission_group_snoozed_at,
+    AgentReport, FindingSeverity, FocusChip, Mission, MissionMode, MissionStatus, OpenTarget,
+    OutputTab, RepoProfile, ReportFinding, ReportVerdict, ThemeMode, is_mission_group_done_in,
+    is_mission_group_snoozed_at,
 };
+use crate::notify::{DesktopNotifier, NoopDesktopNotifier};
 use crate::open_in::WorktreeLaunchContext;
+use crate::ports::WorkspacePortHint;
 use crate::presets::focus_chips_catalog;
 use crate::snooze::{format_wake_summary, is_indefinite_snooze};
 use crate::storage::mission_writer::write_mission_file;
@@ -37,7 +40,7 @@ use crate::ui::motion::{
 };
 use crate::ui::new_pr_modal::{NewPrModalOutcome, NewPrModalState, render_new_pr_modal};
 use crate::ui::particles::FeedbackEngine;
-use crate::ui::ports_config::{PortsConfigState, render_ports_config};
+use crate::ui::ports_config::{PortsConfigState, render_ports_config_with_workspaces};
 use crate::ui::simple_repos::{
     FOCUS_SLOT_REPO_NAME, SimpleReposState, make_blank_repo, render_simple_repos,
 };
@@ -47,7 +50,9 @@ use crate::ui::simple_playbooks::{
 use crate::ui::snooze_modal::{
     CustomSnoozeModalState, CustomSnoozeOutcome, render_custom_snooze_modal,
 };
-use crate::ui::theme::{ThemeTokens, apply_theme, apply_theme_tokens, install_fonts};
+use crate::ui::theme::{
+    ThemeTokens, apply_theme, apply_theme_tokens, color_with_alpha, install_fonts,
+};
 use crate::ui::top_bar::render_top_bar;
 use crate::ui::widgets::{
     anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
@@ -131,16 +136,38 @@ pub struct ShipDeckApp {
     sprint_remaining: Duration,
     sprint_last_tick: Instant,
     focus_menu_bar: Box<dyn FocusMenuBar>,
+    desktop_notifier: Box<dyn DesktopNotifier>,
     pub update_monitor: UpdateMonitor,
 }
 
-#[derive(Default)]
 struct TaskDrafts {
     requirement: String,
     report_agent: String,
     report_verdict: ReportVerdict,
     report_summary: String,
     report_finding: String,
+    finding_severity: FindingSeverity,
+    finding_title: String,
+    finding_location: String,
+    finding_details: String,
+    report_findings: Vec<ReportFinding>,
+}
+
+impl Default for TaskDrafts {
+    fn default() -> Self {
+        Self {
+            requirement: String::new(),
+            report_agent: String::new(),
+            report_verdict: ReportVerdict::default(),
+            report_summary: String::new(),
+            report_finding: String::new(),
+            finding_severity: FindingSeverity::Major,
+            finding_title: String::new(),
+            finding_location: String::new(),
+            finding_details: String::new(),
+            report_findings: Vec::new(),
+        }
+    }
 }
 
 impl ShipDeckApp {
@@ -248,6 +275,7 @@ impl ShipDeckApp {
             sprint_remaining: Duration::from_secs(u64::from(sprint_mins) * 60),
             sprint_last_tick: Instant::now(),
             focus_menu_bar: Box::new(NoopFocusMenuBar),
+            desktop_notifier: Box::new(NoopDesktopNotifier),
             update_monitor: UpdateMonitor::for_current_process(),
         }
     }
@@ -255,6 +283,11 @@ impl ShipDeckApp {
     pub fn with_focus_menu_bar(mut self, focus_menu_bar: Box<dyn FocusMenuBar>) -> Self {
         self.focus_menu_bar = focus_menu_bar;
         self.sync_focus_menu_bar();
+        self
+    }
+
+    pub fn with_desktop_notifier(mut self, notifier: Box<dyn DesktopNotifier>) -> Self {
+        self.desktop_notifier = notifier;
         self
     }
 
@@ -292,7 +325,18 @@ impl ShipDeckApp {
         if self.update_monitor.is_enabled() {
             ctx.request_repaint_after(Duration::from_secs(5));
         }
-        self.request_repaint_for_next_snooze(ctx);
+        // eframe runs logic without painting while minimized or occluded.
+        // Keep inbox and snooze notifications alive even when no widgets run.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            self.poll_external_mission_changes(&tokens, None);
+            self.tick_snoozes(ctx, &tokens);
+            if self.dirty {
+                self.persist_now(&tokens, None);
+            }
+            ctx.request_repaint_after(Duration::from_secs(2));
+        } else {
+            self.request_repaint_for_next_snooze(ctx);
+        }
     }
 
     fn request_repaint_for_next_snooze(&self, ctx: &egui::Context) {
@@ -447,7 +491,7 @@ impl ShipDeckApp {
             target_tokens
         };
 
-        self.poll_external_mission_changes(&tokens);
+        self.poll_external_mission_changes(&tokens, self.viewed_report_task());
         if let Some(toast) = self.update_monitor.poll_if_due() {
             self.feedback.push_toast(toast, tokens.accent_mint);
         }
@@ -590,6 +634,11 @@ impl ShipDeckApp {
                                     let h_actions = render_home(ui, &tokens);
                                     if h_actions.open_missions {
                                         self.active_app = ActiveApp::Missions;
+                                        if self.is_on_step3()
+                                            && let Some(m_id) = self.selected_mission_id
+                                        {
+                                            self.clear_unread_reports_for_mission(m_id);
+                                        }
                                         request_form_entry_focus(&ctx);
                                     }
                                     if h_actions.open_ports_config {
@@ -598,13 +647,18 @@ impl ShipDeckApp {
                                     }
                                 }
                                 ActiveApp::PortsConfig => {
-                                    let p_actions =
-                                        render_ports_config(ui, &tokens, &mut self.ports_state);
+                                    let workspace_hints = self.collect_workspace_port_hints();
+                                    let p_actions = render_ports_config_with_workspaces(
+                                        ui,
+                                        &tokens,
+                                        &mut self.ports_state,
+                                        &workspace_hints,
+                                    );
                                     if let Some((msg, col)) = p_actions.toast {
                                         self.feedback.push_toast(msg, col);
                                     }
-                                    if let Some(port) = p_actions.kill_port {
-                                        self.ports_state.start_kill_port(&ctx, port);
+                                    if let Some((port, pid)) = p_actions.kill_port {
+                                        self.ports_state.start_kill_listener(&ctx, port, pid);
                                     }
                                     if p_actions.back_to_home {
                                         self.active_app = ActiveApp::Home;
@@ -627,6 +681,26 @@ impl ShipDeckApp {
                                         if let Some(next_step) = w_actions.next_step {
                                             self.set_wizard_step(next_step);
                                             request_form_entry_focus(&ctx);
+                                        }
+                                        if let Some(target_id) = w_actions.open_target_selected {
+                                            if self.data.settings.last_open_target_id.as_deref()
+                                                != Some(target_id.as_str())
+                                            {
+                                                self.data.settings.last_open_target_id =
+                                                    Some(target_id);
+                                            }
+                                            self.dirty = true;
+                                        }
+                                        if let Some((target, launch_ctx, origin)) =
+                                            w_actions.copy_and_open_target
+                                        {
+                                            self.action_copy_and_open(
+                                                &ctx,
+                                                &tokens,
+                                                target,
+                                                launch_ctx,
+                                                Some(origin),
+                                            );
                                         }
                                         if let Some(origin) = w_actions.copy_prompt_and_write {
                                             self.action_copy_prompt_and_write(
@@ -693,7 +767,21 @@ impl ShipDeckApp {
                                                 tokens.accent_mint,
                                             );
                                         }
-                                        if let Some((mission_id, report_id)) =
+                                        if let Some((mission_id, report_id, selected_indices)) =
+                                            w_actions.create_fix_pass_from_report_selection
+                                        {
+                                            if self
+                                                .start_fix_pass_from_report_selection(
+                                                    mission_id,
+                                                    report_id,
+                                                    &selected_indices,
+                                                    &tokens,
+                                                )
+                                                .is_some()
+                                            {
+                                                request_form_entry_focus(&ctx);
+                                            }
+                                        } else if let Some((mission_id, report_id)) =
                                             w_actions.create_fix_pass_from_report
                                             && self
                                                 .start_fix_pass_from_report(
@@ -831,6 +919,8 @@ impl ShipDeckApp {
             self.snooze_mission(&ctx, mission_id, snoozed_until, &tokens);
         }
 
+        self.handle_drag_and_drop(&ctx, &tokens);
+
         if self.active_app != prev_active_app || self.main_view != prev_main_view {
             anchor_focus_to_central_panel(&ctx);
         }
@@ -863,7 +953,7 @@ impl ShipDeckApp {
                 self.find_in_page.mark_needs_scan();
                 ctx.request_repaint();
             }
-            self.persist_now(&tokens);
+            self.persist_now(&tokens, self.viewed_report_task());
         }
     }
 
@@ -919,6 +1009,17 @@ impl ShipDeckApp {
             ^ flags.rotate_left(55)
     }
 
+    fn clear_unread_reports_for_mission(&mut self, mission_id: Uuid) -> bool {
+        if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
+            && m.has_unread_reports
+        {
+            m.has_unread_reports = false;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
     fn open_split(&mut self, id: Uuid) {
         let Some(current) = self.selected_mission_id else {
             return;
@@ -929,7 +1030,12 @@ impl ShipDeckApp {
         let Some(target) = self.data.missions.iter().find(|m| m.id == id) else {
             return;
         };
-        let next = self.resolve_step_for_mission(target);
+        let had_unread = target.has_unread_reports;
+        let next = if had_unread {
+            WizardStep::Step3Copy
+        } else {
+            self.resolve_step_for_mission(target)
+        };
         if !matches!(self.main_view, MainView::Wizard(_)) {
             self.return_to_active_pr_wizard();
         }
@@ -938,6 +1044,9 @@ impl ShipDeckApp {
         self.wizard_state.close_wt_menu();
         if self.panes.contains_key(&id) {
             self.focus_pane(id);
+            if had_unread {
+                self.set_wizard_step(WizardStep::Step3Copy);
+            }
             return;
         }
         let MainView::Wizard(step) = self.main_view else {
@@ -957,7 +1066,7 @@ impl ShipDeckApp {
         );
         self.selected_mission_id = None;
         self.set_selected_mission(Some(id));
-        self.main_view = MainView::Wizard(next);
+        self.set_wizard_step(next);
     }
 
     fn focus_pane(&mut self, id: Uuid) {
@@ -984,6 +1093,9 @@ impl ShipDeckApp {
         self.panes.insert(current, other);
         self.data.settings.selected_mission_id = Some(id);
         self.cached_step3_compiled = None;
+        if self.main_view == MainView::Wizard(WizardStep::Step3Copy) {
+            self.clear_unread_reports_for_mission(id);
+        }
         self.dirty = true;
     }
 
@@ -1028,6 +1140,9 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
         step: WizardStep,
     ) -> WizardActions {
+        if step == WizardStep::Step3Copy && let Some(id) = self.selected_mission_id {
+            self.clear_unread_reports_for_mission(id);
+        }
         self.sync_step3_compiled_cache();
         render_wizard(
             ui,
@@ -1058,8 +1173,11 @@ impl ShipDeckApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let panes = self.layout.as_mut().unwrap().arrange(ui, tokens, available);
+                // Native file drops need not send a pointer press. Route the drop to
+                // the pane under the cursor before dispatching it to the selected task.
+                let dropping = self.accepts_task_drops() && ui.input(|i| !i.raw.dropped_files.is_empty());
                 let (pressed, pointer_active) = ui.input(|i| {
-                    let pressed = i.pointer.any_pressed();
+                    let pressed = i.pointer.any_pressed() || dropping;
                     (
                         pressed,
                         pressed || i.pointer.any_down() || i.pointer.any_released(),
@@ -1080,6 +1198,13 @@ impl ShipDeckApp {
                             r.layer_id == ui.layer_id() && rect.contains(r.rect.center())
                         })
                     {
+                        if dropping && self.selected_mission_id != Some(id) {
+                            ui.memory_mut(|memory| {
+                                if let Some(old) = memory.focused() {
+                                    memory.surrender_focus(old);
+                                }
+                            });
+                        }
                         self.focus_pane(id);
                         break;
                     }
@@ -1185,6 +1310,11 @@ impl ShipDeckApp {
             self.wizard_state.draft_report_verdict = draft.report_verdict;
             self.wizard_state.draft_report_summary = draft.report_summary;
             self.wizard_state.draft_report_finding = draft.report_finding;
+            self.wizard_state.draft_finding_severity = draft.finding_severity;
+            self.wizard_state.draft_finding_title = draft.finding_title;
+            self.wizard_state.draft_finding_location = draft.finding_location;
+            self.wizard_state.draft_finding_details = draft.finding_details;
+            self.wizard_state.draft_report_findings = draft.report_findings;
         }
         self.selected_mission_id = id;
         if self.data.settings.selected_mission_id != id {
@@ -1207,12 +1337,25 @@ impl ShipDeckApp {
             report_verdict: std::mem::take(&mut state.draft_report_verdict),
             report_summary: std::mem::take(&mut state.draft_report_summary),
             report_finding: std::mem::take(&mut state.draft_report_finding),
+            finding_severity: std::mem::replace(
+                &mut state.draft_finding_severity,
+                FindingSeverity::Major,
+            ),
+            finding_title: std::mem::take(&mut state.draft_finding_title),
+            finding_location: std::mem::take(&mut state.draft_finding_location),
+            finding_details: std::mem::take(&mut state.draft_finding_details),
+            report_findings: std::mem::take(&mut state.draft_report_findings),
         };
         if !draft.requirement.is_empty()
             || !draft.report_agent.is_empty()
             || !draft.report_summary.is_empty()
             || !draft.report_finding.is_empty()
             || draft.report_verdict != ReportVerdict::default()
+            || draft.finding_severity != FindingSeverity::Major
+            || !draft.finding_title.is_empty()
+            || !draft.finding_location.is_empty()
+            || !draft.finding_details.is_empty()
+            || !draft.report_findings.is_empty()
         {
             drafts.insert(id, draft);
         } else {
@@ -1260,10 +1403,15 @@ impl ShipDeckApp {
         self.main_view = MainView::Wizard(step);
         if let Some(m_id) = self.selected_mission_id
             && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
-            && m.last_step != Some(step)
         {
-            m.last_step = Some(step);
-            self.dirty = true;
+            if m.last_step != Some(step) {
+                m.last_step = Some(step);
+                self.dirty = true;
+            }
+            if step == WizardStep::Step3Copy && m.has_unread_reports {
+                m.has_unread_reports = false;
+                self.dirty = true;
+            }
         }
     }
 
@@ -1299,6 +1447,11 @@ impl ShipDeckApp {
             step
         };
         self.main_view = MainView::Wizard(step);
+        if step == WizardStep::Step3Copy
+            && let Some(m_id) = self.selected_mission_id
+        {
+            self.clear_unread_reports_for_mission(m_id);
+        }
     }
 
     fn apply_top_bar_actions(
@@ -1309,6 +1462,11 @@ impl ShipDeckApp {
     ) {
         if let Some(target_app) = actions.switch_app {
             self.active_app = target_app;
+            if self.is_on_step3()
+                && let Some(m_id) = self.selected_mission_id
+            {
+                self.clear_unread_reports_for_mission(m_id);
+            }
         }
         if actions.toggle_theme {
             self.data.settings.theme = self.data.settings.theme.toggle();
@@ -1332,7 +1490,7 @@ impl ShipDeckApp {
         let Some(candidate) = self.update_monitor.available().cloned() else {
             return;
         };
-        self.persist_now(tokens);
+        self.persist_now(tokens, self.viewed_report_task());
         match spawn_update_and_restart(&candidate) {
             Ok(()) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1361,11 +1519,15 @@ impl ShipDeckApp {
             let prev_id = self.selected_mission_id;
             let same_mission_in_wizard =
                 prev_id == Some(id) && matches!(self.main_view, MainView::Wizard(_));
+            let had_unread = self.clear_unread_reports_for_mission(id);
             if !same_mission_in_wizard {
                 self.save_current_mission_step();
             }
             self.set_selected_mission(Some(id));
-            if !same_mission_in_wizard {
+            if had_unread {
+                self.return_wizard_step = None;
+                self.set_wizard_step(WizardStep::Step3Copy);
+            } else if !same_mission_in_wizard {
                 self.return_wizard_step = None;
                 let step = self
                     .data
@@ -1375,6 +1537,9 @@ impl ShipDeckApp {
                     .map(|m| self.resolve_step_for_mission(m))
                     .unwrap_or(WizardStep::Step1Repo);
                 self.main_view = MainView::Wizard(step);
+                if step == WizardStep::Step3Copy {
+                    self.clear_unread_reports_for_mission(id);
+                }
             }
         }
         if let Some((id, _origin)) = actions.toggle_mission_done {
@@ -1769,6 +1934,32 @@ impl ShipDeckApp {
                     );
                 }
             }
+            DeleteTarget::SyncWorktree {
+                mission_id,
+                main_repo_root,
+                worktree_path,
+                branch,
+            } => {
+                let target_state = if self.selected_mission_id == Some(mission_id) {
+                    &mut self.wizard_state
+                } else if let Some(pane) = self.panes.get_mut(&mission_id) {
+                    &mut pane.state
+                } else {
+                    &mut self.wizard_state
+                };
+                if !target_state.start_sync_origin_worktree_confirmed(
+                    ctx,
+                    mission_id,
+                    main_repo_root,
+                    worktree_path,
+                    branch,
+                ) {
+                    self.feedback.push_toast(
+                        "Another worktree operation is already running.",
+                        tokens.accent_amber,
+                    );
+                }
+            }
         }
     }
 
@@ -1841,13 +2032,36 @@ impl ShipDeckApp {
             .iter()
             .find(|r| r.id == report_id)?
             .clone();
-        self.start_pass_in_series(source_mission_id, Some(&report), tokens)
+        self.start_pass_in_series(source_mission_id, Some((&report, None)), tokens)
+    }
+
+    pub fn start_fix_pass_from_report_selection(
+        &mut self,
+        source_mission_id: Uuid,
+        report_id: Uuid,
+        selected_indices: &[usize],
+        tokens: &ThemeTokens,
+    ) -> Option<Uuid> {
+        let report = self
+            .data
+            .missions
+            .iter()
+            .find(|m| m.id == source_mission_id)?
+            .reports
+            .iter()
+            .find(|r| r.id == report_id)?
+            .clone();
+        self.start_pass_in_series(
+            source_mission_id,
+            Some((&report, Some(selected_indices))),
+            tokens,
+        )
     }
 
     fn start_pass_in_series(
         &mut self,
         source_mission_id: Uuid,
-        report: Option<&AgentReport>,
+        report: Option<(&AgentReport, Option<&[usize]>)>,
         tokens: &ThemeTokens,
     ) -> Option<Uuid> {
         let clicked_idx = self
@@ -1888,7 +2102,16 @@ impl ShipDeckApp {
 
         let latest_snapshot = self.data.missions[latest_idx].clone();
         let next_mission = match report {
-            Some(report) => latest_snapshot.next_pass_from_report(report, next_pass_num, series_id),
+            Some((report, Some(selected_indices))) => latest_snapshot
+                .next_pass_from_report_selection(
+                    report,
+                    selected_indices,
+                    next_pass_num,
+                    series_id,
+                ),
+            Some((report, None)) => {
+                latest_snapshot.next_pass_from_report(report, next_pass_num, series_id)
+            }
             None => latest_snapshot.create_next_pass(next_pass_num, series_id),
         };
         let new_id = next_mission.id;
@@ -1977,12 +2200,12 @@ impl ShipDeckApp {
         ctx: &egui::Context,
         tokens: &ThemeTokens,
         burst_origin: Option<Pos2>,
-    ) {
+    ) -> bool {
         if !self.require_saved_plan_draft(ctx, tokens) {
-            return;
+            return false;
         }
         let Some(compiled) = self.compiled_selected() else {
-            return;
+            return false;
         };
         let missions_dir = self.storage.missions_dir(&self.data.settings);
         let file_name = compiled
@@ -2003,6 +2226,8 @@ impl ShipDeckApp {
                     && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
                 {
                     m.last_mission_file = Some(written);
+                    m.last_copied_prompt_hash =
+                        Some(Mission::prompt_fingerprint(&compiled.mission_md));
                     if self.data.settings.auto_mark_dispatched_on_copy
                         && m.status == MissionStatus::Queued
                     {
@@ -2019,10 +2244,12 @@ impl ShipDeckApp {
                 );
                 self.feedback
                     .push_toast("Prompt copied", tokens.accent_primary);
+                true
             }
             Err(err) => {
                 self.feedback
                     .push_toast(format!("Write failed: {err}"), tokens.accent_coral);
+                false
             }
         }
     }
@@ -2040,6 +2267,18 @@ impl ShipDeckApp {
             return;
         };
         self.copy_text_safe(ctx, &compiled.full_prompt);
+        if let Some(m_id) = self.selected_mission_id
+            && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
+        {
+            m.last_copied_prompt_hash = Some(Mission::prompt_fingerprint(&compiled.mission_md));
+            if self.data.settings.auto_mark_dispatched_on_copy
+                && m.status == MissionStatus::Queued
+            {
+                m.status = MissionStatus::Dispatched;
+                m.dispatched_at = Some(Timestamp::now());
+            }
+            self.dirty = true;
+        }
         let origin = burst_origin.unwrap_or_else(|| ctx.content_rect().center());
         self.feedback.spawn_burst(
             origin,
@@ -2048,6 +2287,35 @@ impl ShipDeckApp {
         );
         self.feedback
             .push_toast("Full prompt copied", tokens.accent_sky);
+    }
+
+    fn action_copy_and_open(
+        &mut self,
+        ctx: &egui::Context,
+        tokens: &ThemeTokens,
+        target: OpenTarget,
+        launch_ctx: WorktreeLaunchContext,
+        burst_origin: Option<Pos2>,
+    ) {
+        if !self.require_saved_plan_draft(ctx, tokens) {
+            return;
+        }
+        if !self.action_copy_prompt_and_write(ctx, tokens, burst_origin) {
+            return;
+        }
+        if self.data.settings.last_open_target_id.as_deref() != Some(target.id.as_str()) {
+            self.data.settings.last_open_target_id = Some(target.id.clone());
+        }
+        self.dirty = true;
+        if !self
+            .wizard_state
+            .start_open_worktree_in(ctx, target, launch_ctx)
+        {
+            self.feedback.push_toast(
+                "Another launcher is already running.",
+                tokens.accent_amber,
+            );
+        }
     }
 
     fn action_toggle_done(
@@ -2587,6 +2855,8 @@ impl ShipDeckApp {
             let label = self.data.missions[first_idx].display_label(&self.data.playbooks, "Task");
             self.feedback
                 .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
+            self.desktop_notifier
+                .notify("Snooze Ended", &format!("\"{label}\" is ready to resume."));
         }
         self.request_repaint_for_next_snooze(ctx);
     }
@@ -2608,6 +2878,11 @@ impl ShipDeckApp {
             }
             PaletteAction::GoToMissions => {
                 self.active_app = ActiveApp::Missions;
+                if self.is_on_step3()
+                    && let Some(m_id) = self.selected_mission_id
+                {
+                    self.clear_unread_reports_for_mission(m_id);
+                }
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
@@ -2747,18 +3022,23 @@ impl ShipDeckApp {
                 if self.selected_mission_id != Some(id) {
                     self.save_current_mission_step();
                 }
+                let had_unread = self.clear_unread_reports_for_mission(id);
                 self.active_app = ActiveApp::Missions;
                 self.return_wizard_step = None;
                 self.set_selected_mission(Some(id));
                 self.sync_sidebar_filter_for_mission(id);
-                let step = self
-                    .data
-                    .missions
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| self.resolve_step_for_mission(m))
-                    .unwrap_or(WizardStep::Step1Repo);
-                self.main_view = MainView::Wizard(step);
+                if had_unread {
+                    self.set_wizard_step(WizardStep::Step3Copy);
+                } else {
+                    let step = self
+                        .data
+                        .missions
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map(|m| self.resolve_step_for_mission(m))
+                        .unwrap_or(WizardStep::Step1Repo);
+                    self.main_view = MainView::Wizard(step);
+                }
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
@@ -2838,6 +3118,12 @@ impl ShipDeckApp {
                 });
                 match (target, launch_ctx) {
                     (Some(target), Some(launch_ctx)) => {
+                        if self.data.settings.last_open_target_id.as_deref()
+                            != Some(target.id.as_str())
+                        {
+                            self.data.settings.last_open_target_id = Some(target.id.clone());
+                            self.dirty = true;
+                        }
                         if !self
                             .wizard_state
                             .start_open_worktree_in(ctx, target, launch_ctx)
@@ -2861,6 +3147,43 @@ impl ShipDeckApp {
                         );
                     }
                 }
+            }
+            PaletteAction::CopyAndOpenWorktreeIn(target_id) => {
+                let target = self
+                    .data
+                    .settings
+                    .open_targets
+                    .iter()
+                    .find(|t| t.id == target_id && t.enabled)
+                    .cloned();
+                let launch_ctx = self.selected_mission_id.and_then(|m_id| {
+                    let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
+                    WorktreeLaunchContext::from_mission(
+                        mission,
+                        &self.data.repos,
+                        &self.data.playbooks,
+                    )
+                });
+                match (target, launch_ctx) {
+                    (Some(target), Some(launch_ctx)) => {
+                        self.action_copy_and_open(ctx, tokens, target, launch_ctx, None);
+                    }
+                    (_, None) => {
+                        self.feedback.push_toast(
+                            "Select a worktree or repo on the active task first.",
+                            tokens.accent_amber,
+                        );
+                    }
+                    (None, _) => {
+                        self.feedback.push_toast(
+                            "That launcher is no longer enabled.",
+                            tokens.accent_amber,
+                        );
+                    }
+                }
+            }
+            PaletteAction::KillPort(port) => {
+                self.ports_state.start_kill_port(ctx, port);
             }
             PaletteAction::ApplyUpdate => {
                 self.trigger_update_and_restart(ctx, tokens);
@@ -2988,23 +3311,54 @@ impl ShipDeckApp {
             return;
         }
 
-        let (cmd_enter_shift, cmd_enter, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3) = ctx.input(|i| {
-            let cmd = i.modifiers.command;
-            (
-                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
-                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
-                cmd && i.key_pressed(egui::Key::D),
-                cmd && i.key_pressed(egui::Key::N),
-                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num1),
-                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num2),
-                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num3),
-            )
-        });
+        let (cmd_enter_shift, cmd_enter, cmd_o_shift, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3) =
+            ctx.input(|i| {
+                let cmd = i.modifiers.command;
+                (
+                    cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
+                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
+                    cmd && i.modifiers.shift && i.key_pressed(egui::Key::O),
+                    cmd && i.key_pressed(egui::Key::D),
+                    cmd && i.key_pressed(egui::Key::N),
+                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num1),
+                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num2),
+                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num3),
+                )
+            });
 
         if cmd_enter_shift {
             self.action_copy_full_prompt(ctx, tokens, None);
         } else if cmd_enter {
             self.action_copy_prompt_and_write(ctx, tokens, None);
+        } else if cmd_o_shift {
+            let launch_ctx = self.selected_mission_id.and_then(|m_id| {
+                let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
+                WorktreeLaunchContext::from_mission(
+                    mission,
+                    &self.data.repos,
+                    &self.data.playbooks,
+                )
+            });
+            let target = self
+                .wizard_state
+                .preferred_open_target(&self.data.settings);
+            match (target, launch_ctx) {
+                (Some(target), Some(launch_ctx)) => {
+                    self.action_copy_and_open(ctx, tokens, target, launch_ctx, None);
+                }
+                (_, None) => {
+                    self.feedback.push_toast(
+                        "Select a worktree or repo on the active task first.",
+                        tokens.accent_amber,
+                    );
+                }
+                (None, _) => {
+                    self.feedback.push_toast(
+                        "No enabled launcher is available on this machine.",
+                        tokens.accent_amber,
+                    );
+                }
+            }
         } else if cmd_d {
             self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
         } else if cmd_n {
@@ -3128,17 +3482,64 @@ impl ShipDeckApp {
                 36,
             );
             self.feedback.push_toast("Sprint done", tokens.accent_mint);
+            self.desktop_notifier.notify(
+                "Focus Sprint Complete",
+                "Your ShipDeck focus sprint has finished.",
+            );
         }
     }
 
-    fn poll_external_mission_changes(&mut self, tokens: &ThemeTokens) {
+    fn viewed_report_task(&self) -> Option<Uuid> {
+        self.selected_mission_id.filter(|_| self.is_on_step3())
+    }
+
+    fn poll_external_mission_changes(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         if self.dirty || self.last_disk_sync.elapsed() < Duration::from_millis(1500) {
             return;
         }
+        self.reload_external_missions(tokens, viewing_step3_id);
+    }
+
+    pub fn poll_external_mission_changes_now(&mut self, tokens: &ThemeTokens) {
+        self.reload_external_missions(tokens, self.viewed_report_task());
+    }
+
+    fn reload_external_missions(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         self.last_disk_sync = Instant::now();
+
+        let before_report_ids: HashMap<Uuid, HashSet<Uuid>> = self
+            .data
+            .missions
+            .iter()
+            .map(|m| (m.id, m.reports.iter().map(|r| r.id).collect()))
+            .collect();
 
         let ingested_inbox = self.storage.ingest_report_inbox(&mut self.data.missions);
         if ingested_inbox > 0 {
+            let mut notifications: Vec<(String, ReportVerdict)> = Vec::new();
+            for m in &mut self.data.missions {
+                let prev = before_report_ids.get(&m.id);
+                let latest_new = m
+                    .reports
+                    .iter()
+                    .rev()
+                    .find(|r| prev.is_none_or(|ids| !ids.contains(&r.id)));
+                if let Some(new_report) = latest_new {
+                    if viewing_step3_id != Some(m.id) {
+                        m.has_unread_reports = true;
+                    }
+                    notifications.push((
+                        m.display_label(&self.data.playbooks, "Task"),
+                        new_report.verdict,
+                    ));
+                }
+            }
+            for (title, verdict) in notifications {
+                self.desktop_notifier.notify(
+                    "Agent Report Ready",
+                    &format!("{title} — {}", verdict.label()),
+                );
+            }
             self.dirty = true;
             self.feedback.push_toast(
                 format!("Ingested {ingested_inbox} inbox report(s)"),
@@ -3153,17 +3554,28 @@ impl ShipDeckApp {
         }
         self.known_missions_mtime = m_mtime;
 
-        let Ok(new_missions) = self.storage.load_missions() else {
+        let Ok(mut new_missions) = self.storage.load_missions() else {
             return;
         };
 
         let mut new_report_title: Option<String> = None;
         let mut newly_done_title: Option<String> = None;
+        let mut gained_reports: Vec<(Uuid, String, ReportVerdict)> = Vec::new();
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
                 let label = || nm.display_label(&self.data.playbooks, "Task");
-                if nm.reports.len() > old.reports.len() && new_report_title.is_none() {
-                    new_report_title = Some(label());
+                let prev = before_report_ids.get(&nm.id);
+                let latest_new = nm
+                    .reports
+                    .iter()
+                    .rev()
+                    .find(|r| prev.is_none_or(|ids| !ids.contains(&r.id)));
+                if let Some(new_report) = latest_new {
+                    let title = label();
+                    if new_report_title.is_none() {
+                        new_report_title = Some(title.clone());
+                    }
+                    gained_reports.push((nm.id, title, new_report.verdict));
                 }
                 if is_mission_group_done_in(&new_missions, nm.group_key())
                     && !is_mission_group_done_in(&self.data.missions, old.group_key())
@@ -3175,12 +3587,29 @@ impl ShipDeckApp {
         }
 
         self.last_persisted.missions = new_missions.clone();
+        let mut unread_changed = false;
+        for (mission_id, title, verdict) in gained_reports {
+            if viewing_step3_id != Some(mission_id)
+                && let Some(m) = new_missions.iter_mut().find(|m| m.id == mission_id)
+                && !m.has_unread_reports
+            {
+                m.has_unread_reports = true;
+                unread_changed = true;
+            }
+            self.desktop_notifier.notify(
+                "Agent Report Ready",
+                &format!("{title} — {}", verdict.label()),
+            );
+        }
         self.data.missions = new_missions;
+        if unread_changed {
+            self.dirty = true;
+        }
         for other in self.panes.values_mut() {
             other.preview = None;
         }
         self.reconcile_split();
-        // The reload does not flag `dirty`, so drop the Step 3 prompt cache explicitly.
+        // The reload may not flag `dirty`, so drop the Step 3 prompt cache explicitly.
         self.cached_step3_compiled = None;
         if let Some(sel_id) = self.selected_mission_id
             && !self.data.missions.iter().any(|m| m.id == sel_id)
@@ -3213,12 +3642,219 @@ impl ShipDeckApp {
         }
     }
 
+    fn collect_workspace_port_hints(&self) -> Vec<WorkspacePortHint> {
+        let mut hints = Vec::new();
+        for m in &self.data.missions {
+            if is_mission_group_done_in(&self.data.missions, m.group_key()) {
+                continue;
+            }
+            let task_label = m.display_label(&self.data.playbooks, "Task");
+            if let Some(wt_path) = &m.worktree_path {
+                let label = if !m.branch.trim().is_empty() {
+                    format!("{task_label} ({})", m.branch.trim())
+                } else {
+                    task_label
+                };
+                hints.push(WorkspacePortHint {
+                    label,
+                    path: wt_path.clone(),
+                });
+            }
+        }
+        for repo in &self.data.repos {
+            if let Some(path) = &repo.local_path {
+                let label = if !repo.name.trim().is_empty() {
+                    repo.name.trim().to_string()
+                } else {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Repo")
+                        .to_string()
+                };
+                hints.push(WorkspacePortHint {
+                    label,
+                    path: path.clone(),
+                });
+            }
+        }
+        for m in &self.data.missions {
+            if is_mission_group_done_in(&self.data.missions, m.group_key()) {
+                continue;
+            }
+            if let Some(attached) = &m.attached_repo_path {
+                let label = m
+                    .attached_repo_display_name()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| m.display_label(&self.data.playbooks, "Task"));
+                hints.push(WorkspacePortHint {
+                    label,
+                    path: attached.clone(),
+                });
+            }
+        }
+        hints
+    }
+
+    fn accepts_task_drops(&self) -> bool {
+        self.active_app == ActiveApp::Missions
+            && matches!(self.main_view, MainView::Wizard(_))
+            && !self.command_palette.is_open
+            && !self.confirm_modal.is_open()
+            && !self.new_pr_modal.is_open()
+            && !self.custom_snooze_modal.is_open()
+    }
+
+    fn handle_drag_and_drop(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        if !self.accepts_task_drops() {
+            return;
+        }
+        let Some(m_id) = self.selected_mission_id else {
+            return;
+        };
+
+        let (hovered_files, dropped_files) =
+            ctx.input(|i| (i.raw.hovered_files.clone(), i.raw.dropped_files.clone()));
+
+        if !hovered_files.is_empty() {
+            let screen = ctx.content_rect();
+            egui::Area::new(egui::Id::unique("shipdeck_dnd_overlay"))
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    let painter = ui.painter();
+                    painter.rect_filled(
+                        screen,
+                        egui::CornerRadius::ZERO,
+                        color_with_alpha(tokens.bg_canvas, if tokens.is_dark { 170 } else { 155 }),
+                    );
+                    painter.rect_stroke(
+                        screen.shrink(12.0),
+                        egui::CornerRadius::same(14),
+                        egui::Stroke::new(2.0, color_with_alpha(tokens.accent_primary, 200)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(screen), |ui| {
+                        ui.centered_and_justified(|ui| {
+                            Frame::new()
+                                .fill(tokens.bg_surface)
+                                .stroke(egui::Stroke::new(1.5, tokens.accent_primary))
+                                .corner_radius(egui::CornerRadius::same(12))
+                                .inner_margin(Margin::symmetric(20, 14))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Drop folder to attach repo · Drop PNG image to attach reference · Drop repo file to add Starting File",
+                                        )
+                                        .size(13.5)
+                                        .strong()
+                                        .color(tokens.text_primary),
+                                    );
+                                });
+                        });
+                    });
+                });
+        }
+
+        for file in dropped_files {
+            let path = file.path().to_path_buf();
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            if path.is_dir() {
+                match crate::repo_inspect::inspect_git_workspace(&path) {
+                    Ok(info) => {
+                        if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id) {
+                            info.apply_to_mission(m, &path, None);
+                            let stored_path = m
+                                .attached_repo_path
+                                .clone()
+                                .unwrap_or_else(|| path.clone());
+                            self.wizard_state.attached_repo_path_buf =
+                                stored_path.display().to_string();
+                            self.wizard_state.invalidate_attached_git_cache();
+                            let wt_count = info.worktrees.len();
+                            let toast_msg = if info.is_git_repo && wt_count > 1 {
+                                format!(
+                                    "Attached folder '{}' — {} checkouts detected",
+                                    info.repo_name, wt_count
+                                )
+                            } else if info.is_git_repo {
+                                if let Some(wt) = info.default_checkout() {
+                                    format!(
+                                        "Attached folder '{}' ({})",
+                                        info.repo_name,
+                                        wt.branch_label()
+                                    )
+                                } else {
+                                    format!("Attached folder '{}'", info.repo_name)
+                                }
+                            } else {
+                                format!("Attached folder '{}'", info.repo_name)
+                            };
+                            self.dirty = true;
+                            self.feedback.push_toast(toast_msg, tokens.accent_mint);
+                        }
+                    }
+                    Err(err) => {
+                        self.feedback.push_toast(err, tokens.accent_coral);
+                    }
+                }
+            } else if crate::storage::reference_images::is_supported_image_path(&path) {
+                match crate::storage::reference_images::save_from_file(
+                    self.storage.root_dir(),
+                    &path,
+                ) {
+                    Ok(saved) => {
+                        let md = crate::storage::reference_images::markdown(&saved);
+                        if !self.wizard_state.checks.draft.is_empty()
+                            && !self.wizard_state.checks.draft.ends_with('\n')
+                        {
+                            self.wizard_state.checks.draft.push('\n');
+                        }
+                        self.wizard_state.checks.draft.push_str(&md);
+                        if self.main_view != MainView::Wizard(WizardStep::Step2Checks) {
+                            self.return_wizard_step = None;
+                            self.set_wizard_step(WizardStep::Step2Checks);
+                        }
+                        self.feedback
+                            .push_toast("Attached reference image", tokens.accent_mint);
+                    }
+                    Err(err) => {
+                        self.feedback.push_toast(err, tokens.accent_coral);
+                    }
+                }
+            } else if path.is_file() {
+                let working_dir = self
+                    .data
+                    .missions
+                    .iter()
+                    .find(|m| m.id == m_id)
+                    .and_then(|m| {
+                        let repo = m.resolve_repo(&self.data.repos);
+                        m.effective_working_dir(repo).map(Path::to_path_buf)
+                    });
+                let entry = resolve_dropped_starting_file(&path, working_dir.as_deref());
+                if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
+                    && !m.reference_files.iter().any(|existing| existing == &entry)
+                {
+                    m.reference_files.push(entry.clone());
+                    self.dirty = true;
+                    self.feedback.push_toast(
+                        format!("Added starting file {entry}"),
+                        tokens.accent_sky,
+                    );
+                }
+            }
+        }
+    }
+
     fn copy_text_safe(&self, ctx: &egui::Context, text: &str) {
         ctx.copy_text(text.to_owned());
         let _ = clipboard::copy_to_clipboard(text);
     }
 
-    fn persist_now(&mut self, tokens: &ThemeTokens) {
+    fn persist_now(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         let dirty = DirtyStores::diff(&self.data, &self.last_persisted);
         if !dirty.any() {
             self.dirty = false;
@@ -3251,22 +3887,55 @@ impl ShipDeckApp {
         }
 
         if dirty.missions {
+            let before_report_ids: HashMap<Uuid, HashSet<Uuid>> = self
+                .data
+                .missions
+                .iter()
+                .map(|m| (m.id, m.reports.iter().map(|r| r.id).collect()))
+                .collect();
             let storage = &self.storage;
+            let playbooks = &self.data.playbooks;
             let missions = &mut self.data.missions;
             let save_res = storage.with_missions_lock(|| {
                 let merged_reports = storage.merge_external_mission_reports(missions)
                     + storage.ingest_report_inbox(missions);
+                let mut notifications: Vec<(String, ReportVerdict)> = Vec::new();
+                if merged_reports > 0 {
+                    for m in missions.iter_mut() {
+                        let prev = before_report_ids.get(&m.id);
+                        let latest_new = m
+                            .reports
+                            .iter()
+                            .rev()
+                            .find(|r| prev.is_none_or(|ids| !ids.contains(&r.id)));
+                        if let Some(new_report) = latest_new {
+                            if viewing_step3_id != Some(m.id) {
+                                m.has_unread_reports = true;
+                            }
+                            notifications.push((
+                                m.display_label(playbooks, "Task"),
+                                new_report.verdict,
+                            ));
+                        }
+                    }
+                }
                 storage.save_missions(missions)?;
-                Ok(merged_reports)
+                Ok((merged_reports, notifications))
             });
 
             match save_res {
-                Ok(merged_reports) => {
+                Ok((merged_reports, notifications)) => {
                     self.last_persisted.missions = self.data.missions.clone();
                     self.known_missions_mtime =
                         file_mtime(&self.storage.missions_index_path());
                     // Saving may have merged external reports into the missions.
                     self.cached_step3_compiled = None;
+                    for (title, verdict) in notifications {
+                        self.desktop_notifier.notify(
+                            "Agent Report Ready",
+                            &format!("{title} — {}", verdict.label()),
+                        );
+                    }
                     if merged_reports > 0 {
                         self.feedback.push_toast(
                             format!("Merged {merged_reports} report(s)"),
@@ -3283,6 +3952,21 @@ impl ShipDeckApp {
 
         self.dirty = false;
     }
+}
+
+fn resolve_dropped_starting_file(file_path: &Path, working_dir: Option<&Path>) -> String {
+    if let Some(root) = working_dir {
+        if let Ok(rel) = file_path.strip_prefix(root) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        if let (Ok(c_file), Ok(c_root)) =
+            (std::fs::canonicalize(file_path), std::fs::canonicalize(root))
+            && let Ok(rel) = c_file.strip_prefix(&c_root)
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    file_path.display().to_string()
 }
 
 /// Mission file path text for the Step 3 "Copy Path" action, when requested and available.
@@ -3477,8 +4161,25 @@ mod tests {
         app.wizard_state.draft_report_verdict = ReportVerdict::Blocked;
         app.wizard_state.draft_report_summary = "Still investigating".into();
         app.wizard_state.draft_report_finding = "Potential regression".into();
+        app.wizard_state.draft_finding_severity = crate::model::FindingSeverity::Blocker;
+        app.wizard_state.draft_finding_title = "Nil pointer deref".into();
+        app.wizard_state.draft_finding_location = "src/auth.rs:42".into();
+        app.wizard_state.draft_finding_details = "Guard missing before unwrap".into();
+        app.wizard_state.draft_report_findings = vec![crate::model::ReportFinding {
+            severity: crate::model::FindingSeverity::Minor,
+            title: "Tighten error message".into(),
+            file: Some("src/lib.rs".into()),
+            line: Some(10),
+            details: "Include path".into(),
+        }];
         app.set_selected_mission(Some(second));
         assert!(app.wizard_state.checks.draft.is_empty());
+        assert_eq!(
+            app.wizard_state.draft_finding_severity,
+            crate::model::FindingSeverity::Major
+        );
+        assert!(app.wizard_state.draft_finding_title.is_empty());
+        assert!(app.wizard_state.draft_report_findings.is_empty());
         app.wizard_state.checks.draft = "Second task draft".into();
         app.set_selected_mission(Some(first));
 
@@ -3492,6 +4193,21 @@ mod tests {
         assert_eq!(
             app.wizard_state.draft_report_finding,
             "Potential regression"
+        );
+        assert_eq!(
+            app.wizard_state.draft_finding_severity,
+            crate::model::FindingSeverity::Blocker
+        );
+        assert_eq!(app.wizard_state.draft_finding_title, "Nil pointer deref");
+        assert_eq!(app.wizard_state.draft_finding_location, "src/auth.rs:42");
+        assert_eq!(
+            app.wizard_state.draft_finding_details,
+            "Guard missing before unwrap"
+        );
+        assert_eq!(app.wizard_state.draft_report_findings.len(), 1);
+        assert_eq!(
+            app.wizard_state.draft_report_findings[0].title,
+            "Tighten error message"
         );
 
         app.data.missions.retain(|m| m.id != second);
@@ -3607,16 +4323,73 @@ mod tests {
         fn clear(&mut self) {}
     }
 
+    struct RecordingNotifier {
+        events: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl crate::notify::DesktopNotifier for RecordingNotifier {
+        fn notify(&self, title: &str, body: &str) {
+            self.events
+                .lock()
+                .unwrap()
+                .push((title.to_string(), body.to_string()));
+        }
+    }
+
+    #[test]
+    fn minimized_window_delivers_and_persists_unread_reports_and_snooze_wakes_once() {
+        let tmp = TempDir::new("background_reports");
+        let storage = StorageManager::with_root(&tmp.0);
+        let mission = crate::model::Mission {
+            title: "Background task".into(),
+            snoozed_until: Some(jiff::Timestamp::UNIX_EPOCH),
+            ..Default::default()
+        };
+        let id = mission.id;
+        storage.save_missions(&[mission]).unwrap();
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ShipDeckApp::new(storage).with_desktop_notifier(Box::new(RecordingNotifier {
+            events: Arc::clone(&notifications),
+        }));
+        app.active_app = super::ActiveApp::Missions;
+        app.main_view = MainView::Wizard(WizardStep::Step3Copy);
+        app.last_disk_sync = Instant::now() - Duration::from_secs(3);
+        let inbox = app.storage.report_inbox_dir();
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(
+            inbox.join("done.toml"),
+            format!("mission_id = \"{id}\"\nagent = \"Codex\"\nverdict = \"complete\"\nsummary = \"Done\"\n"),
+        ).unwrap();
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().minimized = Some(true);
+        for _ in 0..2 {
+            let _ = ctx.run_logic(&input, |ctx| app.tick_background_focus(ctx));
+        }
+        let saved = app.storage.load_missions().unwrap();
+        assert_eq!(saved[0].reports.len(), 1);
+        assert!(saved[0].has_unread_reports);
+        assert!(saved[0].snoozed_until.is_none());
+        let events = notifications.lock().unwrap();
+        let titles: Vec<_> = events.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["Agent Report Ready", "Snooze Ended"]);
+    }
+
     #[test]
     fn background_focus_completion_restart_and_dismiss_sync_menu_bar() {
         let tmp = TempDir::new("focus_completion");
         let storage = StorageManager::with_root(&tmp.0);
         let last = Arc::new(Mutex::new(None));
         let commands = Arc::new(Mutex::new(VecDeque::new()));
-        let mut app = ShipDeckApp::new(storage).with_focus_menu_bar(Box::new(RecordingMenuBar {
-            last: Arc::clone(&last),
-            commands: Arc::clone(&commands),
-        }));
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ShipDeckApp::new(storage)
+            .with_focus_menu_bar(Box::new(RecordingMenuBar {
+                last: Arc::clone(&last),
+                commands: Arc::clone(&commands),
+            }))
+            .with_desktop_notifier(Box::new(RecordingNotifier {
+                events: Arc::clone(&notifications),
+            }));
         let ctx = egui::Context::default();
 
         assert_eq!(*last.lock().unwrap(), Some(FocusMenuBarSnapshot::Hidden));
@@ -3633,6 +4406,13 @@ mod tests {
         );
         assert!(!app.sprint_running);
         assert!(app.sprint_remaining.is_zero());
+        assert_eq!(
+            *notifications.lock().unwrap(),
+            vec![(
+                "Focus Sprint Complete".to_string(),
+                "Your ShipDeck focus sprint has finished.".to_string(),
+            )]
+        );
 
         commands
             .lock()

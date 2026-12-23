@@ -1245,3 +1245,80 @@ fn reference_images_are_scoped_to_managed_storage() {
     assert!(!path.exists());
     assert!(external.exists());
 }
+
+#[test]
+fn selective_findings_follow_up_pass_carries_only_chosen_findings() {
+    use shipdeck::ShipDeckApp;
+    use shipdeck::ui::theme::ThemeTokens;
+
+    let temp = TempDir::new("selective_findings");
+    let storage = StorageManager::with_root(&temp.0);
+    let report = AgentReport {
+        id: Uuid::new_v4(),
+        agent: "Reviewer".into(),
+        verdict: ReportVerdict::RequestChanges,
+        summary: "Three findings discovered.".into(),
+        suggested_verifications: Vec::new(),
+        findings: vec![
+            ReportFinding {
+                severity: FindingSeverity::Blocker,
+                title: "Fix SQL injection".into(),
+                file: Some("src/db.rs".into()),
+                line: Some(14),
+                details: "Use parameterized query".into(),
+            },
+            ReportFinding {
+                severity: FindingSeverity::Major,
+                title: "Handle empty payload".into(),
+                file: Some("src/api.rs".into()),
+                line: Some(88),
+                details: "Return 400".into(),
+            },
+            ReportFinding {
+                severity: FindingSeverity::Minor,
+                title: "Rename helper".into(),
+                file: Some("src/util.rs".into()),
+                line: Some(9),
+                details: "Clarify intent".into(),
+            },
+        ],
+        created_at: Timestamp::now(),
+    };
+    let report_id = report.id;
+    let mission = Mission {
+        title: "API hardening".into(),
+        extra_checks: vec!["Audit input validation".into()],
+        reports: vec![report],
+        status: MissionStatus::Dispatched,
+        ..Default::default()
+    };
+    let mission_id = mission.id;
+    let data = AppData {
+        missions: vec![mission],
+        ..Default::default()
+    };
+    storage.save_all(&data).expect("save seed");
+
+    let mut app = ShipDeckApp::new(storage);
+    let tokens = ThemeTokens::dark();
+    let next_id = app
+        .start_fix_pass_from_report_selection(mission_id, report_id, &[0, 2], &tokens)
+        .expect("create selective follow-up pass");
+
+    let next_pass = app
+        .data
+        .missions
+        .iter()
+        .find(|m| m.id == next_id)
+        .expect("new follow-up pass exists");
+    let joined = next_pass.extra_checks.join("\n");
+    assert!(joined.contains("Fix SQL injection"), "expected finding 0: {joined}");
+    assert!(joined.contains("Rename helper"), "expected finding 2: {joined}");
+    assert!(
+        !joined.contains("Handle empty payload"),
+        "finding 1 should have been excluded: {joined}"
+    );
+    assert!(next_pass.reference_files.iter().any(|f| f == "src/db.rs"));
+    assert!(next_pass.reference_files.iter().any(|f| f == "src/util.rs"));
+    assert!(!next_pass.reference_files.iter().any(|f| f == "src/api.rs"));
+}

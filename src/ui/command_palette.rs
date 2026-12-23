@@ -44,6 +44,8 @@ pub enum PaletteAction {
     SwitchRepo(Uuid),
     SwitchPlaybook(Uuid),
     OpenWorktreeIn(String),
+    CopyAndOpenWorktreeIn(String),
+    KillPort(u16),
     ApplyUpdate,
 }
 
@@ -326,8 +328,9 @@ pub fn render_command_palette(
                             let cat_color = match entry.category {
                                 "APP" | "ACTION" => tokens.accent_primary,
                                 "TASK" => tokens.accent_sky,
-                                "REPO" => tokens.accent_mint,
-                                "TEMPLATE" => tokens.accent_amber,
+                                "REPO" | "OPEN" => tokens.accent_mint,
+                                "PLAYBOOK" => tokens.accent_amber,
+                                "PORT" => tokens.accent_coral,
                                 _ => tokens.text_secondary,
                             };
                             badge_pill(ui, entry.category, cat_color);
@@ -490,6 +493,30 @@ pub fn render_command_palette(
     None
 }
 
+fn parse_dynamic_kill_port_query(query: &str) -> Option<u16> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with(':') {
+        return crate::ports::parse_port(trimmed).ok();
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    match tokens.as_slice() {
+        [verb, raw_port]
+            if verb.eq_ignore_ascii_case("kill") || verb.eq_ignore_ascii_case("port") =>
+        {
+            crate::ports::parse_port(raw_port).ok()
+        }
+        [verb, noun, raw_port]
+            if verb.eq_ignore_ascii_case("kill") && noun.eq_ignore_ascii_case("port") =>
+        {
+            crate::ports::parse_port(raw_port).ok()
+        }
+        _ => None,
+    }
+}
+
 fn filter_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<(PaletteEntry, Vec<usize>, i32)> {
     let mut matched: Vec<_> = entries
         .into_iter()
@@ -510,6 +537,25 @@ fn filter_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<(PaletteEntry,
         .collect();
     if !query.trim().is_empty() {
         matched.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+    }
+    if let Some(port) = parse_dynamic_kill_port_query(query) {
+        let title = format!("Kill port :{port}");
+        let indices = fuzzy_match(query.trim(), &title)
+            .map(|m| m.indices)
+            .unwrap_or_default();
+        matched.insert(
+            0,
+            (
+                PaletteEntry {
+                    category: "PORT",
+                    title,
+                    subtitle: "Terminate listening process".to_string(),
+                    action: PaletteAction::KillPort(port),
+                },
+                indices,
+                i32::MAX,
+            ),
+        );
     }
     matched
 }
@@ -685,12 +731,27 @@ fn build_entries(
         && let Some(mission) = data.missions.iter().find(|m| m.id == selected_id)
         && (mission.worktree_path.is_some() || mission.attached_repo_path.is_some())
     {
-        for target in data
+        let mut ordered_targets: Vec<_> = data
             .settings
             .open_targets
             .iter()
             .filter(|t| t.enabled && available_open_target_ids.contains(&t.id))
+            .collect();
+        if let Some(last_id) = data.settings.last_open_target_id.as_deref()
+            && let Some(pos) = ordered_targets.iter().position(|t| t.id == last_id)
         {
+            let preferred = ordered_targets.remove(pos);
+            ordered_targets.insert(0, preferred);
+        }
+        for target in &ordered_targets {
+            out.push(PaletteEntry {
+                category: "OPEN",
+                title: format!("Copy & Open in {}", target.label),
+                subtitle: target.subtitle(),
+                action: PaletteAction::CopyAndOpenWorktreeIn(target.id.clone()),
+            });
+        }
+        for target in &ordered_targets {
             out.push(PaletteEntry {
                 category: "OPEN",
                 title: format!("Open Worktree in {}", target.label),
@@ -896,5 +957,105 @@ mod tests {
             ],
         );
         assert!(matches!(result, Some(PaletteAction::SelectMission(id)) if id == expected));
+    }
+
+    #[test]
+    fn dynamic_port_kill_queries_rank_first_and_reject_invalid_queries() {
+        let data = AppData::default();
+        let entries = super::build_entries(&data, &[], None);
+
+        for query in [":3000", "kill 3000", "kill :3000", "port 3000", "KILL PORT :3000"] {
+            let matched = super::filter_entries(query, entries.clone());
+            assert!(!matched.is_empty(), "expected match for {query:?}");
+            assert_eq!(matched[0].0.category, "PORT");
+            assert_eq!(matched[0].0.title, "Kill port :3000");
+            assert_eq!(matched[0].0.subtitle, "Terminate listening process");
+            assert!(
+                matches!(matched[0].0.action, PaletteAction::KillPort(3000)),
+                "expected KillPort(3000) for {query:?}, got {:?}",
+                matched[0].0.action
+            );
+        }
+
+        for invalid in [":0", ":99999", "3000", "kill abc", "port"] {
+            let matched = super::filter_entries(invalid, entries.clone());
+            assert!(
+                !matched
+                    .iter()
+                    .any(|(entry, _, _)| matches!(entry.action, PaletteAction::KillPort(_))),
+                "did not expect KillPort for {invalid:?}"
+            );
+        }
+
+        let ctx = egui::Context::default();
+        let mut state = CommandPaletteState::default();
+        state.open();
+        let _ = frame(&ctx, &mut state, &data, Vec::new());
+        let result = frame(
+            &ctx,
+            &mut state,
+            &data,
+            vec![egui::Event::Text(":8080".into()), key(egui::Key::Enter)],
+        );
+        assert!(matches!(result, Some(PaletteAction::KillPort(8080))));
+    }
+
+    #[test]
+    fn copy_and_open_entries_list_enabled_available_targets_with_last_used_first() {
+        let mut data = AppData::default();
+        let mission = Mission {
+            title: "Ship feature".into(),
+            attached_repo_path: Some(std::path::PathBuf::from("/tmp/repo")),
+            ..Default::default()
+        };
+        data.settings.selected_mission_id = Some(mission.id);
+        data.missions.push(mission);
+        data.settings.open_targets = vec![
+            crate::model::OpenTarget {
+                id: "cursor".into(),
+                label: "Cursor".into(),
+                kind: crate::model::OpenTargetKind::CustomCommand {
+                    program: "cursor".into(),
+                    args: vec!["{{worktree_path}}".into()],
+                },
+                enabled: true,
+            },
+            crate::model::OpenTarget {
+                id: "vscode".into(),
+                label: "VS Code".into(),
+                kind: crate::model::OpenTargetKind::CustomCommand {
+                    program: "code".into(),
+                    args: vec!["{{worktree_path}}".into()],
+                },
+                enabled: true,
+            },
+            crate::model::OpenTarget {
+                id: "disabled".into(),
+                label: "Disabled".into(),
+                kind: crate::model::OpenTargetKind::CustomCommand {
+                    program: "disabled".into(),
+                    args: vec!["{{worktree_path}}".into()],
+                },
+                enabled: false,
+            },
+        ];
+        data.settings.last_open_target_id = Some("vscode".into());
+
+        let available = vec!["cursor".to_string(), "vscode".to_string(), "disabled".to_string()];
+        let entries = super::build_entries(&data, &available, None);
+        let copy_and_open: Vec<_> = entries
+            .iter()
+            .filter_map(|e| match &e.action {
+                PaletteAction::CopyAndOpenWorktreeIn(id) => Some((e.category, e.title.as_str(), id.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            copy_and_open,
+            vec![
+                ("OPEN", "Copy & Open in VS Code", "vscode"),
+                ("OPEN", "Copy & Open in Cursor", "cursor"),
+            ]
+        );
     }
 }

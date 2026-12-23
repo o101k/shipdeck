@@ -51,6 +51,12 @@ pub enum DeleteTarget {
         worktree_path: std::path::PathBuf,
         branch: String,
     },
+    SyncWorktree {
+        mission_id: Uuid,
+        main_repo_root: std::path::PathBuf,
+        worktree_path: std::path::PathBuf,
+        branch: String,
+    },
 }
 
 #[derive(Debug, Clone)]
