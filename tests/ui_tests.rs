@@ -697,7 +697,20 @@ fn playbooks_guardrails_fresh_review_and_report_flow() {
         harness.get_by_label(tab).click();
         harness.run();
         assert!(harness.query_by_value(preview.as_str()).is_some(), "{tab}");
+        let lines = preview.lines().count();
+        let label = if lines == 1 {
+            "1 line".into()
+        } else {
+            format!("{lines} lines")
+        };
+        assert!(harness.query_by_label(&label).is_some(), "{tab}");
     }
+    harness.get_by_label("Expand").click();
+    harness.run();
+    assert!(harness.state().wizard_state.preview_expanded);
+    harness.get_by_label("Compact").click();
+    harness.run();
+    assert!(!harness.state().wizard_state.preview_expanded);
     assert!(compiled.mission_md.contains("report-inbox"));
     assert!(compiled.mission_md.contains("[[findings]]"));
     assert!(!compiled.mission_md.contains("shipdeck report --mission"));

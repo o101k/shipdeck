@@ -13,7 +13,7 @@ use crate::model::{
     AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
     FocusChip, Mission, MissionStatus, OpenTarget, OpenTargetKind, OutputTab, Playbook,
     RepoProfile, ReportFinding, ReportVerdict, default_selected_finding_indices,
-    estimate_prompt_stats, is_mission_group_done_in,
+    is_mission_group_done_in, prompt_stats,
 };
 use crate::open_in::{
     LaunchOutcome, WorktreeLaunchContext, is_open_target_available, launch_open_target,
@@ -4271,12 +4271,9 @@ fn render_extra_checks_section(
 fn format_prompt_stats_label(stats: crate::model::PromptStats) -> String {
     let line_unit = if stats.lines == 1 { "line" } else { "lines" };
     if stats.image_count > 0 {
-        format!(
-            "~{} tok · {} {line_unit} · {} img",
-            stats.est_tokens, stats.lines, stats.image_count
-        )
+        format!("{} {line_unit} · {} img", stats.lines, stats.image_count)
     } else {
-        format!("~{} tok · {} {line_unit}", stats.est_tokens, stats.lines)
+        format!("{} {line_unit}", stats.lines)
     }
 }
 
@@ -4438,7 +4435,7 @@ fn render_step3_copy(
                     OutputTab::FullPrompt => &c.full_prompt,
                     OutputTab::MissionMarkdown => &c.mission_md,
                 };
-                let stats_label = format_prompt_stats_label(estimate_prompt_stats(active_preview_str));
+                let stats_label = format_prompt_stats_label(prompt_stats(active_preview_str));
                 right_aligned_horizontal(ui, ("wizard_step3_preview_meta", mission.id), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(
@@ -5996,22 +5993,20 @@ mod tests {
     }
 
     #[test]
-    fn format_prompt_stats_label_formats_tokens_lines_and_images() {
+    fn format_prompt_stats_label_formats_lines_and_images() {
         assert_eq!(
             format_prompt_stats_label(PromptStats {
-                est_tokens: 12,
                 lines: 1,
                 image_count: 0,
             }),
-            "~12 tok · 1 line"
+            "1 line"
         );
         assert_eq!(
             format_prompt_stats_label(PromptStats {
-                est_tokens: 420,
                 lines: 28,
                 image_count: 2,
             }),
-            "~420 tok · 28 lines · 2 img"
+            "28 lines · 2 img"
         );
     }
 

@@ -1078,24 +1078,15 @@ pub fn default_open_targets() -> Vec<OpenTarget> {
 /// Summary statistics for a compiled prompt or requirement text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptStats {
-    pub est_tokens: usize,
     pub lines: usize,
     pub image_count: usize,
 }
 
-/// Estimates token count, line count, and embedded reference image count for prompt text.
-pub fn estimate_prompt_stats(text: &str) -> PromptStats {
-    let lines = if text.is_empty() {
-        0
-    } else {
-        text.lines().count()
-    };
-    let est_tokens = text.len().div_ceil(4);
-    let image_count = text.matches(REFERENCE_IMAGE_PREFIX).count();
+/// Counts lines and embedded reference images in the displayed prompt.
+pub fn prompt_stats(text: &str) -> PromptStats {
     PromptStats {
-        est_tokens,
-        lines,
-        image_count,
+        lines: text.lines().count(),
+        image_count: text.matches(REFERENCE_IMAGE_PREFIX).count(),
     }
 }
 
@@ -1215,11 +1206,10 @@ mod tests {
     }
 
     #[test]
-    fn estimate_prompt_stats_counts_tokens_lines_and_images() {
+    fn prompt_stats_counts_lines_and_images() {
         assert_eq!(
-            estimate_prompt_stats(""),
+            prompt_stats(""),
             PromptStats {
-                est_tokens: 0,
                 lines: 0,
                 image_count: 0,
             }
@@ -1228,9 +1218,8 @@ mod tests {
         let text = format!(
             "Fix login flow\n{REFERENCE_IMAGE_PREFIX}/tmp/a.png>)\nVerify error state\n{REFERENCE_IMAGE_PREFIX}/tmp/b.png>)"
         );
-        let stats = estimate_prompt_stats(&text);
+        let stats = prompt_stats(&text);
         assert_eq!(stats.lines, 4);
-        assert_eq!(stats.est_tokens, text.len().div_ceil(4));
         assert_eq!(stats.image_count, 2);
     }
 

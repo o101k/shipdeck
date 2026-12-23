@@ -10,8 +10,8 @@ pub use mission::{
     AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
     FocusChip, Mission, MissionMode, OpenTarget, OpenTargetKind, PromptStats, ReportFinding,
     ReportVerdict, VerificationSuggestion, default_open_targets,
-    default_selected_finding_indices, estimate_prompt_stats, is_mission_group_done,
-    is_mission_group_done_in, is_mission_group_snoozed_at, prompt_fingerprint,
+    default_selected_finding_indices, is_mission_group_done,
+    is_mission_group_done_in, is_mission_group_snoozed_at, prompt_fingerprint, prompt_stats,
 };
 pub use playbook::Playbook;
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
