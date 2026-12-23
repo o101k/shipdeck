@@ -191,7 +191,7 @@ pub fn fetch_and_list_origin_branches(main_repo_root: &Path) -> Result<Vec<Strin
     Ok(branches)
 }
 
-/// Creates (or reuses) a linked worktree whose branch hard-matches `origin/<branch>`.
+/// Creates or fast-forwards a linked worktree without discarding local work.
 ///
 /// Safety: the main checkout is never mutated. If the main repo currently has the branch
 /// checked out, this returns an error asking the user to switch branches first.
@@ -220,13 +220,31 @@ pub fn create_or_sync_origin_worktree(
         ));
     }
 
+    // A local branch can have commits even without a linked checkout.
+    let local_ref = format!("refs/heads/{branch}");
+    if run_git(main_repo_root, &["rev-parse", "--verify", &local_ref]).is_ok()
+        && run_git(main_repo_root, &["merge-base", "--is-ancestor", &local_ref, &remote_ref]).is_err()
+    {
+        return Err(format!(
+            "Branch '{branch}' has local commits outside origin/{branch}. Use New Branch to attach it or Sync origin to reset an existing worktree."
+        ));
+    }
+
     if let Some(existing) = info
         .worktrees
         .iter()
         .find(|wt| !wt.is_main && wt.branch.as_deref() == Some(branch.as_str()))
     {
         let worktree_path = existing.path.clone();
-        hard_match_worktree(&worktree_path, &branch)?;
+        if is_worktree_dirty(&worktree_path)? > 0 {
+            return Err(format!(
+                "Worktree '{branch}' has local changes. Save them first or select it and use Sync origin to discard them."
+            ));
+        }
+        run_git(
+            &worktree_path,
+            &["merge", "--ff-only", "--no-overwrite-ignore", &remote_ref],
+        )?;
         return Ok(WorktreeCheckoutOutcome {
             main_repo_root: main_repo_root.to_path_buf(),
             worktree_path,
@@ -245,15 +263,12 @@ pub fn create_or_sync_origin_worktree(
         })?;
     }
 
-    let origin_arg = format!("origin/{branch}");
     run_git_path_arg(
         main_repo_root,
         &["worktree", "add", "--track", "-B", &branch],
         &worktree_path,
-        &[&origin_arg],
+        &[&remote_ref],
     )?;
-    run_git(&worktree_path, &["switch", "-f", &branch])?;
-    run_git(&worktree_path, &["reset", "--hard", &origin_arg])?;
 
     Ok(WorktreeCheckoutOutcome {
         main_repo_root: main_repo_root.to_path_buf(),
@@ -391,6 +406,16 @@ pub fn sync_worktree_to_origin(
         ));
     }
 
+    // The user may have switched branches or replaced a checkout since opening the modal.
+    let current = inspect_git_workspace(worktree_path)?;
+    if !current.main_repo_root.as_deref().is_some_and(|root| paths_match(root, main_repo_root))
+        || !current.worktrees.iter().any(|wt| {
+            !wt.is_main && paths_match(&wt.path, worktree_path)
+                && wt.branch.as_deref() == Some(&branch)
+        })
+    {
+        return Err("The selected worktree changed. Refresh the checkout list and try again.".into());
+    }
     hard_match_worktree(worktree_path, &branch)
 }
 
@@ -504,11 +529,7 @@ fn parse_numstat_totals(raw: &str) -> (usize, usize) {
 }
 
 fn hard_match_worktree(worktree_path: &Path, branch: &str) -> Result<(), String> {
-    let origin_arg = format!("origin/{branch}");
-    run_git(
-        worktree_path,
-        &["switch", "-f", "--track", "-C", branch, &origin_arg],
-    )?;
+    let origin_arg = format!("refs/remotes/origin/{branch}");
     run_git(worktree_path, &["reset", "--hard", &origin_arg])?;
     run_git(worktree_path, &["clean", "-fd"])?;
     Ok(())
@@ -721,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn creates_and_reuses_origin_worktree_with_hard_match() {
+    fn create_and_match_preserves_dirty_worktrees_and_fast_forwards_clean_ones() {
         let fx = Fixture::new("create");
         fx.push_branch("feat/checkout", "v2\n");
 
@@ -755,6 +776,13 @@ mod tests {
             .expect("untracked file");
         fx.push_branch("feat/checkout", "v3\n");
 
+        let refused = create_or_sync_origin_worktree(&fx.main, "origin/feat/checkout")
+            .expect_err("refuse to erase local work");
+        assert!(refused.contains("local changes"));
+        assert_eq!(std::fs::read_to_string(outcome.worktree_path.join("app.txt")).unwrap(), "dirty\n");
+        assert!(outcome.worktree_path.join("untracked.txt").exists());
+        git(&outcome.worktree_path, &["stash", "push", "--include-untracked"]);
+
         let reused = create_or_sync_origin_worktree(&fx.main, "origin/feat/checkout")
             .expect("reuse worktree");
         assert!(reused.reused_existing);
@@ -768,6 +796,24 @@ mod tests {
             "v3\n"
         );
         assert!(!reused.worktree_path.join("untracked.txt").exists());
+    }
+
+    #[test]
+    fn create_and_match_preserves_unpushed_commits_and_sync_checks_branch() {
+        let fx = Fixture::new("ahead");
+        fx.push_branch("feat/local", "v2\n");
+        let wt = create_or_sync_origin_worktree(&fx.main, "feat/local").unwrap().worktree_path;
+        git(&wt, &["commit", "--allow-empty", "-m", "local work"]);
+        let local_head = fx.worktree_head(&wt);
+        assert!(create_or_sync_origin_worktree(&fx.main, "feat/local").is_err());
+        assert_eq!(fx.worktree_head(&wt), local_head);
+
+        git(&wt, &["switch", "-c", "other"]);
+        std::fs::write(wt.join("notes"), "keep").unwrap();
+        assert!(sync_worktree_to_origin(&fx.main, &wt, "feat/local").is_err());
+        assert!(wt.join("notes").exists());
+        assert!(create_or_sync_origin_worktree(&fx.main, "feat/local").is_err());
+        assert_eq!(git(&fx.main, &["rev-parse", "feat/local"]), local_head);
     }
 
     #[test]

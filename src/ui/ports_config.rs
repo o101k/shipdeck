@@ -6,7 +6,7 @@ use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
 
 use crate::ports::{
-    KillPortError, KillPortOutcome, ListeningPort, WorkspacePortHint, kill_port,
+    KillPortError, KillPortOutcome, ListeningPort, WorkspacePortHint, kill_listener,
     list_listening_ports, match_workspace_label, open_localhost_port, parse_port,
 };
 
@@ -109,6 +109,13 @@ impl PortsConfigState {
 
     /// Spawns a background worker thread to kill the requested port without blocking the UI.
     pub fn start_kill_port(&mut self, ctx: &egui::Context, port: u16) {
+        self.start_kill_listener(ctx, port, None);
+    }
+
+    pub(crate) fn start_kill_listener(&mut self, ctx: &egui::Context, port: u16, pid: Option<u32>) {
+        if self.pending_rx.is_some() {
+            return;
+        }
         self.clear_validation_error(ctx);
         self.busy_port = Some(port);
 
@@ -117,7 +124,7 @@ impl PortsConfigState {
 
         let repaint_ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = kill_port(port);
+            let result = kill_listener(port, pid);
             let _ = tx.send((port, result));
             repaint_ctx.request_repaint();
         });
@@ -220,7 +227,7 @@ impl PortsConfigState {
 
 pub struct PortsConfigActions {
     pub back_to_home: bool,
-    pub kill_port: Option<u16>,
+    pub kill_port: Option<(u16, Option<u32>)>,
     pub toast: Option<(String, Color32)>,
 }
 
@@ -371,7 +378,7 @@ pub fn render_ports_config_with_workspaces(
                         match parse_port(&state.port_input) {
                             Ok(port) => {
                                 state.clear_validation_error(ui.ctx());
-                                actions.kill_port = Some(port);
+                                actions.kill_port = Some((port, None));
                             }
                             Err(err) => {
                                 state.set_validation_error(ui.ctx(), err);
@@ -805,7 +812,7 @@ fn render_listening_ports_card(
                                         )
                                         .clicked()
                                     {
-                                        actions.kill_port = Some(port);
+                                        actions.kill_port = Some((port, Some(pid)));
                                     }
 
                                     if ui
@@ -1000,7 +1007,7 @@ mod tests {
         struct TestState {
             ports: PortsConfigState,
             workspaces: Vec<WorkspacePortHint>,
-            last_kill_port: Option<u16>,
+            last_kill_port: Option<(u16, Option<u32>)>,
         }
 
         let listening_ports = (0..6u16)
@@ -1066,7 +1073,7 @@ mod tests {
 
         harness.get_by_label("Kill port 3000 (PID 1000)").click();
         harness.run();
-        assert_eq!(harness.state().last_kill_port, Some(3000));
+        assert_eq!(harness.state().last_kill_port, Some((3000, Some(1000))));
     }
 }
 

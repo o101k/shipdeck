@@ -325,7 +325,18 @@ impl ShipDeckApp {
         if self.update_monitor.is_enabled() {
             ctx.request_repaint_after(Duration::from_secs(5));
         }
-        self.request_repaint_for_next_snooze(ctx);
+        // eframe runs logic without painting while minimized or occluded.
+        // Keep inbox and snooze notifications alive even when no widgets run.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            self.poll_external_mission_changes(&tokens, None);
+            self.tick_snoozes(ctx, &tokens);
+            if self.dirty {
+                self.persist_now(&tokens, None);
+            }
+            ctx.request_repaint_after(Duration::from_secs(2));
+        } else {
+            self.request_repaint_for_next_snooze(ctx);
+        }
     }
 
     fn request_repaint_for_next_snooze(&self, ctx: &egui::Context) {
@@ -480,7 +491,7 @@ impl ShipDeckApp {
             target_tokens
         };
 
-        self.poll_external_mission_changes(&tokens);
+        self.poll_external_mission_changes(&tokens, self.viewed_report_task());
         if let Some(toast) = self.update_monitor.poll_if_due() {
             self.feedback.push_toast(toast, tokens.accent_mint);
         }
@@ -646,8 +657,8 @@ impl ShipDeckApp {
                                     if let Some((msg, col)) = p_actions.toast {
                                         self.feedback.push_toast(msg, col);
                                     }
-                                    if let Some(port) = p_actions.kill_port {
-                                        self.ports_state.start_kill_port(&ctx, port);
+                                    if let Some((port, pid)) = p_actions.kill_port {
+                                        self.ports_state.start_kill_listener(&ctx, port, pid);
                                     }
                                     if p_actions.back_to_home {
                                         self.active_app = ActiveApp::Home;
@@ -779,35 +790,6 @@ impl ShipDeckApp {
                                                 .is_some()
                                         {
                                             request_form_entry_focus(&ctx);
-                                        }
-                                        if let Some((
-                                            mission_id,
-                                            main_repo_root,
-                                            worktree_path,
-                                            branch,
-                                            dirty_count,
-                                        )) = w_actions.confirm_dirty_worktree_sync
-                                        {
-                                            let noun = if dirty_count == 1 { "file" } else { "files" };
-                                            let description = format!(
-                                                "This worktree has {dirty_count} uncommitted or untracked {noun}. Resetting to origin/{branch} will discard local changes in {}.",
-                                                worktree_path.display()
-                                            );
-                                            self.confirm_modal.open(
-                                                DeleteRequest::new(
-                                                    DeleteTarget::SyncDirtyWorktree {
-                                                        mission_id,
-                                                        main_repo_root,
-                                                        worktree_path,
-                                                        branch: branch.clone(),
-                                                    },
-                                                    "Discard uncommitted changes?",
-                                                    branch,
-                                                    description,
-                                                )
-                                                .with_cancel_label("Cancel")
-                                                .with_confirm_label("Reset to Origin"),
-                                            );
                                         }
                                         if let Some(playbook_id) = w_actions.edit_playbook {
                                             self.playbooks_state.selected_playbook_id =
@@ -971,7 +953,7 @@ impl ShipDeckApp {
                 self.find_in_page.mark_needs_scan();
                 ctx.request_repaint();
             }
-            self.persist_now(&tokens);
+            self.persist_now(&tokens, self.viewed_report_task());
         }
     }
 
@@ -1158,6 +1140,9 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
         step: WizardStep,
     ) -> WizardActions {
+        if step == WizardStep::Step3Copy && let Some(id) = self.selected_mission_id {
+            self.clear_unread_reports_for_mission(id);
+        }
         self.sync_step3_compiled_cache();
         render_wizard(
             ui,
@@ -1188,8 +1173,11 @@ impl ShipDeckApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let panes = self.layout.as_mut().unwrap().arrange(ui, tokens, available);
+                // Native file drops need not send a pointer press. Route the drop to
+                // the pane under the cursor before dispatching it to the selected task.
+                let dropping = self.accepts_task_drops() && ui.input(|i| !i.raw.dropped_files.is_empty());
                 let (pressed, pointer_active) = ui.input(|i| {
-                    let pressed = i.pointer.any_pressed();
+                    let pressed = i.pointer.any_pressed() || dropping;
                     (
                         pressed,
                         pressed || i.pointer.any_down() || i.pointer.any_released(),
@@ -1210,6 +1198,13 @@ impl ShipDeckApp {
                             r.layer_id == ui.layer_id() && rect.contains(r.rect.center())
                         })
                     {
+                        if dropping && self.selected_mission_id != Some(id) {
+                            ui.memory_mut(|memory| {
+                                if let Some(old) = memory.focused() {
+                                    memory.surrender_focus(old);
+                                }
+                            });
+                        }
                         self.focus_pane(id);
                         break;
                     }
@@ -1495,7 +1490,7 @@ impl ShipDeckApp {
         let Some(candidate) = self.update_monitor.available().cloned() else {
             return;
         };
-        self.persist_now(tokens);
+        self.persist_now(tokens, self.viewed_report_task());
         match spawn_update_and_restart(&candidate) {
             Ok(()) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1939,7 +1934,7 @@ impl ShipDeckApp {
                     );
                 }
             }
-            DeleteTarget::SyncDirtyWorktree {
+            DeleteTarget::SyncWorktree {
                 mission_id,
                 main_repo_root,
                 worktree_path,
@@ -3494,14 +3489,22 @@ impl ShipDeckApp {
         }
     }
 
-    fn poll_external_mission_changes(&mut self, tokens: &ThemeTokens) {
+    fn viewed_report_task(&self) -> Option<Uuid> {
+        self.selected_mission_id.filter(|_| self.is_on_step3())
+    }
+
+    fn poll_external_mission_changes(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         if self.dirty || self.last_disk_sync.elapsed() < Duration::from_millis(1500) {
             return;
         }
-        self.poll_external_mission_changes_now(tokens);
+        self.reload_external_missions(tokens, viewing_step3_id);
     }
 
     pub fn poll_external_mission_changes_now(&mut self, tokens: &ThemeTokens) {
+        self.reload_external_missions(tokens, self.viewed_report_task());
+    }
+
+    fn reload_external_missions(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         self.last_disk_sync = Instant::now();
 
         let before_report_ids: HashMap<Uuid, HashSet<Uuid>> = self
@@ -3510,11 +3513,6 @@ impl ShipDeckApp {
             .iter()
             .map(|m| (m.id, m.reports.iter().map(|r| r.id).collect()))
             .collect();
-        let viewing_step3_id = if self.is_on_step3() {
-            self.selected_mission_id
-        } else {
-            None
-        };
 
         let ingested_inbox = self.storage.ingest_report_inbox(&mut self.data.missions);
         if ingested_inbox > 0 {
@@ -3697,13 +3695,17 @@ impl ShipDeckApp {
         hints
     }
 
+    fn accepts_task_drops(&self) -> bool {
+        self.active_app == ActiveApp::Missions
+            && matches!(self.main_view, MainView::Wizard(_))
+            && !self.command_palette.is_open
+            && !self.confirm_modal.is_open()
+            && !self.new_pr_modal.is_open()
+            && !self.custom_snooze_modal.is_open()
+    }
+
     fn handle_drag_and_drop(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
-        if self.active_app != ActiveApp::Missions
-            || self.command_palette.is_open
-            || self.confirm_modal.is_open()
-            || self.new_pr_modal.is_open()
-            || self.custom_snooze_modal.is_open()
-        {
+        if !self.accepts_task_drops() {
             return;
         }
         let Some(m_id) = self.selected_mission_id else {
@@ -3852,7 +3854,7 @@ impl ShipDeckApp {
         let _ = clipboard::copy_to_clipboard(text);
     }
 
-    fn persist_now(&mut self, tokens: &ThemeTokens) {
+    fn persist_now(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         let dirty = DirtyStores::diff(&self.data, &self.last_persisted);
         if !dirty.any() {
             self.dirty = false;
@@ -3891,11 +3893,6 @@ impl ShipDeckApp {
                 .iter()
                 .map(|m| (m.id, m.reports.iter().map(|r| r.id).collect()))
                 .collect();
-            let viewing_step3_id = if self.is_on_step3() {
-                self.selected_mission_id
-            } else {
-                None
-            };
             let storage = &self.storage;
             let playbooks = &self.data.playbooks;
             let missions = &mut self.data.missions;
@@ -4337,6 +4334,45 @@ mod tests {
                 .unwrap()
                 .push((title.to_string(), body.to_string()));
         }
+    }
+
+    #[test]
+    fn minimized_window_delivers_and_persists_unread_reports_and_snooze_wakes_once() {
+        let tmp = TempDir::new("background_reports");
+        let storage = StorageManager::with_root(&tmp.0);
+        let mission = crate::model::Mission {
+            title: "Background task".into(),
+            snoozed_until: Some(jiff::Timestamp::UNIX_EPOCH),
+            ..Default::default()
+        };
+        let id = mission.id;
+        storage.save_missions(&[mission]).unwrap();
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ShipDeckApp::new(storage).with_desktop_notifier(Box::new(RecordingNotifier {
+            events: Arc::clone(&notifications),
+        }));
+        app.active_app = super::ActiveApp::Missions;
+        app.main_view = MainView::Wizard(WizardStep::Step3Copy);
+        app.last_disk_sync = Instant::now() - Duration::from_secs(3);
+        let inbox = app.storage.report_inbox_dir();
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(
+            inbox.join("done.toml"),
+            format!("mission_id = \"{id}\"\nagent = \"Codex\"\nverdict = \"complete\"\nsummary = \"Done\"\n"),
+        ).unwrap();
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().minimized = Some(true);
+        for _ in 0..2 {
+            let _ = ctx.run_logic(&input, |ctx| app.tick_background_focus(ctx));
+        }
+        let saved = app.storage.load_missions().unwrap();
+        assert_eq!(saved[0].reports.len(), 1);
+        assert!(saved[0].has_unread_reports);
+        assert!(saved[0].snoozed_until.is_none());
+        let events = notifications.lock().unwrap();
+        let titles: Vec<_> = events.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["Agent Report Ready", "Snooze Ended"]);
     }
 
     #[test]

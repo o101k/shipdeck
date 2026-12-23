@@ -25,7 +25,7 @@ use crate::storage::AppData;
 use crate::worktree::{
     WorktreeCheckoutOutcome, WorktreeHealth, create_new_branch_worktree,
     create_or_sync_origin_worktree, fetch_and_list_origin_branches, force_remove_worktree,
-    inspect_worktree_health, is_worktree_dirty, sync_worktree_to_origin,
+    inspect_worktree_health, sync_worktree_to_origin,
 };
 
 use super::confirm_modal::{DeleteRequest, DeleteTarget};
@@ -506,7 +506,7 @@ impl WizardState {
     }
 
     /// Starts a non-blocking hard sync of an existing linked worktree to `origin/<branch>`.
-    pub fn start_sync_origin_worktree(
+    pub fn start_sync_origin_worktree_confirmed(
         &mut self,
         ctx: &egui::Context,
         mission_id: Uuid,
@@ -536,18 +536,6 @@ impl WizardState {
             repaint_ctx.request_repaint();
         });
         true
-    }
-
-    /// Starts a non-blocking hard sync of a dirty linked worktree after explicit user confirmation.
-    pub fn start_sync_origin_worktree_confirmed(
-        &mut self,
-        ctx: &egui::Context,
-        mission_id: Uuid,
-        main_root: PathBuf,
-        worktree_path: PathBuf,
-        branch: String,
-    ) -> bool {
-        self.start_sync_origin_worktree(ctx, mission_id, main_root, worktree_path, branch)
     }
 
     /// Starts a non-blocking force-removal of a linked worktree.
@@ -1007,7 +995,6 @@ pub struct WizardActions {
     /// first (with `else if` for this field) to avoid creating two passes.
     pub create_fix_pass_from_report: Option<(Uuid, Uuid)>,
     pub create_fix_pass_from_report_selection: Option<(Uuid, Uuid, Vec<usize>)>,
-    pub confirm_dirty_worktree_sync: Option<(Uuid, PathBuf, PathBuf, String, usize)>,
     pub request_delete: Option<DeleteRequest>,
 }
 
@@ -1031,7 +1018,6 @@ impl WizardActions {
             edit_playbook: None,
             create_fix_pass_from_report: None,
             create_fix_pass_from_report_selection: None,
-            confirm_dirty_worktree_sync: None,
             request_delete: None,
         }
     }
@@ -2932,31 +2918,25 @@ fn render_local_repo_attachment_section(
                                             .clicked()
                                             && let Some(main_root) = main_root.as_deref()
                                         {
-                                            let dirty_count = is_worktree_dirty(&wt_path)
-                                                .ok()
-                                                .or_else(|| {
-                                                    state
-                                                        .cached_worktree_health(&wt_path)
-                                                        .map(|h| h.dirty_count)
-                                                })
-                                                .unwrap_or(0);
-                                            if dirty_count > 0 {
-                                                actions.confirm_dirty_worktree_sync = Some((
-                                                    mission.id,
-                                                    main_root.to_path_buf(),
-                                                    wt_path,
+                                            // A clean status can still hide unpushed commits.
+                                            let description = format!(
+                                                "Resetting {} to origin/{branch} will discard local commits, uncommitted changes and untracked files.",
+                                                wt_path.display()
+                                            );
+                                            actions.request_delete = Some(
+                                                DeleteRequest::new(
+                                                    DeleteTarget::SyncWorktree {
+                                                        mission_id: mission.id,
+                                                        main_repo_root: main_root.to_path_buf(),
+                                                        worktree_path: wt_path,
+                                                        branch: branch.clone(),
+                                                    },
+                                                    "Reset worktree to origin?",
                                                     branch,
-                                                    dirty_count,
-                                                ));
-                                            } else {
-                                                state.start_sync_origin_worktree(
-                                                    ui.ctx(),
-                                                    mission.id,
-                                                    main_root.to_path_buf(),
-                                                    wt_path,
-                                                    branch,
-                                                );
-                                            }
+                                                    description,
+                                                )
+                                                .with_confirm_label("Reset to Origin"),
+                                            );
                                         }
                                     }
                                     let new_branch_open = state.wt_new_branch_open;
@@ -3668,7 +3648,7 @@ fn render_origin_worktree_panel(
             ui.set_min_width(ui.available_width());
             ui.label(
                 RichText::new(
-                    "Checkout an origin branch into a local worktree that hard-matches the remote.",
+                    "Check out an origin branch or fast-forward a clean worktree.",
                 )
                 .size(11.0)
                 .color(tokens.text_muted),
@@ -3735,7 +3715,7 @@ fn render_origin_worktree_panel(
                         .padding(egui::vec2(9.0, 3.0))
                         .accessible_label("Create worktree and match origin"),
                     )
-                    .on_hover_text("Create (or reuse) the worktree and hard-reset it to origin")
+                    .on_hover_text("Create or fast-forward a clean worktree to origin")
                     .clicked()
                 {
                     create_clicked = true;

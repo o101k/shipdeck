@@ -61,6 +61,15 @@ pub fn parse_port(input: &str) -> Result<u16, String> {
 
 /// Finds and terminates process(es) currently listening on the given local TCP port.
 pub fn kill_port(port: u16) -> Result<KillPortOutcome, KillPortError> {
+    kill_listener(port, None)
+}
+
+/// A row action is limited to the displayed PID, even if the scan is stale
+/// or several processes share the same port.
+pub(crate) fn kill_listener(
+    port: u16,
+    expected_pid: Option<u32>,
+) -> Result<KillPortOutcome, KillPortError> {
     if port == 0 {
         return Err(KillPortError::InvalidPort(
             "Enter a valid port number between 1 and 65535.".to_string(),
@@ -68,12 +77,7 @@ pub fn kill_port(port: u16) -> Result<KillPortOutcome, KillPortError> {
     }
 
     let pids = find_listening_pids(port)?;
-    let self_pid = std::process::id();
-    let target_pids: Vec<u32> = pids.into_iter().filter(|&pid| pid != self_pid).collect();
-
-    if target_pids.is_empty() {
-        return Err(KillPortError::NoProcessFound(port));
-    }
+    let target_pids = select_listener_pids(port, pids, expected_pid)?;
 
     let mut killed = Vec::new();
     let mut errors = Vec::new();
@@ -113,6 +117,24 @@ pub fn kill_port(port: u16) -> Result<KillPortOutcome, KillPortError> {
         killed_pids: killed,
         message,
     })
+}
+
+fn select_listener_pids(
+    port: u16,
+    mut pids: Vec<u32>,
+    expected_pid: Option<u32>,
+) -> Result<Vec<u32>, KillPortError> {
+    let self_pid = std::process::id();
+    pids.retain(|&pid| pid != 0 && pid != self_pid && expected_pid.is_none_or(|id| pid == id));
+    if !pids.is_empty() {
+        Ok(pids)
+    } else if let Some(pid) = expected_pid {
+        Err(KillPortError::CommandFailed(format!(
+            "Cannot stop PID {pid} on port {port}. Refresh the listener list."
+        )))
+    } else {
+        Err(KillPortError::NoProcessFound(port))
+    }
 }
 
 /// Parses newline/whitespace-separated PIDs emitted by `lsof -nP -t -iTCP:<port> -sTCP:LISTEN`.
@@ -764,6 +786,21 @@ pub fn open_localhost_port(port: u16) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_row_never_targets_peers_or_replacement_processes() {
+        let this = std::process::id();
+        let selected = this + 1;
+        let peer = this + 2;
+        let listeners = vec![0, this, selected, peer];
+        assert_eq!(
+            select_listener_pids(3000, listeners.clone(), Some(selected)),
+            Ok(vec![selected])
+        );
+        assert!(select_listener_pids(3000, vec![peer], Some(selected)).is_err());
+        assert!(select_listener_pids(3000, listeners.clone(), Some(this)).is_err());
+        assert_eq!(select_listener_pids(3000, listeners, None), Ok(vec![selected, peer]));
+    }
 
     #[test]
     fn parse_lsof_listening_ports_handles_ipv4_ipv6_escaped_names_and_dedup() {

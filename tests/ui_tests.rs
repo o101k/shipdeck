@@ -1629,6 +1629,18 @@ fn worktree_menus_include_copy_worktree_path_option() {
     );
     harness.run();
 
+    // Status is unavailable for this synthetic checkout. Never assume it's clean.
+    let sync = "Sync selected worktree to its origin branch";
+    harness.get_by_label(sync).scroll_to_me();
+    harness.run_steps(2);
+    harness.get_by_label(sync).click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Reset to Origin").is_some());
+    assert!(!harness.state().wizard_state.is_wt_mutating());
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(3);
+    assert!(!harness.state().wizard_state.is_wt_mutating());
+
     // Linked worktree "..." menu exposes Copy worktree path + Delete worktree.
     harness
         .get_by_label("Worktree actions for feature/demo")
@@ -3026,28 +3038,65 @@ fn desktop_notifier_fires_on_report_inbox_and_snooze_wake_and_clears_unread_on_v
     assert!(!viewed.has_unread_reports);
 }
 
+#[derive(Debug)]
+struct TestDroppedFile(PathBuf);
+
+impl egui::DroppedFile for TestDroppedFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn file_drop_targets_the_hovered_split_pane_and_ignores_management_views() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first = data.missions[0].id;
+    data.settings.selected_mission_id = Some(first);
+    let mut second = data.missions[0].clone();
+    second.id = Uuid::new_v4();
+    second.title = "Beta".into();
+    data.missions.push(second);
+    let path = temp.0.join("example.rs");
+    fs::write(&path, "fn main() {}").unwrap();
+    let file = std::sync::Arc::new(TestDroppedFile(path));
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    h.get_by_label("Task actions: Beta").click();
+    h.run();
+    h.get_by_label("Open in split").click();
+    h.run();
+    assert_ne!(h.state().selected_mission_id, Some(first));
+
+    let target = h.get_by_label("Requirements & Checks").rect().center();
+    h.event(egui::Event::PointerMoved(target));
+    h.input_mut().dropped_files.push(file);
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    assert_eq!(h.state().data.missions[0].reference_files.len(), 1);
+    assert!(h.state().data.missions[1].reference_files.is_empty());
+
+    h.state_mut().main_view = MainView::Repos;
+    h.input_mut().dropped_files.push(std::sync::Arc::new(TestDroppedFile(temp.0.clone())));
+    h.run();
+    assert!(h.state().data.missions.iter().all(|m| m.attached_repo_path.is_none()));
+}
+
 #[test]
 fn drag_and_drop_attaches_directory_starting_file_and_png_reference() {
-    use std::path::Path;
     use std::sync::Arc;
-
-    #[derive(Debug)]
-    struct TestDroppedFile(PathBuf);
-
-    impl egui::DroppedFile for TestDroppedFile {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            fs::read(&self.0).map_err(|e| e.to_string())
-        }
-    }
 
     let temp = TempDir::new();
     let repo_dir = temp.0.join("dropped_repo");
     let src_dir = repo_dir.join("src");
     fs::create_dir_all(&src_dir).expect("create repo src dir");
+    // Bound discovery to the fixture even if the host temp directory is inside a checkout.
+    fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    fs::write(repo_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let rs_file = src_dir.join("main.rs");
     fs::write(&rs_file, "fn main() {}\n").expect("write repo file");
 
