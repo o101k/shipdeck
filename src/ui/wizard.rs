@@ -1191,6 +1191,7 @@ pub fn render_wizard(
                 tokens,
                 &mut data.settings.open_targets,
                 &mut data.settings.last_open_target_id,
+                step3_lock_reason,
                 ctx,
                 state,
                 &mut actions,
@@ -1262,7 +1263,6 @@ pub fn render_wizard(
                         m_idx,
                         output_tab,
                         compiled,
-                        launch_ctx.as_ref(),
                         state,
                         &mut actions,
                     );
@@ -1472,7 +1472,7 @@ fn render_stepper_bar(
                                 format!("Opening '{}' in {busy}…", lctx.worktree_label())
                             } else {
                                 format!(
-                                    "Open '{}' in T3 Code, Herdr, or a custom app",
+                                    "Open '{}' in an app, optionally copying the prompt first",
                                     lctx.worktree_label()
                                 )
                             };
@@ -1584,12 +1584,53 @@ fn render_stepper_bar(
         });
 }
 
+fn open_target_row(ui: &mut Ui, tokens: &ThemeTokens, target: &OpenTarget) -> egui::Response {
+    let accent = match target.kind {
+        OpenTargetKind::T3Code => tokens.accent_primary,
+        OpenTargetKind::Herdr => tokens.accent_mint,
+        OpenTargetKind::ClaudeDesktop => tokens.accent_amber,
+        OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,
+    };
+    let subtitle = target.subtitle();
+    interactive_card_labelled_by(
+        ui,
+        tokens,
+        InteractiveCardStyle::new(accent)
+            .corner_radius(7)
+            .inner_margin(Margin::symmetric(8, 6))
+            .idle_fill(Color32::TRANSPARENT)
+            .idle_border(Color32::TRANSPARENT),
+        |ui| {
+            let lbl_id = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(&target.label)
+                            .size(12.5)
+                            .family(super::theme::semibold_family())
+                            .color(tokens.text_primary),
+                    )
+                    .truncate()
+                    .selectable(false),
+                )
+                .id;
+            ui.add(
+                egui::Label::new(RichText::new(&subtitle).size(10.5).color(tokens.text_muted))
+                    .truncate()
+                    .selectable(false),
+            );
+            lbl_id
+        },
+    )
+    .on_hover_text(&target.label)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_open_in_menu(
     ctx: &egui::Context,
     tokens: &ThemeTokens,
     open_targets: &mut Vec<OpenTarget>,
     last_open_target_id: &mut Option<String>,
+    copy_lock_reason: Option<&str>,
     launch_ctx: &WorktreeLaunchContext,
     state: &mut WizardState,
     actions: &mut WizardActions,
@@ -1599,7 +1640,7 @@ fn render_open_in_menu(
         return;
     }
 
-    let menu_width = if state.open_in_manage_open { 324.0 } else { 276.0 };
+    let menu_width = if state.open_in_manage_open { 324.0 } else { 316.0 };
     let screen = ctx.content_rect();
     let anchor = state
         .open_in_menu_anchor
@@ -1700,54 +1741,37 @@ fn render_open_in_menu(
                             );
                         } else {
                             for (idx, target) in available_targets.iter().enumerate() {
-                                let accent = match target.kind {
-                                    OpenTargetKind::T3Code => tokens.accent_primary,
-                                    OpenTargetKind::Herdr => tokens.accent_mint,
-                                    OpenTargetKind::ClaudeDesktop => tokens.accent_amber,
-                                    OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,
-                                };
-                                let subtitle = target.subtitle();
-                                let row_resp = ui
-                                    .add_enabled_ui(!is_launching, |ui| {
-                                        interactive_card_labelled_by(
-                                            ui,
-                                            tokens,
-                                            InteractiveCardStyle::new(accent)
+                                ui.add_enabled_ui(!is_launching, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let width = inner_w - 100.0 - ui.spacing().item_spacing.x;
+                                        let row = ui.allocate_ui_with_layout(
+                                            egui::vec2(width, 46.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| open_target_row(ui, tokens, target),
+                                        );
+                                        if row.inner.clicked() {
+                                            chosen_target = Some(target.clone());
+                                        }
+                                        let copy = ui.add_enabled(
+                                            copy_lock_reason.is_none(),
+                                            StyledButton::new(tokens, "Copy & Open", ButtonTone::Secondary)
+                                                .font_size(11.5)
                                                 .corner_radius(7)
-                                                .inner_margin(Margin::symmetric(8, 6))
-                                                .idle_fill(Color32::TRANSPARENT)
-                                                .idle_border(Color32::TRANSPARENT),
-                                            |ui| {
-                                                let lbl_id = ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            RichText::new(&target.label)
-                                                                .size(12.5)
-                                                                .family(
-                                                                    super::theme::semibold_family(),
-                                                                )
-                                                                .color(tokens.text_primary),
-                                                        )
-                                                        .selectable(false),
-                                                    )
-                                                    .id;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&subtitle)
-                                                            .size(10.5)
-                                                            .color(tokens.text_muted),
-                                                    )
-                                                    .truncate()
-                                                    .selectable(false),
-                                                );
-                                                lbl_id
-                                            },
-                                        )
-                                    })
-                                    .inner;
-                                if row_resp.clicked() {
-                                    chosen_target = Some(target.clone());
-                                }
+                                                .min_size(egui::vec2(100.0, 28.0))
+                                                .accessible_label(format!("Copy prompt and open in {}", target.label)),
+                                        );
+                                        if copy.clicked() {
+                                            actions.copy_and_open_target = Some((
+                                                target.clone(), launch_ctx.clone(), copy.rect.center(),
+                                            ));
+                                        }
+                                        if let Some(reason) = copy_lock_reason {
+                                            copy.on_disabled_hover_text(reason);
+                                        } else {
+                                            copy.on_hover_text(format!("Copy prompt and open '{}' in {}", launch_ctx.worktree_label(), target.label));
+                                        }
+                                    });
+                                });
                                 if idx + 1 < available_targets.len() {
                                     ui.add_space(2.0);
                                 }
@@ -1944,6 +1968,11 @@ fn render_open_in_menu(
                     }
                 });
         });
+
+    if actions.copy_and_open_target.is_some() {
+        state.close_open_in_menu();
+        return;
+    }
 
     if let Some(target) = chosen_target {
         state.close_open_in_menu();
@@ -4259,11 +4288,9 @@ fn render_step3_copy(
     m_idx: usize,
     output_tab: &mut OutputTab,
     compiled: Option<&CompiledMission>,
-    launch_ctx: Option<&WorktreeLaunchContext>,
     state: &mut WizardState,
     actions: &mut WizardActions,
 ) {
-    let preferred_launcher = launch_ctx.and_then(|_| state.preferred_open_target(&data.settings));
     let mission_playbook = data.missions[m_idx].resolve_playbook(&data.playbooks);
     let is_fast = data.missions[m_idx].is_fast_mode();
     let resolved_repo_name = data.missions[m_idx]
@@ -4517,42 +4544,6 @@ fn render_step3_copy(
             );
             if cta_resp.clicked() {
                 actions.copy_prompt_and_write = Some(cta_resp.rect.center());
-            }
-
-            if let (Some(lctx), Some(target)) = (launch_ctx, preferred_launcher) {
-                ui.add_space(6.0);
-                let target_label = if target.label.trim().is_empty() {
-                    "App"
-                } else {
-                    target.label.trim()
-                };
-                let copy_open_label = format!(
-                    "Copy & Open in {target_label}  (Shift+{})",
-                    shortcut_label("O")
-                );
-                let is_launching = state.is_open_in_launching();
-                let copy_open_resp = ui
-                    .add_enabled(
-                        !is_launching,
-                        StyledButton::new(
-                            tokens,
-                            copy_open_label,
-                            ButtonTone::SoftAccent(tokens.accent_mint),
-                        )
-                        .font_size(13.0)
-                        .strong()
-                        .corner_radius(9)
-                        .min_size(egui::vec2(ui.available_width(), 36.0)),
-                    )
-                    .on_hover_text(format!(
-                        "Copy prompt and open '{}' in {target_label}",
-                        lctx.worktree_label()
-                    ));
-                if copy_open_resp.clicked() {
-                    actions.open_target_selected = Some(target.id.clone());
-                    actions.copy_and_open_target =
-                        Some((target, lctx.clone(), copy_open_resp.rect.center()));
-                }
             }
 
             ui.add_space(8.0);

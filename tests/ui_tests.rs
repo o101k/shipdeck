@@ -3208,3 +3208,51 @@ fn long_starting_file_stays_removable_at_minimum_window_width() {
     harness.run();
     assert_eq!(harness.state().data.missions[0].reference_files, ["src/main.rs"]);
 }
+
+#[test]
+fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
+    use shipdeck::model::{OpenTarget, OpenTargetKind};
+
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].attached_repo_path = Some(temp.0.clone());
+    data.missions[0].branch = "feature/demo".into();
+    data.missions[0].extra_checks.push("Verify the launcher".into());
+    data.settings.open_targets = ["First editor", "Other editor"]
+        .into_iter()
+        .map(|name| OpenTarget {
+            id: name.into(),
+            label: name.into(),
+            kind: OpenTargetKind::CustomCommand {
+                program: "git".into(),
+                args: vec!["--version".into()],
+            },
+            enabled: true,
+        })
+        .collect();
+    let view = MainView::Wizard(WizardStep::Step3Copy);
+    let mut plain = harness_with_data(&temp, data.clone(), view);
+    plain.run();
+    plain.get_by_label("Open feature/demo in external app").click();
+    plain.run_steps(3);
+    plain.get_by_role_and_label(egui::accesskit::Role::Button, "First editor").click();
+    plain.run_steps(3);
+    assert_eq!(plain.state().data.settings.last_open_target_id.as_deref(), Some("First editor"));
+    assert!(plain.state().data.missions[0].last_copied_prompt_hash.is_none());
+    drop(plain);
+
+    data.settings.last_open_target_id = Some("First editor".into());
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    assert!(h.query_by_label_contains("Copy & Open in").is_none());
+    h.get_by_label("Open feature/demo in external app").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Copy prompt and open in First editor").is_some());
+    h.get_by_label("Copy prompt and open in Other editor").click();
+    h.run_steps(3);
+    assert!(!h.state().wizard_state.is_open_in_menu_open());
+    assert_eq!(h.state().data.settings.last_open_target_id.as_deref(), Some("Other editor"));
+    let task = &h.state().data.missions[0];
+    assert!(task.last_copied_prompt_hash.is_some());
+    assert!(task.last_mission_file.as_ref().unwrap().is_file());
+}
