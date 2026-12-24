@@ -1588,7 +1588,7 @@ fn render_stepper_bar(
 
 fn open_target_row(ui: &mut Ui, tokens: &ThemeTokens, target: &OpenTarget) -> egui::Response {
     let accent = match target.kind {
-        OpenTargetKind::T3Code => tokens.accent_primary,
+        OpenTargetKind::T3Code | OpenTargetKind::Orca => tokens.accent_primary,
         OpenTargetKind::Herdr => tokens.accent_mint,
         OpenTargetKind::ClaudeDesktop => tokens.accent_amber,
         OpenTargetKind::CustomCommand { .. } => tokens.accent_sky,

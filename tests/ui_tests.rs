@@ -3270,6 +3270,80 @@ fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
     assert!(task.last_mission_file.as_ref().unwrap().is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn orca_menu_opens_only_the_selected_checkout_and_copies_on_request() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Isolate launcher discovery from other tests and any real Orca installation.
+    let temp = TempDir::new();
+    if std::env::var_os("SHIPDECK_ORCA_TEST_CHILD").is_none() {
+        let launcher = temp.0.join("private launcher");
+        fs::write(
+            &launcher,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$RECORD\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "orca_menu_opens_only_the_selected_checkout_and_copies_on_request",
+            ])
+            .env("SHIPDECK_ORCA_TEST_CHILD", "1")
+            .env("ORCA_CLI_COMMAND", launcher)
+            .env("RECORD", temp.0.join("args"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let record = PathBuf::from(std::env::var_os("RECORD").unwrap());
+    for copy in [false, true] {
+        let checkout = temp.0.join(format!("linked worktree & $demo {copy}"));
+        fs::create_dir(&checkout).unwrap();
+        let mut data = fixture();
+        data.missions[0].attached_repo_path = Some(temp.0.clone());
+        data.missions[0].worktree_path = Some(checkout.clone());
+        data.missions[0].branch = "feature/demo".into();
+        data.missions[0].extra_checks.push("Verify the launcher".into());
+        let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+        h.run();
+        h.get_by_label("Open feature/demo in external app").click();
+        h.run_steps(3);
+        if copy {
+            h.get_by_label("Copy prompt and open in Orca").click();
+        } else {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Orca")
+                .click();
+        }
+        let mut copied = false;
+        for _ in 0..4 {
+            h.step();
+            copied |= h.output().platform_output.commands.iter().any(|cmd| {
+                matches!(cmd, egui::OutputCommand::CopyText(text) if text.contains("Test mission") && text.contains("linked worktree"))
+            });
+        }
+        assert_eq!(copied, copy);
+        assert_eq!(
+            h.state().data.settings.last_open_target_id.as_deref(),
+            Some("orca")
+        );
+        let expected = format!(
+            "open\n--new-window\n--worktree\npath:{}\n",
+            checkout.display()
+        );
+        for _ in 0..200 {
+            if fs::read_to_string(&record).ok().as_ref() == Some(&expected) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(&record).unwrap(), expected);
+    }
+}
+
 #[test]
 fn cli_report_click_restores_exact_report_in_existing_split() {
     use shipdeck::notify::{DesktopNotifier, Destination};
