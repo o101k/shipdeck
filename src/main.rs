@@ -105,10 +105,15 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    #[cfg(target_os = "macos")]
+    let _notification_delegate = shipdeck::notify::macos::install();
+
     eframe::run_native(
         "ShipDeck",
         native_options,
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            shipdeck::notify::macos::attach(cc.egui_ctx.clone());
             let menu_bar = shipdeck::menu_bar::create_platform_menu_bar(cc.egui_ctx.clone());
             let notifier = shipdeck::notify::create_platform_notifier();
             Ok(Box::new(
