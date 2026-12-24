@@ -985,7 +985,7 @@ impl Default for AgentReport {
 pub enum OpenTargetKind {
     /// Opens the target checkout as a new empty thread in the running T3 Code desktop app (`t3 app <path>`).
     T3Code,
-    /// Opens an existing workspace in a new Orca window.
+    /// Selects an existing local Git worktree in Orca.
     Orca,
     /// Opens the target checkout inside its parent repository space in the Herdr desktop app
     /// (creating the parent space first if it is not open yet).
@@ -1028,7 +1028,7 @@ impl Default for OpenTarget {
 impl OpenTarget {
     pub fn subtitle(&self) -> String {
         match &self.kind {
-            OpenTargetKind::Orca => "Workspace in a new Orca window".to_string(),
+            OpenTargetKind::Orca => "Select worktree in Orca".to_string(),
             OpenTargetKind::T3Code => "New thread in T3 Code app".to_string(),
             OpenTargetKind::Herdr => "Worktree in Herdr repo space".to_string(),
             OpenTargetKind::ClaudeDesktop => "New chat in Claude Desktop".to_string(),

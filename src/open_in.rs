@@ -6,6 +6,8 @@
 //! `{{worktree_path}}`, `{{repo_root}}`, `{{branch}}`, `{{title}}`, and `{{repo_name}}`
 //! placeholders.
 
+mod orca;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -132,7 +134,7 @@ pub struct LaunchOutcome {
 /// returns `true` since the executable path is only known at launch time.
 pub fn is_open_target_available(target: &OpenTarget) -> bool {
     match &target.kind {
-        OpenTargetKind::Orca => orca_launcher().is_some(),
+        OpenTargetKind::Orca => orca::launcher().is_some(),
         OpenTargetKind::T3Code => t3_command().is_some(),
         OpenTargetKind::Herdr => resolve_herdr_app_binary().is_some(),
         OpenTargetKind::ClaudeDesktop => is_claude_desktop_available(),
@@ -170,7 +172,7 @@ pub fn launch_open_target(
     };
 
     match &target.kind {
-        OpenTargetKind::Orca => launch_orca(&label, ctx),
+        OpenTargetKind::Orca => orca::launch(&label, ctx),
         OpenTargetKind::T3Code => launch_t3_code(&label, ctx),
         OpenTargetKind::Herdr => launch_herdr(&label, ctx),
         OpenTargetKind::ClaudeDesktop => launch_claude_desktop(&label, ctx),
@@ -365,98 +367,6 @@ fn t3_bundle_command(executable: PathBuf) -> Option<Command> {
         .env("ELECTRON_RUN_AS_NODE", "1")
         .arg(archive.join("apps/server/dist/bin.mjs"));
     Some(command)
-}
-
-// Orca supplies ORCA_CLI_COMMAND to its own terminals. Elsewhere look for the
-// installed CLI or the same private launcher the desktop app uses.
-fn orca_launcher() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("ORCA_CLI_COMMAND")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && is_executable(p))
-    {
-        return Some(path);
-    }
-
-    // On Linux, bare "orca" is GNOME's screen reader.
-    let name = if cfg!(target_os = "linux") {
-        "orca-ide"
-    } else if cfg!(windows) {
-        "orca.exe"
-    } else {
-        "orca"
-    };
-    if let Some(path) = resolve_cli_binary(name).filter(|p| is_executable(p)) {
-        return Some(path);
-    }
-    orca_desktop_launcher()
-}
-
-#[cfg(target_os = "linux")]
-fn orca_desktop_launcher() -> Option<PathBuf> {
-    let profile = std::env::var_os("ORCA_USER_DATA_PATH")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| directories::BaseDirs::new().map(|d| d.config_dir().join("orca")));
-    profile
-        .into_iter()
-        .map(|dir| dir.join("linux-orca-cli-shim/orca"))
-        .chain(
-            ["/opt/Orca", "/opt/orca-ide", "/opt/orca"]
-                .map(|dir| Path::new(dir).join("resources/bin/orca-ide")),
-        )
-        .find(|p| is_executable(p))
-}
-
-#[cfg(windows)]
-fn orca_desktop_launcher() -> Option<PathBuf> {
-    directories::BaseDirs::new()
-        .map(|d| {
-            d.data_local_dir()
-                .join("Programs/orca/resources/bin/orca.exe")
-        })
-        .filter(|p| is_executable(p))
-}
-
-#[cfg(target_os = "macos")]
-fn orca_desktop_launcher() -> Option<PathBuf> {
-    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
-    use objc2_foundation::NSString;
-
-    let id = NSString::from_str("com.stablyai.orca");
-    let launcher = |bundle: PathBuf| {
-        let path = bundle.join("Contents/Resources/bin/orca");
-        is_executable(&path).then_some(path)
-    };
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(&id)
-        .iter()
-        .find_map(|app| launcher(app.bundleURL()?.to_file_path()?))
-        .or_else(|| {
-            let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&id)?;
-            launcher(url.to_file_path()?)
-        })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn orca_desktop_launcher() -> Option<PathBuf> {
-    None
-}
-
-fn launch_orca(label: &str, ctx: &WorktreeLaunchContext) -> Result<LaunchOutcome, String> {
-    let launcher = orca_launcher().ok_or("Could not find the Orca CLI or desktop launcher.")?;
-    // Plain 'open' takes no target. Explicitly select a worktree rather than
-    // letting Orca interpret the checkout as a project name.
-    let mut selector = std::ffi::OsString::from("path:");
-    selector.push(&ctx.target_path);
-    run_command(
-        Command::new(launcher)
-            .args(["open", "--new-window", "--worktree"])
-            .arg(selector),
-    )
-    .map_err(|err| format!("Orca failed to open {}: {err}", ctx.worktree_label()))?;
-    Ok(LaunchOutcome {
-        target_label: label.to_string(),
-        message: format!("Opened {} in {label}", ctx.worktree_label()),
-    })
 }
 
 fn run_t3_app(mut command: Command, path: &Path) -> Result<String, String> {
