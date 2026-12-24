@@ -69,7 +69,7 @@ impl FocusMenuTarget {
     }
 }
 
-fn activate_shipdeck_windows(mtm: MainThreadMarker) {
+pub(crate) fn activate_shipdeck_windows(mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
     app.unhide(None);
     let _ = NSRunningApplication::currentApplication()

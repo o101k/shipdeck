@@ -1,5 +1,5 @@
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 
 /// Current Focus Sprint state synchronized to the OS menu bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

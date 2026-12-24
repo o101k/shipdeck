@@ -3269,3 +3269,95 @@ fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
     assert!(task.last_copied_prompt_hash.is_some());
     assert!(task.last_mission_file.as_ref().unwrap().is_file());
 }
+
+#[test]
+fn cli_report_click_restores_exact_report_in_existing_split() {
+    use shipdeck::notify::{DesktopNotifier, Destination};
+    use std::sync::mpsc;
+
+    struct Notifications(mpsc::Sender<Destination>, mpsc::Receiver<Destination>);
+    impl DesktopNotifier for Notifications {
+        fn notify(&self, _: &str, _: &str) {}
+        fn notify_to(&self, _: &str, _: &str, destination: Destination) {
+            self.0.send(destination).unwrap();
+        }
+        fn next_click(&mut self) -> Option<Destination> {
+            self.1.try_recv().ok()
+        }
+    }
+
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first = data.missions[0].id;
+    data.settings.selected_mission_id = Some(first);
+    data.missions.push(Mission {
+        title: "Beta".into(),
+        ..data.missions[0].clone()
+    });
+    data.missions[1].id = Uuid::new_v4();
+    let second = data.missions[1].id;
+    let storage = StorageManager::with_root(&temp.0);
+    storage.save_all(&data).unwrap();
+    let (sent, alerts) = mpsc::channel();
+    let (click, clicks) = mpsc::channel();
+    let mut app =
+        ShipDeckApp::new(storage).with_desktop_notifier(Box::new(Notifications(sent, clicks)));
+    app.active_app = ActiveApp::Missions;
+    app.main_view = MainView::Wizard(WizardStep::Step2Checks);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .build_ui_state(
+            |ui, app| {
+                app.tick_background_focus(ui.ctx());
+                app.render_in_ui(ui);
+            },
+            app,
+        );
+    h.run();
+    h.get_by_label("Task actions: Beta").click();
+    h.run();
+    h.get_by_label("Open in split").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    h.state_mut().wizard_state.checks.draft = "Keep me".into();
+
+    let mut destinations = Vec::new();
+    for summary in ["Earlier result", "Later result"] {
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_shipdeck"))
+            .arg("--data-dir")
+            .arg(&temp.0)
+            .args([
+                "report",
+                "--task",
+                &first.to_string(),
+                "--agent",
+                "Codex",
+                "--verdict",
+                "complete",
+                "--summary",
+                summary,
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        h.state_mut()
+            .poll_external_mission_changes_now(&shipdeck::ui::theme::ThemeTokens::dark());
+        let target = alerts.try_recv().unwrap();
+        let report = h.state().data.missions[0].reports.last().unwrap();
+        assert_eq!(target, Destination::Report(first, report.id));
+        destinations.push(target);
+    }
+    click.send(destinations[0]).unwrap();
+    h.step();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    assert_eq!(h.state().main_view, MainView::Wizard(WizardStep::Step3Copy));
+    assert!(!h.state().data.missions[0].has_unread_reports);
+    assert!(h.state().wizard_state.scroll_to_report.is_none());
+    assert!(h.query_by_label("Earlier result").is_some());
+    click.send(Destination::Task(second)).unwrap();
+    h.step();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second));
+    assert_eq!(h.state().wizard_state.checks.draft, "Keep me");
+}

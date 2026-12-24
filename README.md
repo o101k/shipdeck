@@ -57,6 +57,12 @@ open /Applications/ShipDeck.app
 
 When you rebuild later with `./scripts/bundle-macos.sh`, a running ShipDeck app detects the new build/version and shows an **Update** button in the top bar (and Command Palette) to replace `/Applications/ShipDeck.app` and restart.
 
+### macOS notifications
+
+Open **ShipDeck.app** to receive alerts with the ShipDeck icon. The first report, snooze wake or completed focus sprint requests permission. Change your choice in **System Settings → Notifications → ShipDeck**. The standalone executable (including `cargo run`) skips macOS alerts because it lacks the app bundle identity.
+
+Keep ShipDeck running to detect new reports and expired snoozes, even while minimized. Click a report alert to open the matching pass and scroll to that report. A snooze alert opens the latest awake pass. Clicking a previously delivered alert after quitting can reopen the app. A normal relaunch uses the default data directory, so alerts for a custom `--data-dir` need that workspace open.
+
 ## Keyboard Shortcuts
 
 | Action | macOS | Linux / Windows |

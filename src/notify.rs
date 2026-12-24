@@ -1,8 +1,50 @@
 //! Native desktop notifications with a no-op implementation for headless tests.
 
+use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    App,
+    Task(Uuid),
+    Report(Uuid, Uuid),
+}
+
+#[cfg(any(test, target_os = "macos"))]
+impl Destination {
+    // The OS persists the request identifier across process restarts.
+    fn identifier(self) -> String {
+        match self {
+            Self::App => format!("app:{}", Uuid::new_v4()),
+            Self::Task(id) => format!("task:{id}:{}", Uuid::new_v4()),
+            Self::Report(id, report) => format!("report:{id}:{report}"),
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let (kind, ids) = value.split_once(':')?;
+        let (first, second) = ids.split_once(':').unwrap_or((ids, ""));
+        let id = Uuid::parse_str(first).ok()?;
+        match kind {
+            "app" if ids == first => Some(Self::App),
+            "task" => Uuid::parse_str(second).ok().map(|_| Self::Task(id)),
+            "report" => Some(Self::Report(id, Uuid::parse_str(second).ok()?)),
+            _ => None,
+        }
+    }
+}
+
 /// Platform abstraction for delivering transient OS desktop notifications.
 pub trait DesktopNotifier: Send {
     fn notify(&self, title: &str, body: &str);
+    fn notify_to(&self, title: &str, body: &str, _destination: Destination) {
+        self.notify(title, body);
+    }
+    fn next_click(&mut self) -> Option<Destination> {
+        None
+    }
 }
 
 /// No-op notifier used in headless tests and unsupported platforms.
@@ -19,20 +61,19 @@ pub struct PlatformDesktopNotifier;
 
 impl DesktopNotifier for PlatformDesktopNotifier {
     fn notify(&self, title: &str, body: &str) {
+        self.notify_to(title, body, Destination::App);
+    }
+
+    fn next_click(&mut self) -> Option<Destination> {
         #[cfg(target_os = "macos")]
-        {
-            let script = format_macos_osascript(title, body);
-            let _ = std::thread::Builder::new()
-                .name("shipdeck-notify".into())
-                .spawn(move || {
-                    let _ = std::process::Command::new("osascript")
-                        .args(["-e", &script])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
-                });
-        }
+        return macos::next_click();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    fn notify_to(&self, title: &str, body: &str, _destination: Destination) {
+        #[cfg(target_os = "macos")]
+        macos::post(title, body, _destination);
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             let title = sanitize_single_line(title);
@@ -82,25 +123,53 @@ fn sanitize_single_line(input: &str) -> String {
     out.trim().to_string()
 }
 
-/// Escapes a sanitized single-line string for inclusion inside AppleScript double quotes.
-fn escape_applescript_string(input: &str) -> String {
-    let sanitized = sanitize_single_line(input);
-    let mut out = String::with_capacity(sanitized.len());
-    for ch in sanitized.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            c => out.push(c),
-        }
-    }
-    out
+pub(crate) struct ReportNotice {
+    pub mission: Uuid,
+    report: Uuid,
+    body: String,
 }
 
-/// Formats a macOS `osascript` notification command with safely escaped title and body.
-pub fn format_macos_osascript(title: &str, body: &str) -> String {
-    let escaped_title = escape_applescript_string(title);
-    let escaped_body = escape_applescript_string(body);
-    format!("display notification \"{escaped_body}\" with title \"{escaped_title}\"")
+impl ReportNotice {
+    pub fn new(
+        mission: &crate::model::Mission,
+        title: String,
+        report: &crate::model::AgentReport,
+    ) -> Self {
+        let verdict = report.verdict.label();
+        #[cfg(target_os = "macos")]
+        let body = format!(
+            "{verdict} · Pass {} · {} — {}",
+            mission.effective_pass_number(),
+            concise(&report.agent, 24),
+            concise(&title, 75)
+        );
+        #[cfg(not(target_os = "macos"))]
+        let body = format!("{title} — {verdict}");
+        Self {
+            mission: mission.id,
+            report: report.id,
+            body,
+        }
+    }
+
+    pub fn send(self, notifier: &dyn DesktopNotifier) {
+        notifier.notify_to(
+            "Agent Report Ready",
+            &self.body,
+            Destination::Report(self.mission, self.report),
+        );
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn concise(input: &str, limit: usize) -> String {
+    let line = sanitize_single_line(input);
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -108,40 +177,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_macos_osascript_basic() {
-        assert_eq!(
-            format_macos_osascript("ShipDeck", "Report received for Auth fix"),
-            "display notification \"Report received for Auth fix\" with title \"ShipDeck\""
-        );
-    }
-
-    #[test]
-    fn format_macos_osascript_escapes_quotes_and_backslashes() {
-        assert_eq!(
-            format_macos_osascript(r#"Ship"Deck\1"#, r#"Say "hello" \ C:\temp\file"#),
-            r#"display notification "Say \"hello\" \\ C:\\temp\\file" with title "Ship\"Deck\\1""#
-        );
-    }
-
-    #[test]
-    fn format_macos_osascript_strips_newlines_and_control_chars() {
-        let script = format_macos_osascript(
-            "ShipDeck\x00\x07\nAlert",
-            "Line 1\r\nLine 2\t\x1b[31mDone\n",
-        );
-        assert!(!script.contains('\n'));
-        assert!(!script.contains('\r'));
-        assert!(!script.contains('\t'));
-        assert!(!script.chars().any(char::is_control));
-        assert_eq!(
-            script,
-            "display notification \"Line 1 Line 2 [31mDone\" with title \"ShipDeck Alert\""
-        );
-    }
-
-    #[test]
-    fn noop_notifier_is_safe_in_tests() {
-        let notifier = NoopDesktopNotifier;
-        notifier.notify("Title", "Body");
+    fn request_ids_survive_relaunch() {
+        let id = Uuid::new_v4();
+        for target in [
+            Destination::App,
+            Destination::Task(id),
+            Destination::Report(id, Uuid::new_v4()),
+        ] {
+            assert_eq!(Destination::parse(&target.identifier()), Some(target));
+        }
+        assert_eq!(Destination::parse(&format!("report:{id}:bad")), None);
+        assert_eq!(Destination::parse("other"), None);
+        assert_eq!(concise("🚀\nTask\x00", 3), "🚀 T…");
     }
 }

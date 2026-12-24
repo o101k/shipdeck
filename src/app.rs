@@ -14,7 +14,7 @@ use crate::model::{
     OutputTab, RepoProfile, ReportFinding, ReportVerdict, ThemeMode, is_mission_group_done_in,
     is_mission_group_snoozed_at,
 };
-use crate::notify::{DesktopNotifier, NoopDesktopNotifier};
+use crate::notify::{DesktopNotifier, Destination, NoopDesktopNotifier, ReportNotice};
 use crate::open_in::WorktreeLaunchContext;
 use crate::ports::WorkspacePortHint;
 use crate::presets::focus_chips_catalog;
@@ -310,8 +310,53 @@ impl ShipDeckApp {
         }
     }
 
+    fn open_notification(&mut self, ctx: &egui::Context, destination: Destination) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let (id, report) = match destination {
+            Destination::App => return,
+            Destination::Task(id) => (id, None),
+            Destination::Report(id, report) => (id, Some(report)),
+        };
+        let Some(mission) = self.data.missions.iter().find(|m| m.id == id) else {
+            self.feedback
+                .push_toast("Task no longer available", self.current_tokens.accent_amber);
+            return;
+        };
+        let step = if report.is_some() {
+            WizardStep::Step3Copy
+        } else {
+            self.resolve_step_for_mission(mission)
+        };
+        let found = report.filter(|id| mission.reports.iter().any(|r| r.id == *id));
+        if report != found {
+            self.feedback.push_toast(
+                "Report no longer available",
+                self.current_tokens.accent_amber,
+            );
+        }
+        // Otherwise task_panes can immediately switch back to the focused editor.
+        ctx.memory_mut(|memory| {
+            if let Some(old) = memory.focused() {
+                memory.surrender_focus(old);
+            }
+        });
+        self.save_current_mission_step();
+        self.active_app = ActiveApp::Missions;
+        self.set_selected_mission(Some(id));
+        self.sync_sidebar_filter_for_mission(id);
+        self.return_wizard_step = None;
+        self.set_wizard_step(step);
+        self.wizard_state.scroll_to_report = found.map(|r| (id, r));
+        ctx.request_repaint();
+    }
+
     pub fn tick_background_focus(&mut self, ctx: &egui::Context) {
         let tokens = self.current_tokens;
+        while let Some(destination) = self.desktop_notifier.next_click() {
+            self.open_notification(ctx, destination);
+        }
         self.drain_menu_bar_commands(ctx, &tokens);
         self.tick_sprint_timer(ctx, &tokens);
         self.sync_focus_menu_bar();
@@ -2845,18 +2890,28 @@ impl ShipDeckApp {
                 mission.snoozed_until = None;
                 let group_key = mission.group_key();
                 if seen_woken_groups.insert(group_key) {
-                    woken_groups.push(group_members[&group_key][0]);
+                    woken_groups.push(group_key);
                 }
                 self.dirty = true;
             }
         }
 
-        for first_idx in woken_groups {
-            let label = self.data.missions[first_idx].display_label(&self.data.playbooks, "Task");
+        for key in woken_groups {
+            let members = &group_members[&key];
+            let label = self.data.missions[members[0]].display_label(&self.data.playbooks, "Task");
+            let latest = members
+                .iter()
+                .map(|&idx| &self.data.missions[idx])
+                .filter(|m| m.snoozed_until.is_none())
+                .max_by_key(|m| m.effective_pass_number())
+                .expect("at least one pass woke");
             self.feedback
                 .push_toast(format!("Woke \"{label}\""), tokens.accent_mint);
-            self.desktop_notifier
-                .notify("Snooze Ended", &format!("\"{label}\" is ready to resume."));
+            self.desktop_notifier.notify_to(
+                "Snooze Ended",
+                &format!("\"{label}\" is ready to resume."),
+                Destination::Task(latest.id),
+            );
         }
         self.request_repaint_for_next_snooze(ctx);
     }
@@ -3516,7 +3571,7 @@ impl ShipDeckApp {
 
         let ingested_inbox = self.storage.ingest_report_inbox(&mut self.data.missions);
         if ingested_inbox > 0 {
-            let mut notifications: Vec<(String, ReportVerdict)> = Vec::new();
+            let mut notifications: Vec<ReportNotice> = Vec::new();
             for m in &mut self.data.missions {
                 let prev = before_report_ids.get(&m.id);
                 let latest_new = m
@@ -3528,17 +3583,15 @@ impl ShipDeckApp {
                     if viewing_step3_id != Some(m.id) {
                         m.has_unread_reports = true;
                     }
-                    notifications.push((
+                    notifications.push(ReportNotice::new(
+                        m,
                         m.display_label(&self.data.playbooks, "Task"),
-                        new_report.verdict,
+                        new_report,
                     ));
                 }
             }
-            for (title, verdict) in notifications {
-                self.desktop_notifier.notify(
-                    "Agent Report Ready",
-                    &format!("{title} — {}", verdict.label()),
-                );
+            for notice in notifications {
+                notice.send(self.desktop_notifier.as_ref());
             }
             self.dirty = true;
             self.feedback.push_toast(
@@ -3560,7 +3613,7 @@ impl ShipDeckApp {
 
         let mut new_report_title: Option<String> = None;
         let mut newly_done_title: Option<String> = None;
-        let mut gained_reports: Vec<(Uuid, String, ReportVerdict)> = Vec::new();
+        let mut gained_reports: Vec<ReportNotice> = Vec::new();
         for nm in &new_missions {
             if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
                 let label = || nm.display_label(&self.data.playbooks, "Task");
@@ -3575,7 +3628,7 @@ impl ShipDeckApp {
                     if new_report_title.is_none() {
                         new_report_title = Some(title.clone());
                     }
-                    gained_reports.push((nm.id, title, new_report.verdict));
+                    gained_reports.push(ReportNotice::new(nm, title, new_report));
                 }
                 if is_mission_group_done_in(&new_missions, nm.group_key())
                     && !is_mission_group_done_in(&self.data.missions, old.group_key())
@@ -3588,7 +3641,8 @@ impl ShipDeckApp {
 
         self.last_persisted.missions = new_missions.clone();
         let mut unread_changed = false;
-        for (mission_id, title, verdict) in gained_reports {
+        for notice in gained_reports {
+            let mission_id = notice.mission;
             if viewing_step3_id != Some(mission_id)
                 && let Some(m) = new_missions.iter_mut().find(|m| m.id == mission_id)
                 && !m.has_unread_reports
@@ -3596,10 +3650,7 @@ impl ShipDeckApp {
                 m.has_unread_reports = true;
                 unread_changed = true;
             }
-            self.desktop_notifier.notify(
-                "Agent Report Ready",
-                &format!("{title} — {}", verdict.label()),
-            );
+            notice.send(self.desktop_notifier.as_ref());
         }
         self.data.missions = new_missions;
         if unread_changed {
@@ -3899,7 +3950,7 @@ impl ShipDeckApp {
             let save_res = storage.with_missions_lock(|| {
                 let merged_reports = storage.merge_external_mission_reports(missions)
                     + storage.ingest_report_inbox(missions);
-                let mut notifications: Vec<(String, ReportVerdict)> = Vec::new();
+                let mut notifications: Vec<ReportNotice> = Vec::new();
                 if merged_reports > 0 {
                     for m in missions.iter_mut() {
                         let prev = before_report_ids.get(&m.id);
@@ -3912,9 +3963,10 @@ impl ShipDeckApp {
                             if viewing_step3_id != Some(m.id) {
                                 m.has_unread_reports = true;
                             }
-                            notifications.push((
+                            notifications.push(ReportNotice::new(
+                                m,
                                 m.display_label(playbooks, "Task"),
-                                new_report.verdict,
+                                new_report,
                             ));
                         }
                     }
@@ -3930,11 +3982,8 @@ impl ShipDeckApp {
                         file_mtime(&self.storage.missions_index_path());
                     // Saving may have merged external reports into the missions.
                     self.cached_step3_compiled = None;
-                    for (title, verdict) in notifications {
-                        self.desktop_notifier.notify(
-                            "Agent Report Ready",
-                            &format!("{title} — {}", verdict.label()),
-                        );
+                    for notice in notifications {
+                        notice.send(self.desktop_notifier.as_ref());
                     }
                     if merged_reports > 0 {
                         self.feedback.push_toast(
@@ -4338,6 +4387,17 @@ mod tests {
 
     #[test]
     fn minimized_window_delivers_and_persists_unread_reports_and_snooze_wakes_once() {
+        use crate::notify::{DesktopNotifier, Destination};
+
+        #[derive(Default)]
+        struct Clicks(VecDeque<Destination>);
+        impl DesktopNotifier for Clicks {
+            fn notify(&self, _: &str, _: &str) {}
+            fn next_click(&mut self) -> Option<Destination> {
+                self.0.pop_front()
+            }
+        }
+
         let tmp = TempDir::new("background_reports");
         let storage = StorageManager::with_root(&tmp.0);
         let mission = crate::model::Mission {
@@ -4348,9 +4408,10 @@ mod tests {
         let id = mission.id;
         storage.save_missions(&[mission]).unwrap();
         let notifications = Arc::new(Mutex::new(Vec::new()));
-        let mut app = ShipDeckApp::new(storage).with_desktop_notifier(Box::new(RecordingNotifier {
-            events: Arc::clone(&notifications),
-        }));
+        let mut app =
+            ShipDeckApp::new(storage).with_desktop_notifier(Box::new(RecordingNotifier {
+                events: Arc::clone(&notifications),
+            }));
         app.active_app = super::ActiveApp::Missions;
         app.main_view = MainView::Wizard(WizardStep::Step3Copy);
         app.last_disk_sync = Instant::now() - Duration::from_secs(3);
@@ -4362,7 +4423,11 @@ mod tests {
         ).unwrap();
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
-        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().minimized = Some(true);
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .minimized = Some(true);
         for _ in 0..2 {
             let _ = ctx.run_logic(&input, |ctx| app.tick_background_focus(ctx));
         }
@@ -4373,6 +4438,22 @@ mod tests {
         let events = notifications.lock().unwrap();
         let titles: Vec<_> = events.iter().map(|(title, _)| title.as_str()).collect();
         assert_eq!(titles, ["Agent Report Ready", "Snooze Ended"]);
+        drop(events);
+
+        // Deliver a queued response to a freshly constructed app before its first paint.
+        let report = saved[0].reports[0].id;
+        let mut reopened = ShipDeckApp::new(StorageManager::with_root(&tmp.0))
+            .with_desktop_notifier(Box::new(Clicks(VecDeque::from([Destination::Report(
+                id, report,
+            )]))));
+        reopened.active_app = super::ActiveApp::PortsConfig;
+        let output = ctx.run_logic(&input, |ctx| reopened.tick_background_focus(ctx));
+        let commands = &output.viewport_commands[&egui::ViewportId::ROOT];
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+        assert!(reopened.is_on_step3());
+        assert_eq!(reopened.wizard_state.scroll_to_report, Some((id, report)));
+        assert!(!reopened.data.missions[0].has_unread_reports);
     }
 
     #[test]

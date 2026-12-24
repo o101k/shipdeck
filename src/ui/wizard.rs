@@ -160,6 +160,7 @@ pub struct WizardState {
     pub draft_finding_location: String,
     pub draft_finding_details: String,
     pub draft_report_findings: Vec<ReportFinding>,
+    pub scroll_to_report: Option<(Uuid, Uuid)>,
     pub report_selected_findings: HashMap<Uuid, BTreeSet<usize>>,
     pub verification: super::verification::VerificationEditor,
     pub attached_repo_path_buf: String,
@@ -221,6 +222,7 @@ impl Default for WizardState {
             draft_finding_location: String::new(),
             draft_finding_details: String::new(),
             draft_report_findings: Vec::new(),
+            scroll_to_report: None,
             report_selected_findings: HashMap::new(),
             verification: Default::default(),
             attached_repo_path_buf: String::new(),
@@ -5669,10 +5671,23 @@ fn render_agent_reports_card(
         });
         ui.add_space(10.0);
 
+        // A short outline disambiguates reports when scrolling is clamped at the bottom.
+        let highlight = ui.make_persistent_id(("opened_report", mission_id));
+        let now = ui.input(|i| i.time);
         for (idx, report) in reports.iter().rev().enumerate() {
             if idx > 0 {
                 ui.add_space(8.0);
             }
+            if state.scroll_to_report == Some((mission_id, report.id)) {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+                state.scroll_to_report = None;
+                ui.data_mut(|data| data.insert_temp(highlight, (report.id, now + 3.0)));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
+            }
+            let highlighted = ui.data(|data| {
+                data.get_temp::<(Uuid, f64)>(highlight)
+                    .is_some_and(|(id, until)| id == report.id && now < until)
+            });
             let verdict_color = match report.verdict {
                 ReportVerdict::Approve => tokens.accent_mint,
                 ReportVerdict::RequestChanges => tokens.accent_amber,
@@ -5702,7 +5717,11 @@ fn render_agent_reports_card(
 
             Frame::new()
                 .fill(tokens.bg_surface_elevated)
-                .stroke(Stroke::new(1.0, tokens.border_subtle))
+                .stroke(if highlighted {
+                    Stroke::new(2.0, tokens.accent_sky)
+                } else {
+                    Stroke::new(1.0, tokens.border_subtle)
+                })
                 .corner_radius(CornerRadius::same(9))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
