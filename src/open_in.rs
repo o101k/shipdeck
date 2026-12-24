@@ -132,7 +132,7 @@ pub struct LaunchOutcome {
 /// returns `true` since the executable path is only known at launch time.
 pub fn is_open_target_available(target: &OpenTarget) -> bool {
     match &target.kind {
-        OpenTargetKind::T3Code => resolve_cli_binary("t3").is_some(),
+        OpenTargetKind::T3Code => t3_command().is_some(),
         OpenTargetKind::Herdr => resolve_herdr_app_binary().is_some(),
         OpenTargetKind::ClaudeDesktop => is_claude_desktop_available(),
         OpenTargetKind::CustomCommand { program, .. } => {
@@ -280,15 +280,103 @@ pub fn build_custom_command_spec(
     Ok((expanded_program, expanded_args))
 }
 
+// Keep the menu and both launch actions on the same resolution path.
+fn t3_command() -> Option<Command> {
+    if let Some(bin) = resolve_cli_binary("t3").filter(|path| is_executable(path)) {
+        return Some(Command::new(bin));
+    }
+
+    // Packaged T3 writes its own launcher even without an optional link on PATH.
+    #[cfg(unix)]
+    if let Some(home) = std::env::var("T3CODE_HOME")
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_absolute())
+        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join(".t3")))
+        && let Some(command) = t3_shim(&home)
+    {
+        return Some(command);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+        use objc2_foundation::{NSBundle, NSString};
+
+        // The product name changes across releases (Alpha, Beta, ...).
+        let id = NSString::from_str("com.t3tools.t3code");
+        let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        t3_desktop_command(
+            running
+                .iter()
+                .filter_map(|app| app.executableURL()?.to_file_path()),
+            || {
+                let url =
+                    NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&id)?;
+                NSBundle::bundleWithURL(&url)?
+                    .executableURL()?
+                    .to_file_path()
+            },
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+#[cfg(unix)]
+fn t3_shim(home: &Path) -> Option<Command> {
+    let bin = home.join("bin/t3");
+    is_executable(&bin).then(|| Command::new(bin))
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn t3_desktop_command(
+    mut running: impl Iterator<Item = PathBuf>,
+    installed: impl FnOnce() -> Option<PathBuf>,
+) -> Option<Command> {
+    running
+        .find_map(t3_bundle_command)
+        .or_else(|| installed().and_then(t3_bundle_command))
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn t3_bundle_command(executable: PathBuf) -> Option<Command> {
+    // Mirror T3's DesktopCliShim. Opening a folder with Finder doesn't create a thread.
+    let archive = executable.parent()?.parent()?.join("Resources/app.asar");
+    if !is_executable(&executable) || !archive.is_file() {
+        return None;
+    }
+    let mut command = Command::new(executable);
+    command
+        .env("ELECTRON_RUN_AS_NODE", "1")
+        .arg(archive.join("apps/server/dist/bin.mjs"));
+    Some(command)
+}
+
+fn run_t3_app(mut command: Command, path: &Path) -> Result<String, String> {
+    run_command(command.arg("app").arg(path))
+}
+
 fn launch_t3_code(label: &str, ctx: &WorktreeLaunchContext) -> Result<LaunchOutcome, String> {
-    let bin = resolve_cli_binary("t3").ok_or_else(|| {
-        "Could not find the 't3' CLI on PATH (or ~/.local/bin). Install the T3 Code CLI first."
-            .to_string()
+    let command = t3_command().ok_or_else(|| {
+        "Could not find T3 Code. Start the desktop app or install the 't3' CLI.".to_string()
     })?;
 
     // `t3 app <path>` registers the directory if needed, focuses the running T3 Code
     // desktop app, and opens a fresh empty thread scoped to that path without sending a message.
-    run_cli_command(&bin, &[OsStr::new("app"), ctx.target_path.as_os_str()]).map_err(|err| {
+    run_t3_app(command, &ctx.target_path).map_err(|err| {
         format!(
             "T3 Code failed to open {} (is the T3 Code desktop app running?): {err}",
             ctx.worktree_label()
@@ -702,11 +790,16 @@ fn launch_custom_command(
 }
 
 fn run_cli_command(bin: &Path, args: &[&OsStr]) -> Result<String, String> {
-    let output = Command::new(bin)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("Failed to run '{}': {err}", bin.display()))?;
+    run_command(Command::new(bin).args(args))
+}
+
+fn run_command(command: &mut Command) -> Result<String, String> {
+    let output = command.stdin(Stdio::null()).output().map_err(|err| {
+        format!(
+            "Failed to run '{}': {err}",
+            Path::new(command.get_program()).display()
+        )
+    })?;
 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -961,6 +1054,67 @@ mod tests {
         let serialized = toml::to_string(&updated).expect("serialize settings");
         let reloaded: AppSettings = toml::from_str(&serialized).expect("reload settings");
         assert_eq!(reloaded.open_targets, updated.open_targets);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t3_desktop_launcher_preserves_worktree_and_prefers_running_bundle() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let home = root.join(".t3");
+        let shim = home.join("bin/t3");
+        fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        assert!(t3_shim(&home).is_none());
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let command = t3_shim(&home).unwrap();
+        assert_eq!(command.get_program(), shim);
+        assert_eq!(
+            run_t3_app(command, Path::new("/work/a b")).unwrap(),
+            "app\n/work/a b\n"
+        );
+
+        let bundle = |location: &str| {
+            let contents = root.join(location).join("Contents");
+            let exe = contents.join("MacOS/T3 Code (Beta)");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(
+                &exe,
+                r#"#!/bin/sh
+printf '%s\n' "$ELECTRON_RUN_AS_NODE" "$@"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(t3_bundle_command(exe.clone()).is_none());
+            fs::create_dir_all(contents.join("Resources")).unwrap();
+            fs::write(contents.join("Resources/app.asar"), []).unwrap();
+            exe
+        };
+        let installed = bundle("Applications/T3 Code (Beta).app");
+        let running = bundle("Downloads/Renamed.app");
+        assert!(t3_desktop_command(std::iter::empty(), || None).is_none());
+        let fallback = t3_desktop_command([root.join("missing")].into_iter(), || {
+            Some(installed.clone())
+        })
+        .unwrap();
+        assert_eq!(fallback.get_program(), installed);
+        let command =
+            t3_desktop_command([running.clone()].into_iter(), || panic!("already running"))
+                .unwrap();
+        assert_eq!(command.get_program(), running);
+        let output = run_t3_app(command, Path::new("/work/a b")).unwrap();
+        let archive = root.join("Downloads/Renamed.app/Contents/Resources/app.asar");
+        assert_eq!(
+            output,
+            format!(
+                "1\n{}/apps/server/dist/bin.mjs\napp\n/work/a b\n",
+                archive.display()
+            )
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
