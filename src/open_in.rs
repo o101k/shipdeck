@@ -1,10 +1,12 @@
 //! Generic "Open worktree in…" launchers.
 //!
-//! Supports built-in integrations for the **T3 Code** desktop app (`t3 app <path>`),
+//! Supports built-in integrations for **Orca**, the **T3 Code** desktop app (`t3 app <path>`),
 //! **Herdr** desktop app (`herdr-app ls` / `herdr-app do space.new`), and **Claude Desktop**
 //! (`claude://code/new?folder=<path>`), plus arbitrary user-configured command templates with
 //! `{{worktree_path}}`, `{{repo_root}}`, `{{branch}}`, `{{title}}`, and `{{repo_name}}`
 //! placeholders.
+
+mod orca;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -132,6 +134,7 @@ pub struct LaunchOutcome {
 /// returns `true` since the executable path is only known at launch time.
 pub fn is_open_target_available(target: &OpenTarget) -> bool {
     match &target.kind {
+        OpenTargetKind::Orca => orca::launcher().is_some(),
         OpenTargetKind::T3Code => t3_command().is_some(),
         OpenTargetKind::Herdr => resolve_herdr_app_binary().is_some(),
         OpenTargetKind::ClaudeDesktop => is_claude_desktop_available(),
@@ -169,6 +172,7 @@ pub fn launch_open_target(
     };
 
     match &target.kind {
+        OpenTargetKind::Orca => orca::launch(&label, ctx),
         OpenTargetKind::T3Code => launch_t3_code(&label, ctx),
         OpenTargetKind::Herdr => launch_herdr(&label, ctx),
         OpenTargetKind::ClaudeDesktop => launch_claude_desktop(&label, ctx),
@@ -1008,10 +1012,10 @@ mod tests {
     fn app_settings_open_targets_round_trip_and_default_backfill() {
         use crate::model::{AppSettings, OpenTarget, OpenTargetKind};
 
-        // Older settings.toml without `open_targets` should backfill T3 Code, Herdr, and Claude Desktop defaults.
+        // Older settings.toml without `open_targets` should backfill all built-ins.
         let legacy_toml = "auto_copy_on_dispatch = true\n";
         let loaded: AppSettings = toml::from_str(legacy_toml).expect("parse legacy settings");
-        assert_eq!(loaded.open_targets.len(), 3);
+        assert_eq!(loaded.open_targets.len(), 4);
         assert_eq!(loaded.open_targets[0].kind, OpenTargetKind::T3Code);
         assert_eq!(loaded.open_targets[1].kind, OpenTargetKind::Herdr);
         assert_eq!(loaded.open_targets[2].kind, OpenTargetKind::ClaudeDesktop);
@@ -1035,10 +1039,12 @@ mod tests {
             ..AppSettings::default()
         };
         partial.ensure_builtin_open_targets();
-        assert_eq!(partial.open_targets.len(), 3);
+        assert_eq!(partial.open_targets.len(), 4);
         assert!(!partial.open_targets[0].enabled);
         assert_eq!(partial.open_targets[2].kind, OpenTargetKind::ClaudeDesktop);
         assert!(partial.open_targets[2].enabled);
+        assert_eq!(partial.open_targets[3].kind, OpenTargetKind::Orca);
+        assert!(partial.open_targets[3].enabled);
 
         // Adding a custom launcher round-trips cleanly through TOML.
         let mut updated = loaded;

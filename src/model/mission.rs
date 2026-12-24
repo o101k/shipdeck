@@ -985,6 +985,8 @@ impl Default for AgentReport {
 pub enum OpenTargetKind {
     /// Opens the target checkout as a new empty thread in the running T3 Code desktop app (`t3 app <path>`).
     T3Code,
+    /// Selects an existing local Git worktree in Orca.
+    Orca,
     /// Opens the target checkout inside its parent repository space in the Herdr desktop app
     /// (creating the parent space first if it is not open yet).
     Herdr,
@@ -1026,6 +1028,7 @@ impl Default for OpenTarget {
 impl OpenTarget {
     pub fn subtitle(&self) -> String {
         match &self.kind {
+            OpenTargetKind::Orca => "Select worktree in Orca".to_string(),
             OpenTargetKind::T3Code => "New thread in T3 Code app".to_string(),
             OpenTargetKind::Herdr => "Worktree in Herdr repo space".to_string(),
             OpenTargetKind::ClaudeDesktop => "New chat in Claude Desktop".to_string(),
@@ -1047,7 +1050,10 @@ impl OpenTarget {
     pub fn is_builtin(&self) -> bool {
         matches!(
             self.kind,
-            OpenTargetKind::T3Code | OpenTargetKind::Herdr | OpenTargetKind::ClaudeDesktop
+            OpenTargetKind::Orca
+                | OpenTargetKind::T3Code
+                | OpenTargetKind::Herdr
+                | OpenTargetKind::ClaudeDesktop
         )
     }
 }
@@ -1070,6 +1076,12 @@ pub fn default_open_targets() -> Vec<OpenTarget> {
             id: "claude-desktop".to_string(),
             label: "Claude Desktop".to_string(),
             kind: OpenTargetKind::ClaudeDesktop,
+            enabled: true,
+        },
+        OpenTarget {
+            id: "orca".to_string(),
+            label: "Orca".to_string(),
+            kind: OpenTargetKind::Orca,
             enabled: true,
         },
     ]

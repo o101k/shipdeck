@@ -3270,6 +3270,153 @@ fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
     assert!(task.last_mission_file.as_ref().unwrap().is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn orca_menu_opens_only_the_selected_checkout_and_copies_on_request() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Isolate launcher discovery from other tests and any real Orca installation.
+    let temp = TempDir::new();
+    if std::env::var_os("SHIPDECK_ORCA_TEST_CHILD").is_none() {
+        let launcher = temp.0.join("private launcher");
+        let root = temp.0.canonicalize().unwrap();
+        let repo = root.join("main project");
+        let checkout = root.join("linked worktree & $demo");
+        fs::create_dir(&repo).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["commit", "--allow-empty", "-qm", "fixture"],
+            vec![
+                "worktree",
+                "add",
+                "-qb",
+                "feature/demo",
+                checkout.to_str().unwrap(),
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args([
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.org",
+                        "-c",
+                        "commit.gpgSign=false",
+                        "-c",
+                        "core.hooksPath=/dev/null"
+                    ])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(&launcher, r#"#!/bin/sh
+set -eu
+printf '%s\n' "$@" >> "$RECORD"
+repo="{\"id\":\"r\",\"path\":\"$ROOT/main project\",\"kind\":\"git\"}"
+wt="r::$ROOT/linked worktree & \$demo"
+case "$1 ${2-}" in
+  "status --json")
+    result='{"app":{"running":false}}'
+    if test -f "$ROOT/live"; then result='{"app":{"desktopWindowStatus":"available"}}'; fi ;;
+  "open --json") touch "$ROOT/live"; result='{"runtime":{"state":"graph_not_ready"}}' ;;
+  "repo list")
+    rows="{\"id\":\"remote\",\"executionHostId\":\"ssh:other\",\"path\":\"$ROOT/main project\"}"
+    if test -f "$ROOT/registered"; then rows="$rows,$repo"; fi
+    result="{\"repos\":[$rows]}" ;;
+  "repo add") touch "$ROOT/registered"; result="{\"repo\":$repo}" ;;
+  "worktree show")
+    identity='{"key":"wt2:local:demo","executionHostId":"local"}'
+    result="{\"worktree\":{\"id\":\"$wt\",\"path\":\"${wt#r::}\",\"hostId\":\"local\",\"repoId\":\"r\",\"identity\":$identity}}" ;;
+  "worktree activate") result="{\"worktreeId\":\"$wt\",\"hostWindow\":\"requested\"}" ;;
+  "window list")
+    result="{\"windows\":[{\"windowKey\":\"existing\",\"live\":true}],\"ownerByWorkspace\":{\"local|$wt\":\"existing\"}}" ;;
+  "window focus") result='{"focused":true}' ;;
+  *) exit 1 ;;
+esac
+printf '{"result":%s}\n' "$result"
+"#).unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "orca_menu_opens_only_the_selected_checkout_and_copies_on_request",
+            ])
+            .env("SHIPDECK_ORCA_TEST_CHILD", "1")
+            .env("ORCA_CLI_COMMAND", launcher)
+            .env("ROOT", &root)
+            .env("RECORD", root.join("args"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let record = PathBuf::from(std::env::var_os("RECORD").unwrap());
+    let root = record.parent().unwrap();
+    let checkout = root.join("linked worktree & $demo");
+    let repo = root.join("main project");
+    let mut expected = String::new();
+    for copy in [false, true] {
+        let mut data = fixture();
+        data.missions[0].attached_repo_path = Some(repo.clone());
+        data.missions[0].worktree_path = Some(checkout.clone());
+        data.missions[0].branch = "feature/demo".into();
+        data.missions[0]
+            .extra_checks
+            .push("Verify the launcher".into());
+        let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+        h.run();
+        h.get_by_label("Open feature/demo in external app").click();
+        h.run_steps(3);
+        if copy {
+            h.get_by_label("Copy prompt and open in Orca").click();
+        } else {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Orca")
+                .click();
+        }
+        let mut copied = false;
+        for _ in 0..4 {
+            h.step();
+            copied |= h.output().platform_output.commands.iter().any(|cmd| {
+                matches!(cmd, egui::OutputCommand::CopyText(text) if text.contains("Test mission") && text.contains("linked worktree"))
+            });
+        }
+        assert_eq!(copied, copy);
+        assert_eq!(
+            h.state().data.settings.last_open_target_id.as_deref(),
+            Some("orca")
+        );
+        let local = "--json\n--environment\nlocal\n";
+        expected.push_str(&format!("status\n{local}"));
+        if !copy {
+            expected.push_str(&format!("open\n{local}status\n{local}"));
+        }
+        expected.push_str(&format!("repo\nlist\n{local}"));
+        if !copy {
+            expected.push_str(&format!(
+                "repo\nadd\n--kind\ngit\n--path\n{}\n{local}",
+                repo.display()
+            ));
+        }
+        expected.push_str(&format!(
+            "worktree\nshow\n--worktree\nid:r::{}\n{local}worktree\nactivate\n--worktree\nidentity:wt2:local:demo\n{local}",
+            checkout.display()
+        ));
+        expected.push_str("window\nlist\n--json\nwindow\nfocus\nexisting\n--json\n");
+        for _ in 0..500 {
+            if fs::read_to_string(&record).ok().as_ref() == Some(&expected) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(&record).unwrap(), expected);
+    }
+}
+
 #[test]
 fn cli_report_click_restores_exact_report_in_existing_split() {
     use shipdeck::notify::{DesktopNotifier, Destination};
