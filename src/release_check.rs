@@ -1,27 +1,36 @@
-//! GitHub releases are links only. Local builds use the separate restart monitor.
+//! Check release metadata only. Downloading requires an explicit user action.
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, SystemTime};
 
 use semver::Version;
 use serde::Deserialize;
 
+use crate::release_install::Asset;
 use crate::updater::{CURRENT_GIT_SHA, CURRENT_VERSION};
 
 const LATEST: &str = "https://api.github.com/repos/o101k/shipdeck/releases/latest";
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-type CheckResult = Result<Option<String>, &'static str>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Release {
+    pub tag: String,
+    pub asset: Option<Asset>,
+}
+
+type CheckResult = Result<Option<Release>, &'static str>;
 
 fn parse_release(bytes: &[u8], current: &str, base: &str, sha: &str) -> CheckResult {
     #[derive(Deserialize)]
-    struct Release {
+    struct Response {
         tag_name: String,
         draft: bool,
         prerelease: bool,
         target_commitish: Option<String>,
+        #[serde(default)]
+        assets: Vec<Asset>,
     }
 
-    let release: Release = serde_json::from_slice(bytes).map_err(|_| "Invalid GitHub response")?;
+    let release: Response = serde_json::from_slice(bytes).map_err(|_| "Invalid GitHub response")?;
     let tag = release.tag_name;
     let version = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))
         .map_err(|_| "Unrecognized release version")?;
@@ -40,7 +49,10 @@ fn parse_release(bytes: &[u8], current: &str, base: &str, sha: &str) -> CheckRes
     let included = base.strip_prefix('v').and_then(|s| Version::parse(s).ok());
     let newer = version.cmp_precedence(&installed).is_gt()
         && included.is_none_or(|v| version.cmp_precedence(&v).is_gt());
-    Ok(newer.then_some(tag))
+    Ok(newer.then(|| Release {
+        asset: release.assets.into_iter().find(|asset| asset.matches(&tag)),
+        tag,
+    }))
 }
 
 fn fetch_release() -> CheckResult {
@@ -78,12 +90,12 @@ pub(crate) struct ReleaseChecker {
     next_check: Option<SystemTime>,
     pending: Option<Receiver<CheckResult>>,
     manual: bool,
-    available: Option<String>,
+    available: Option<Release>,
 }
 
 impl ReleaseChecker {
-    pub fn available(&self) -> Option<&str> {
-        self.available.as_deref()
+    pub fn available(&self) -> Option<&Release> {
+        self.available.as_ref()
     }
 
     pub fn request(&mut self, ctx: &egui::Context) {
@@ -161,9 +173,10 @@ impl ReleaseChecker {
                 let changed = self.available != latest;
                 self.available = latest;
                 match self.available() {
-                    Some(tag) if manual || changed => {
-                        Some(Ok(format!("ShipDeck {tag} is available on GitHub")))
-                    }
+                    Some(release) if manual || changed => Some(Ok(format!(
+                        "ShipDeck {} is available on GitHub",
+                        release.tag
+                    ))),
                     None if manual => Some(Ok("ShipDeck is up to date".into())),
                     _ => None,
                 }
@@ -183,8 +196,9 @@ mod tests {
         assert_eq!(
             parse_release(bytes, "0.3.9", "", "unknown")
                 .unwrap()
-                .as_deref(),
-            Some("v0.3.10")
+                .unwrap()
+                .tag,
+            "v0.3.10"
         );
         for current in ["0.3.10", "0.3.10+build.1", "0.4.0"] {
             assert_eq!(parse_release(bytes, current, "v0.1.0", "unknown"), Ok(None));
@@ -206,8 +220,11 @@ mod tests {
         );
         assert_eq!(parse_release(bytes, "0.1.0", "", "d5a29a3"), Ok(None));
         assert_eq!(
-            parse_release(bytes, "0.1.0", "v0.3.14", "abcdef0"),
-            Ok(Some("v0.3.15".into()))
+            parse_release(bytes, "0.1.0", "v0.3.14", "abcdef0")
+                .unwrap()
+                .unwrap()
+                .tag,
+            "v0.3.15"
         );
     }
 
@@ -282,14 +299,17 @@ mod tests {
     #[test]
     fn automatic_checks_are_quiet_unless_a_new_version_appears() {
         let mut checker = ReleaseChecker::default();
-        let latest = Ok(Some("v1.0.0".to_owned()));
+        let latest = Ok(Some(Release {
+            tag: "v1.0.0".into(),
+            asset: None,
+        }));
         assert!(checker.finish(Ok(None)).is_none());
         assert!(checker.finish(latest.clone()).unwrap().is_ok());
         assert!(checker.finish(latest.clone()).is_none());
         assert!(checker.finish(Err("offline")).is_none());
         checker.request(&egui::Context::default());
         assert!(checker.finish(Err("offline")).unwrap().is_err());
-        assert_eq!(checker.available(), Some("v1.0.0"));
+        assert_eq!(checker.available().unwrap().tag, "v1.0.0");
         checker.request(&egui::Context::default());
         assert!(checker.finish(latest).unwrap().is_ok());
         checker.finish(Ok(None));

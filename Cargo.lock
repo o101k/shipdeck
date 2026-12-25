@@ -3065,6 +3065,7 @@ name = "shipdeck"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "aws-lc-rs",
  "block2 0.6.2",
  "directories",
  "eframe",
@@ -3077,9 +3078,11 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
  "rfd",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "ureq",
  "uuid",

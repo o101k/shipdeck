@@ -19,6 +19,7 @@ use crate::open_in::WorktreeLaunchContext;
 use crate::ports::WorkspacePortHint;
 use crate::presets::focus_chips_catalog;
 use crate::release_check::ReleaseChecker;
+use crate::release_install::{Installer, Progress};
 use crate::snooze::{format_wake_summary, is_indefinite_snooze};
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, DirtyStores, StorageManager};
@@ -54,7 +55,7 @@ use crate::ui::snooze_modal::{
 use crate::ui::theme::{
     ThemeTokens, apply_theme, apply_theme_tokens, color_with_alpha, install_fonts,
 };
-use crate::ui::top_bar::render_top_bar;
+use crate::ui::top_bar::{ReleaseButton, render_top_bar};
 use crate::ui::widgets::{
     anchor_focus_to_central_panel, begin_focus_frame, cycle_workspace_focus, request_focus_slot,
     request_form_entry_focus, restore_focus_id, set_focus_region_bounds,
@@ -140,6 +141,7 @@ pub struct ShipDeckApp {
     desktop_notifier: Box<dyn DesktopNotifier>,
     pub update_monitor: UpdateMonitor,
     release_checker: ReleaseChecker,
+    installer: Installer,
 }
 
 struct TaskDrafts {
@@ -280,6 +282,7 @@ impl ShipDeckApp {
             desktop_notifier: Box::new(NoopDesktopNotifier),
             update_monitor: UpdateMonitor::for_current_process(),
             release_checker: ReleaseChecker::default(),
+            installer: Installer::new(),
         }
     }
 
@@ -366,7 +369,9 @@ impl ShipDeckApp {
         if self.sprint_running {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
-        if let Some(toast) = self.update_monitor.poll_if_due() {
+        if self.installer.progress.is_none()
+            && let Some(toast) = self.update_monitor.poll_if_due()
+        {
             self.feedback.push_toast(toast, tokens.accent_mint);
             ctx.request_repaint();
         }
@@ -540,7 +545,9 @@ impl ShipDeckApp {
         };
 
         self.poll_external_mission_changes(&tokens, self.viewed_report_task());
-        if let Some(toast) = self.update_monitor.poll_if_due() {
+        if self.installer.progress.is_none()
+            && let Some(toast) = self.update_monitor.poll_if_due()
+        {
             self.feedback.push_toast(toast, tokens.accent_mint);
         }
         if let Some((msg, col)) = self.ports_state.poll_worker(&tokens) {
@@ -598,8 +605,7 @@ impl ShipDeckApp {
             self.sprint_session_active,
             self.data.settings.default_sprint_minutes,
             self.update_monitor.available(),
-            self.release_checker.available(),
-            self.release_checker.checking_manually(),
+            self.release_button(),
         );
         self.apply_top_bar_actions(&ctx, top_actions, &tokens);
 
@@ -943,7 +949,9 @@ impl ShipDeckApp {
             &tokens,
             &mut self.command_palette,
             &self.data,
-            self.update_monitor.available(),
+            self.update_monitor
+                .available()
+                .filter(|_| !self.installer.busy()),
         ) {
             self.apply_palette_action(&ctx, palette_action, &tokens);
         }
@@ -1534,13 +1542,55 @@ impl ShipDeckApp {
         if actions.apply_update {
             self.trigger_update_and_restart(ctx, tokens);
         }
+        if actions.download_release
+            && let Some(release) = self.release_checker.available()
+            && let Err(err) = self.installer.start(release, ctx)
+        {
+            self.feedback
+                .push_toast(format!("Update failed: {err}"), tokens.accent_coral);
+        }
+    }
+
+    fn release_button(&self) -> ReleaseButton<'_> {
+        if let Some(progress) = self.installer.progress {
+            ReleaseButton::Progress(progress)
+        } else if self.release_checker.checking_manually() {
+            ReleaseButton::Checking
+        } else if let Some(release) = self.release_checker.available() {
+            if self.installer.supports(release) && self.update_monitor.available().is_none() {
+                ReleaseButton::Download(&release.tag)
+            } else {
+                ReleaseButton::View(&release.tag)
+            }
+        } else {
+            ReleaseButton::Hidden
+        }
+    }
+
+    fn request_update_check(&mut self, ctx: &egui::Context) {
+        match self.installer.progress {
+            None => self.release_checker.request(ctx),
+            Some(Progress::Installed) => self.feedback.push_toast(
+                "Update installed. Restart to use it.",
+                self.current_tokens.accent_mint,
+            ),
+            Some(_) => self
+                .feedback
+                .push_toast("Update in progress", self.current_tokens.accent_mint),
+        }
     }
 
     fn trigger_update_and_restart(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
+        if self.installer.busy() {
+            return;
+        }
         let Some(candidate) = self.update_monitor.available().cloned() else {
             return;
         };
         self.persist_now(tokens, self.viewed_report_task());
+        if DirtyStores::diff(&self.data, &self.last_persisted).any() {
+            return;
+        }
         match spawn_update_and_restart(&candidate) {
             Ok(()) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3248,7 +3298,7 @@ impl ShipDeckApp {
             PaletteAction::ApplyUpdate => {
                 self.trigger_update_and_restart(ctx, tokens);
             }
-            PaletteAction::CheckForUpdates => self.release_checker.request(ctx),
+            PaletteAction::CheckForUpdates => self.request_update_check(ctx),
         }
 
         if !focus_handled && let Some(prev) = prev_focus {
@@ -3508,7 +3558,7 @@ impl ShipDeckApp {
     fn drain_menu_bar_commands(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
         for cmd in self.focus_menu_bar.drain_commands() {
             match cmd {
-                MenuBarCommand::CheckForUpdates => self.release_checker.request(ctx),
+                MenuBarCommand::CheckForUpdates => self.request_update_check(ctx),
                 MenuBarCommand::TogglePauseResume => {
                     self.toggle_sprint_with_toast(tokens);
                 }
@@ -4071,7 +4121,26 @@ impl eframe::App for ShipDeckApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick_background_focus(ctx);
         // Only the running desktop app schedules network work, never headless renders.
-        if let Some(notice) = self.release_checker.tick(ctx) {
+        if let Some(result) = self.installer.poll() {
+            match result {
+                Ok(()) => {
+                    // The running executable was replaced in place. Reuse the local
+                    // monitor's relaunch path without copying the bundle a second time.
+                    self.update_monitor.check_now();
+                    self.feedback.push_toast(
+                        "Update installed. Restart when ready.",
+                        self.current_tokens.accent_mint,
+                    );
+                }
+                Err(err) => self.feedback.push_toast(
+                    format!("Update failed: {err}"),
+                    self.current_tokens.accent_coral,
+                ),
+            }
+        }
+        if self.installer.progress.is_none()
+            && let Some(notice) = self.release_checker.tick(ctx)
+        {
             let (message, color) = match notice {
                 Ok(message) => (message, self.current_tokens.accent_mint),
                 Err(message) => (message, self.current_tokens.accent_coral),

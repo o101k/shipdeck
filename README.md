@@ -61,7 +61,9 @@ When you rebuild later with `./scripts/bundle-macos.sh`, a running ShipDeck app 
 
 ShipDeck checks [GitHub Releases](https://github.com/o101k/shipdeck/releases) on launch and every six hours while running. On macOS, choose **ShipDeck → Check for Updates…** below **About**. On any platform, open the Command Palette with **Cmd/Ctrl+K** and search for **Check for Updates**.
 
-When a newer stable version is available, select **View v…** in the top bar to see release notes and downloads. GitHub checks never install or restart the app. The local rebuild button works independently.
+When a newer stable version is available, select **Update v…** in the top bar. The button shows the download percentage, then **Installing…**, then **Restart**. Restart when you're ready. ShipDeck verifies the archive against the SHA-256 digest from GitHub before replacing the app. Right-click the update button to see release notes or download manually.
+
+In-app updates support Apple Silicon macOS app bundles and Linux x86_64 GNU release binaries in writable locations. Other builds and releases without a matching verified archive show **View v…** to open the GitHub release instead. Automatic checks never install an update. Local rebuilds keep their existing restart action.
 
 ### macOS notifications
 
