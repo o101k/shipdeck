@@ -30,6 +30,12 @@ define_class!(
     unsafe impl NSObjectProtocol for FocusMenuTarget {}
 
     impl FocusMenuTarget {
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _sender: Option<&AnyObject>) {
+            self.show_app();
+            self.push_command(MenuBarCommand::CheckForUpdates);
+        }
+
         #[unsafe(method(toggleFocus:))]
         fn toggle_focus(&self, _sender: Option<&AnyObject>) {
             self.push_command(MenuBarCommand::TogglePauseResume);
@@ -42,15 +48,17 @@ define_class!(
 
         #[unsafe(method(openShipDeck:))]
         fn open_ship_deck(&self, _sender: Option<&AnyObject>) {
-            if let Some(mtm) = MainThreadMarker::new() {
-                activate_shipdeck_windows(mtm);
-            }
-            self.push_command(MenuBarCommand::ShowApp);
+            self.show_app();
         }
     }
 );
 
 impl FocusMenuTarget {
+    fn show_app(&self) {
+        activate_shipdeck_windows(self.mtm());
+        self.push_command(MenuBarCommand::ShowApp);
+    }
+
     fn new(
         mtm: MainThreadMarker,
         commands: Arc<Mutex<Vec<MenuBarCommand>>>,
@@ -106,11 +114,51 @@ fn build_menu_item(
         )
     };
     if let Some(target) = target {
-        // SAFETY: `target` is retained inside `ActiveStatusItem` for the menu's full lifetime.
+        // SAFETY: The menu owner retains the target until its items are removed.
         unsafe { item.setTarget(Some(target)) };
     }
     item.setEnabled(enabled);
     item
+}
+
+// The application menu outlives individual Focus Sprint status items.
+struct UpdateMenuItem {
+    menu: Retained<NSMenu>,
+    item: Retained<NSMenuItem>,
+    _target: Retained<FocusMenuTarget>,
+}
+
+impl UpdateMenuItem {
+    fn install(commands: Arc<Mutex<Vec<MenuBarCommand>>>, ctx: egui::Context) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let main = NSApplication::sharedApplication(mtm).mainMenu()?;
+        if main.numberOfItems() == 0 {
+            return None;
+        }
+        let menu = main.itemAtIndex(0)?.submenu()?;
+        let about = (0..menu.numberOfItems()).find(|&i| {
+            menu.itemAtIndex(i).and_then(|item| item.action())
+                == Some(sel!(orderFrontStandardAboutPanel:))
+        })?;
+        let target = FocusMenuTarget::new(mtm, commands, ctx);
+        let item = build_menu_item(
+            mtm,
+            "Check for Updates…",
+            Some(sel!(checkForUpdates:)),
+            Some(&target),
+            true,
+        );
+        menu.insertItem_atIndex(&item, about + 1);
+        Some(Self { menu, item, _target: target })
+    }
+}
+
+impl Drop for UpdateMenuItem {
+    fn drop(&mut self) {
+        self.menu.removeItem(&self.item);
+        // SAFETY: Clear the unretained target before releasing it.
+        unsafe { self.item.setTarget(None) };
+    }
 }
 
 struct ActiveStatusItem {
@@ -231,6 +279,7 @@ impl ActiveStatusItem {
 pub struct MacFocusMenuBar {
     egui_ctx: egui::Context,
     commands: Arc<Mutex<Vec<MenuBarCommand>>>,
+    update_item: Option<UpdateMenuItem>,
     active: Option<ActiveStatusItem>,
     last_snapshot: Option<FocusMenuBarSnapshot>,
     app_nap_activity: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -238,9 +287,11 @@ pub struct MacFocusMenuBar {
 
 impl MacFocusMenuBar {
     pub fn new(egui_ctx: egui::Context) -> Self {
+        let commands = Arc::new(Mutex::new(Vec::new()));
         Self {
+            update_item: UpdateMenuItem::install(Arc::clone(&commands), egui_ctx.clone()),
             egui_ctx,
-            commands: Arc::new(Mutex::new(Vec::new())),
+            commands,
             active: None,
             last_snapshot: None,
             app_nap_activity: None,
@@ -304,6 +355,7 @@ impl FocusMenuBar for MacFocusMenuBar {
     }
 
     fn clear(&mut self) {
+        self.update_item = None;
         self.last_snapshot = Some(FocusMenuBarSnapshot::Hidden);
         self.set_app_nap_disabled(false);
         self.remove_status_item();

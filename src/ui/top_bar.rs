@@ -38,6 +38,8 @@ pub fn render_top_bar(
     sprint_session_active: bool,
     sprint_minutes: u16,
     available_update: Option<&UpdateCandidate>,
+    github_release: Option<&str>,
+    checking_for_updates: bool,
 ) -> TopBarActions {
     let mut actions = TopBarActions {
         switch_app: None,
@@ -195,6 +197,26 @@ pub fn render_top_bar(
                 // 0. Update Ready (when detected) -> 1. Focus Sprint Timer -> 2. Theme Toggle
                 right_aligned_horizontal(ui, "top_bar_right_cluster", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
+
+                    if checking_for_updates {
+                        ui.label(RichText::new("Checking for updates…").color(tokens.text_muted));
+                    } else if let Some(tag) = github_release
+                        && ui
+                            .add(
+                                StyledButton::new(tokens, format!("View {tag} ↗"), ButtonTone::Secondary)
+                                    .font_size(11.5)
+                                    .strong()
+                                    .text_color(tokens.accent_mint)
+                                    .corner_radius(10)
+                                    .accessible_label(format!("View ShipDeck {tag} on GitHub")),
+                            )
+                            .on_hover_text("Open release notes and downloads on GitHub")
+                            .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                            "https://github.com/o101k/shipdeck/releases/tag/{tag}"
+                        )));
+                    }
 
                     if let Some(update) = available_update {
                         let accent = tokens.accent_mint;

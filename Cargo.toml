@@ -10,7 +10,7 @@ license = "MIT"
 visual-audit = ["dep:egui_kittest", "egui_kittest/wgpu"]
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit", "clipboard", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "accesskit", "clipboard", "links", "wayland", "x11"] }
 egui = "0.37"
 egui_kittest = { version = "0.37", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +22,8 @@ rfd = "0.18"
 arboard = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
+semver = "1"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

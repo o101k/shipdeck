@@ -8,6 +8,7 @@ pub mod notify;
 pub mod open_in;
 pub mod ports;
 pub mod presets;
+mod release_check;
 pub mod repo_inspect;
 pub mod report_cli;
 pub mod snooze;

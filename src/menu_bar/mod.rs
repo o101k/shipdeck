@@ -108,6 +108,7 @@ pub fn format_mm_ss(total_secs: u64) -> String {
 /// User-triggered actions originating from the native OS menu bar item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuBarCommand {
+    CheckForUpdates,
     TogglePauseResume,
     Reset,
     ShowApp,

@@ -57,6 +57,12 @@ open /Applications/ShipDeck.app
 
 When you rebuild later with `./scripts/bundle-macos.sh`, a running ShipDeck app detects the new build/version and shows an **Update** button in the top bar (and Command Palette) to replace `/Applications/ShipDeck.app` and restart.
 
+### Check for updates
+
+ShipDeck checks [GitHub Releases](https://github.com/o101k/shipdeck/releases) on launch and every six hours while running. On macOS, choose **ShipDeck → Check for Updates…** below **About**. On any platform, open the Command Palette with **Cmd/Ctrl+K** and search for **Check for Updates**.
+
+When a newer stable version is available, select **View v…** in the top bar to see release notes and downloads. GitHub checks never install or restart the app. The local rebuild button works independently.
+
 ### macOS notifications
 
 Open **ShipDeck.app** to receive alerts with the ShipDeck icon. The first report, snooze wake or completed focus sprint requests permission. Change your choice in **System Settings → Notifications → ShipDeck**. The standalone executable (including `cargo run`) skips macOS alerts because it lacks the app bundle identity.

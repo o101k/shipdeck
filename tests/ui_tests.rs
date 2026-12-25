@@ -1174,6 +1174,45 @@ fn command_palette_find_in_page_action_opens_the_find_bar() {
 }
 
 #[test]
+fn command_palette_can_check_github_without_a_local_update() {
+    let temp = TempDir::new();
+    let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step1Repo));
+    harness.state_mut().command_palette.open();
+    harness.state_mut().command_palette.query = "Check for Updates".into();
+    harness.run();
+    assert!(harness.query_by_label("Check for Updates…").is_some());
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Checking for updates…").is_some());
+    assert!(harness.query_by_label("Restart to update ShipDeck").is_none());
+}
+
+#[test]
+fn github_release_button_opens_the_displayed_tag_without_restarting() {
+    use shipdeck::model::ThemeMode;
+    use shipdeck::ui::theme::{ThemeTokens, install_fonts};
+    use shipdeck::ui::top_bar::render_top_bar;
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1024.0, 680.0))
+        .with_context_setup(install_fonts)
+        .build_ui(|ui| {
+            let actions = render_top_bar(
+                ui, &ThemeTokens::for_mode(ThemeMode::Dark), ActiveApp::Home, ThemeMode::Dark,
+                900, false, false, 15, None, Some("v0.3.10"), false,
+            );
+            assert!(!actions.apply_update);
+        });
+    harness.run();
+    harness.get_by_label("View ShipDeck v0.3.10 on GitHub").click();
+    harness.step();
+    assert!(harness.output().platform_output.commands.iter().any(|cmd| {
+        matches!(cmd, egui::OutputCommand::OpenUrl(url)
+            if url.url == "https://github.com/o101k/shipdeck/releases/tag/v0.3.10")
+    }));
+}
+
+#[test]
 fn top_bar_and_command_palette_surface_available_update() {
     let temp = TempDir::new();
     let mut harness = new_harness(&temp, MainView::Wizard(WizardStep::Step1Repo));

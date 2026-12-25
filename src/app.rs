@@ -18,6 +18,7 @@ use crate::notify::{DesktopNotifier, Destination, NoopDesktopNotifier, ReportNot
 use crate::open_in::WorktreeLaunchContext;
 use crate::ports::WorkspacePortHint;
 use crate::presets::focus_chips_catalog;
+use crate::release_check::ReleaseChecker;
 use crate::snooze::{format_wake_summary, is_indefinite_snooze};
 use crate::storage::mission_writer::write_mission_file;
 use crate::storage::{AppData, DirtyStores, StorageManager};
@@ -138,6 +139,7 @@ pub struct ShipDeckApp {
     focus_menu_bar: Box<dyn FocusMenuBar>,
     desktop_notifier: Box<dyn DesktopNotifier>,
     pub update_monitor: UpdateMonitor,
+    release_checker: ReleaseChecker,
 }
 
 struct TaskDrafts {
@@ -277,6 +279,7 @@ impl ShipDeckApp {
             focus_menu_bar: Box::new(NoopFocusMenuBar),
             desktop_notifier: Box::new(NoopDesktopNotifier),
             update_monitor: UpdateMonitor::for_current_process(),
+            release_checker: ReleaseChecker::default(),
         }
     }
 
@@ -595,6 +598,8 @@ impl ShipDeckApp {
             self.sprint_session_active,
             self.data.settings.default_sprint_minutes,
             self.update_monitor.available(),
+            self.release_checker.available(),
+            self.release_checker.checking_manually(),
         );
         self.apply_top_bar_actions(&ctx, top_actions, &tokens);
 
@@ -3243,6 +3248,7 @@ impl ShipDeckApp {
             PaletteAction::ApplyUpdate => {
                 self.trigger_update_and_restart(ctx, tokens);
             }
+            PaletteAction::CheckForUpdates => self.release_checker.request(ctx),
         }
 
         if !focus_handled && let Some(prev) = prev_focus {
@@ -3502,6 +3508,7 @@ impl ShipDeckApp {
     fn drain_menu_bar_commands(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) {
         for cmd in self.focus_menu_bar.drain_commands() {
             match cmd {
+                MenuBarCommand::CheckForUpdates => self.release_checker.request(ctx),
                 MenuBarCommand::TogglePauseResume => {
                     self.toggle_sprint_with_toast(tokens);
                 }
@@ -4063,6 +4070,14 @@ pub fn default_step_for_mission(mission: &Mission) -> WizardStep {
 impl eframe::App for ShipDeckApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick_background_focus(ctx);
+        // Only the running desktop app schedules network work, never headless renders.
+        if let Some(notice) = self.release_checker.tick(ctx) {
+            let (message, color) = match notice {
+                Ok(message) => (message, self.current_tokens.accent_mint),
+                Err(message) => (message, self.current_tokens.accent_coral),
+            };
+            self.feedback.push_toast(message, color);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
