@@ -5,6 +5,7 @@ use egui::{
 
 use crate::app::ActiveApp;
 use crate::model::ThemeMode;
+pub use crate::release_install::Progress as UpdateProgress;
 use crate::updater::UpdateCandidate;
 
 use super::motion::{
@@ -25,6 +26,103 @@ pub struct TopBarActions {
     pub cycle_sprint_duration: bool,
     pub reset_sprint: bool,
     pub apply_update: bool,
+    pub download_release: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum ReleaseButton<'a> {
+    Hidden,
+    Checking,
+    View(&'a str),
+    Download(&'a str),
+    Progress(UpdateProgress),
+}
+
+fn render_release_button(
+    ui: &mut Ui,
+    tokens: &ThemeTokens,
+    button: ReleaseButton<'_>,
+    actions: &mut TopBarActions,
+) {
+    let (label, accessible, hint) = match button {
+        ReleaseButton::Hidden => return,
+        ReleaseButton::Checking => {
+            ui.label(RichText::new("Checking for updates…").color(tokens.text_muted));
+            return;
+        }
+        ReleaseButton::Progress(
+            stage @ (UpdateProgress::Downloading(_) | UpdateProgress::Installing),
+        ) => {
+            let accent = tokens.accent_mint;
+            let text = match stage {
+                UpdateProgress::Downloading(percent) => format!("Downloading {percent}%"),
+                _ => "Installing…".into(),
+            };
+            Frame::new()
+                .fill(color_with_alpha(accent, 26))
+                .stroke(Stroke::new(1.0, color_with_alpha(accent, 120)))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_width(125.0);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(egui::Spinner::new().size(13.0).color(accent));
+                        ui.label(
+                            RichText::new(text)
+                                .size(11.5)
+                                .family(semibold_family())
+                                .color(accent),
+                        );
+                    });
+                });
+            return;
+        }
+        ReleaseButton::Progress(UpdateProgress::Installed) => (
+            "Restart".into(),
+            "Restart to update ShipDeck".into(),
+            "Update installed. Restart to use the new version.",
+        ),
+        ReleaseButton::Download(tag) => (
+            format!("Update {tag}"),
+            format!("Download and install ShipDeck {tag}"),
+            "Download and install this GitHub release. Restart when you're ready.\nRight-click for release notes and manual downloads.",
+        ),
+        ReleaseButton::View(tag) => (
+            format!("View {tag} ↗"),
+            format!("View ShipDeck {tag} on GitHub"),
+            "Open release notes and downloads on GitHub",
+        ),
+    };
+    let response = ui
+        .add(
+            StyledButton::new(tokens, label, ButtonTone::Secondary)
+                .font_size(11.5)
+                .strong()
+                .text_color(tokens.accent_mint)
+                .min_size(egui::vec2(147.0, 27.0))
+                .corner_radius(14)
+                .accessible_label(accessible),
+        )
+        .on_hover_text(hint);
+    if let ReleaseButton::Download(tag) = button {
+        response.context_menu(|ui| {
+            ui.hyperlink_to(
+                "View release on GitHub ↗",
+                format!("https://github.com/o101k/shipdeck/releases/tag/{tag}"),
+            );
+        });
+    }
+    if response.clicked() {
+        match button {
+            ReleaseButton::View(tag) => ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                "https://github.com/o101k/shipdeck/releases/tag/{tag}"
+            ))),
+            ReleaseButton::Download(_) => actions.download_release = true,
+            ReleaseButton::Progress(UpdateProgress::Installed) => actions.apply_update = true,
+            _ => {}
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -38,6 +136,7 @@ pub fn render_top_bar(
     sprint_session_active: bool,
     sprint_minutes: u16,
     available_update: Option<&UpdateCandidate>,
+    release_button: ReleaseButton<'_>,
 ) -> TopBarActions {
     let mut actions = TopBarActions {
         switch_app: None,
@@ -46,6 +145,7 @@ pub fn render_top_bar(
         cycle_sprint_duration: false,
         reset_sprint: false,
         apply_update: false,
+        download_release: false,
     };
 
     let panel_resp = Panel::top("shipdeck_top_bar")
@@ -196,7 +296,11 @@ pub fn render_top_bar(
                 right_aligned_horizontal(ui, "top_bar_right_cluster", |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    if let Some(update) = available_update {
+                    render_release_button(ui, tokens, release_button, &mut actions);
+
+                    if let Some(update) = available_update
+                        && !matches!(release_button, ReleaseButton::Progress(_))
+                    {
                         let accent = tokens.accent_mint;
                         Frame::new()
                             .fill(color_with_alpha(accent, if tokens.is_dark { 30 } else { 22 }))

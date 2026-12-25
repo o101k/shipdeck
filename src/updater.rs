@@ -507,12 +507,17 @@ open "$dst"
                 let script = r#"
 pid="$1"
 dst="$2"
+shift 2
 i=0
 while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
     sleep 0.1
     i=$((i + 1))
 done
-open "$dst"
+if [ "$#" -gt 0 ]; then
+    open "$dst" --args "$@"
+else
+    open "$dst"
+fi
 "#;
                 Command::new("/bin/sh")
                     .arg("-c")
@@ -520,6 +525,7 @@ open "$dst"
                     .arg("shipdeck-updater")
                     .arg(&pid)
                     .arg(bundle_path)
+                    .args(sanitized_relaunch_args(std::env::args().skip(1)))
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

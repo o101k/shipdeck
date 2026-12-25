@@ -47,6 +47,7 @@ pub enum PaletteAction {
     CopyAndOpenWorktreeIn(String),
     KillPort(u16),
     ApplyUpdate,
+    CheckForUpdates,
 }
 
 #[derive(Debug, Clone)]
@@ -694,6 +695,12 @@ fn build_entries(
             title: "Toggle Theme".to_string(),
             subtitle: String::new(),
             action: PaletteAction::ToggleTheme,
+        },
+        PaletteEntry {
+            category: "UPDATE",
+            title: "Check for Updates…".to_string(),
+            subtitle: "GitHub Releases".to_string(),
+            action: PaletteAction::CheckForUpdates,
         },
         PaletteEntry {
             category: "ACTION",
