@@ -431,7 +431,7 @@ pub struct LeftRailActions {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn render_left_rail(
+pub fn render_left_rail<'a>(
     ui: &mut Ui,
     tokens: &ThemeTokens,
     missions: &[Mission],
@@ -440,6 +440,7 @@ pub fn render_left_rail(
     selected_mission_id: Option<Uuid>,
     filter: &mut SidebarFilter,
     state: &mut LeftRailState,
+    deletions: impl Iterator<Item = &'a str>,
     in_repos_view: bool,
     in_playbooks_view: bool,
 ) -> LeftRailActions {
@@ -721,6 +722,17 @@ pub fn render_left_rail(
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
+
+            for label in deletions {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(13.0).color(tokens.accent_amber));
+                    let text = RichText::new(format!("Deleting worktree {label}…"))
+                        .size(12.0)
+                        .color(tokens.text_primary);
+                    ui.add(egui::Label::new(text).truncate().selectable(false))
+                        .on_hover_text(format!("Deleting worktree {label}"));
+                });
+            }
 
             // Reserve space at bottom for the 2 pinned navigation buttons
             let footer_reserve = 94.0;
@@ -4886,6 +4898,32 @@ mod tests {
     }
 
     #[test]
+    fn deletion_progress_is_visible_even_without_tasks() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let harness = Harness::builder()
+            .with_context_setup(crate::ui::theme::install_fonts)
+            .build_ui(|ui| {
+                render_left_rail(
+                    ui,
+                    &ThemeTokens::dark(),
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    &mut SidebarFilter::Active,
+                    &mut LeftRailState::default(),
+                    ["fix", "docs"].into_iter(),
+                    false,
+                    false,
+                );
+            });
+        let first = harness.get_by_label("Deleting worktree fix…").rect();
+        let second = harness.get_by_label("Deleting worktree docs…").rect();
+        assert!(first.bottom() <= second.top());
+    }
+
+    #[test]
     fn left_rail_autoclears_stale_repo_filter_and_renders_unread_badges() {
         let repo_a = RepoProfile {
             name: "alpha".into(),
@@ -4930,6 +4968,7 @@ mod tests {
                 Some(missions[0].id),
                 &mut filter,
                 &mut state,
+                std::iter::empty(),
                 false,
                 false,
             );
