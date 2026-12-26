@@ -98,6 +98,8 @@ struct TaskPane {
 pub struct ShipDeckApp {
     layout: Option<crate::ui::task_layout::Layout>,
     panes: HashMap<Uuid, TaskPane>,
+    // Closing a split pane must not drop a running deletion or its result.
+    pending_deletions: Vec<WizardState>,
     pub storage: StorageManager,
     pub data: AppData,
     pub chips_catalog: Vec<FocusChip>,
@@ -254,6 +256,7 @@ impl ShipDeckApp {
             left_rail_state,
             layout: None,
             panes: HashMap::new(),
+            pending_deletions: Vec::new(),
             wizard_state: WizardState::default(),
             task_drafts: HashMap::new(),
             repos_state,
@@ -558,13 +561,31 @@ impl ShipDeckApp {
                 .iter_mut()
                 .map(|(id, p)| (&mut p.state, Some(*id))),
         );
-        for (state, id) in panes {
+        let mut completed_deletions = Vec::new();
+        let detached = self.pending_deletions.iter_mut().map(|state| (state, None));
+        for (state, id) in panes.chain(detached) {
+            let deleting = state.deleting_worktree().is_some();
             let (dirty, toasts) = state.poll_worktree_workers(&mut self.data.missions, id, &tokens);
+            if deleting && dirty {
+                completed_deletions.push(id);
+            }
             self.dirty |= dirty;
             for (msg, col) in toasts {
                 self.feedback.push_toast(msg, col);
             }
         }
+        // The worker refreshed its own inspection. Other panes may still list the worktree.
+        for owner in completed_deletions {
+            if owner != self.selected_mission_id {
+                self.wizard_state.invalidate_attached_git_cache();
+            }
+            for (id, pane) in &mut self.panes {
+                if Some(*id) != owner {
+                    pane.state.invalidate_attached_git_cache();
+                }
+            }
+        }
+        self.pending_deletions.retain(WizardState::is_wt_mutating);
         self.drain_menu_bar_commands(&ctx, &tokens);
         self.tick_sprint_timer(&ctx, &tokens);
         self.sync_focus_menu_bar();
@@ -615,6 +636,11 @@ impl ShipDeckApp {
         self.tick_snoozes(&ctx, &tokens);
 
         if self.active_app == ActiveApp::Missions {
+            let mut deletions: Vec<_> = self
+                .active_deletions()
+                .map(|(_, label)| label.to_owned())
+                .collect();
+            deletions.sort_unstable();
             let left_actions = render_left_rail(
                 ui,
                 &tokens,
@@ -624,6 +650,7 @@ impl ShipDeckApp {
                 self.selected_mission_id,
                 &mut self.sidebar_filter,
                 &mut self.left_rail_state,
+                deletions.iter().map(String::as_str),
                 self.main_view == MainView::Repos,
                 self.main_view == MainView::Playbooks,
             );
@@ -1168,7 +1195,11 @@ impl ShipDeckApp {
         } else if let Some(other) = self.panes.get_mut(&id) {
             Self::store_draft(&mut self.task_drafts, id, &mut other.state);
         }
-        self.panes.remove(&id);
+        if let Some(pane) = self.panes.remove(&id)
+            && pane.state.deleting_worktree().is_some()
+        {
+            self.pending_deletions.push(pane.state);
+        }
         if self.panes.is_empty() {
             self.layout = None;
         } else if let Some(tree) = &mut self.layout {
@@ -1723,6 +1754,13 @@ impl ShipDeckApp {
         }
     }
 
+    fn active_deletions(&self) -> impl Iterator<Item = (&Path, &str)> {
+        std::iter::once(&self.wizard_state)
+            .chain(self.panes.values().map(|pane| &pane.state))
+            .chain(&self.pending_deletions)
+            .filter_map(WizardState::deleting_worktree)
+    }
+
     fn execute_delete(&mut self, ctx: &egui::Context, target: DeleteTarget, tokens: &ThemeTokens) {
         match target {
             DeleteTarget::Mission { mission_id } => {
@@ -2021,7 +2059,22 @@ impl ShipDeckApp {
                 worktree_path,
                 branch,
             } => {
-                if !self.wizard_state.start_force_remove_worktree(
+                if self.active_deletions().any(|(path, _)| {
+                    crate::repo_inspect::paths_match(path, &worktree_path)
+                }) {
+                    self.feedback.push_toast("Already deleting this worktree.", tokens.accent_amber);
+                    return;
+                }
+                let state = if self.selected_mission_id == Some(mission_id) {
+                    &mut self.wizard_state
+                } else if let Some(pane) = self.panes.get_mut(&mission_id) {
+                    &mut pane.state
+                } else {
+                    // Marking a task done can move focus before cleanup is confirmed.
+                    self.pending_deletions.push(WizardState::default());
+                    self.pending_deletions.last_mut().unwrap()
+                };
+                if !state.start_force_remove_worktree(
                     ctx,
                     mission_id,
                     main_repo_root,
@@ -4233,6 +4286,37 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn cleanup_tracks_its_pane_and_survives_close_without_duplicate_workers() {
+        let tmp = TempDir::new("split_cleanup");
+        let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
+        let [first, second] = [Uuid::new_v4(), Uuid::new_v4()];
+        app.data.missions = [first, second]
+            .map(|id| crate::model::Mission { id, ..Default::default() })
+            .into();
+        app.set_selected_mission(Some(first));
+        app.open_split(second);
+        let ctx = egui::Context::default();
+        let tokens = app.current_tokens;
+        // The main-checkout guard rejects this without invoking Git. The result
+        // stays queued until the next frame, independent of thread scheduling.
+        let path = tmp.0.join("detached");
+        let cleanup = |mission_id| super::DeleteTarget::WorktreeCleanup {
+            mission_id,
+            main_repo_root: path.clone(),
+            worktree_path: path.clone(),
+            branch: " ".into(),
+        };
+        app.execute_delete(&ctx, cleanup(first), &tokens);
+        assert!(!app.wizard_state.is_wt_mutating());
+        assert!(app.panes[&first].state.is_wt_mutating());
+        app.focus_pane(first);
+        app.close_pane(first);
+        app.execute_delete(&ctx, cleanup(second), &tokens);
+        assert!(!app.wizard_state.is_wt_mutating());
+        assert_eq!(app.active_deletions().collect::<Vec<_>>(), [(path.as_path(), "detached")]);
     }
 
     #[test]

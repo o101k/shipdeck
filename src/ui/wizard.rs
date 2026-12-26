@@ -283,6 +283,15 @@ impl WizardState {
         self.wt_mutation_rx.is_some()
     }
 
+    pub fn deleting_worktree(&self) -> Option<(&Path, &str)> {
+        match &self.wt_mutation_kind {
+            Some(WorktreeMutationKind::Remove { worktree_path, branch_label }) => {
+                Some((worktree_path, branch_label))
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_wt_menu_open(&self) -> bool {
         self.open_wt_menu_path.is_some()
     }
@@ -553,6 +562,15 @@ impl WizardState {
             return false;
         }
         self.close_wt_menu();
+        let branch = if branch.trim().is_empty() {
+            worktree_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| worktree_path.display().to_string())
+        } else {
+            branch
+        };
         self.wt_mutation_kind = Some(WorktreeMutationKind::Remove {
             worktree_path: worktree_path.clone(),
             branch_label: branch.clone(),
@@ -560,6 +578,7 @@ impl WizardState {
 
         let (tx, rx) = mpsc::channel();
         self.wt_mutation_rx = Some(rx);
+        ctx.request_repaint();
         let repaint_ctx = ctx.clone();
         std::thread::spawn(move || {
             let outcome = force_remove_worktree(&main_root, &worktree_path)
@@ -816,19 +835,7 @@ impl WizardState {
                                 self.invalidate_attached_git_cache();
                             }
                             dirty = true;
-                            let label = if branch.trim().is_empty() {
-                                worktree_path
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| worktree_path.display().to_string())
-                            } else {
-                                branch
-                            };
-                            toasts.push((
-                                format!("Removed worktree {label}"),
-                                tokens.accent_mint,
-                            ));
+                            toasts.push((format!("Removed worktree {branch}"), tokens.accent_mint));
                         }
                         Err(err) => {
                             toasts.push((
@@ -6027,6 +6034,41 @@ mod tests {
             }),
             "28 lines · 2 img"
         );
+    }
+
+    #[test]
+    fn deletion_status_tracks_pending_worker_until_completion() {
+        let tokens = ThemeTokens::dark();
+        for outcome in [
+            Some(Ok(Err("inspection unavailable".into()))),
+            Some(Err("failed".into())),
+            None,
+        ] {
+            let mut state = WizardState::default();
+            let (tx, rx) = mpsc::channel();
+            let path = PathBuf::from("repo-worktrees/feature");
+            state.wt_mutation_rx = Some(rx);
+            state.wt_mutation_kind = Some(WorktreeMutationKind::Remove {
+                worktree_path: path.clone(),
+                branch_label: "feat/example".into(),
+            });
+            state.poll_worktree_workers(&mut [], None, &tokens);
+            assert_eq!(state.deleting_worktree(), Some((path.as_path(), "feat/example")));
+            if let Some(outcome) = outcome {
+                tx.send(WorktreeMutationOutcome::Removed {
+                    mission_id: Uuid::new_v4(),
+                    main_root: PathBuf::from("repo"),
+                    worktree_path: path,
+                    branch: "feat/example".into(),
+                    outcome,
+                })
+                .unwrap();
+            }
+            drop(tx);
+            let (_, toasts) = state.poll_worktree_workers(&mut [], None, &tokens);
+            assert_eq!(state.deleting_worktree(), None);
+            assert_eq!(toasts.len(), 1);
+        }
     }
 
     #[test]
