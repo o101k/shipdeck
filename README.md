@@ -15,7 +15,9 @@ In the Command Palette, type a repo name followed by part of a task title to nar
 2. **Plan** — Start with requirements and checks, then add carried checks, focus areas, an optional playbook, scope boundaries, starting files, and execution preferences.
 3. **Prompt** — Review the concise one-liner, complete prompt, or generated Markdown brief. Copy the prompt, save the brief, and optionally include ShipDeck report-back instructions.
 
-Press **Enter** to add a single-line requirement. Use **Shift+Enter** for a new line and **Add** to save a multiline requirement. When switching tasks, ShipDeck keeps unfinished requirements and manual report drafts with their task for the current session. Add or clear a pending requirement before previewing or copying a prompt.
+Press **Enter** to add a single-line requirement. Use **Shift+Enter** for a new line and **Add** to save a multiline requirement. ShipDeck periodically saves unfinished requirements, inline edits and manual report drafts per pass in local `settings.toml`. They also survive task switches and normal restarts, including edits in split panes. Daily backups may contain drafts. Finish or cancel pending edits before copying a brief.
+
+**Save & Copy Path** writes the current Markdown brief and copies its path without marking the task dispatched. Untitled tasks use their sidebar label in the brief. New brief filenames include the short task ID to distinguish tasks with the same title. Existing exports stay in place.
 
 Paste a screenshot or copied image directly into a requirement editor (Cmd/Ctrl+V). Preview or remove it there, then add/save the requirement as usual. ShipDeck stores a local PNG copy and includes its path in the prompt; the image stays with that requirement in later passes and duplicates. Attach images separately to an agent that cannot access your local filesystem. Removing an image from a requirement does not delete the shared file, so other tasks and backups keep working. Clear All Data removes the managed image folder.
 
@@ -32,7 +34,7 @@ Use the sidebar to switch between **Repos** and **Playbooks**. Repository export
 - **Repository verification** — Repos and Prompt use the same sortable list and rich-text editor as the task plan. Type a check and press Enter or click **Add**. Drag to reorder, copy, edit, remove or undo a removal. Repo checks stay separate from task requirements. With **Include report-back** enabled, an agent can include a `[[suggested_verifications]]` table for each useful check in its TOML report. Each table has a `check` string and an optional `replaces` string with the exact previous check. Prompt shows suggestions from the selected pass first. Expand **Suggestions from previous passes** to review pending suggestions by pass. Its count excludes duplicates and saved checks. Expand **Saved repo checks** to manage shared guidance. Edit, approve or dismiss each suggestion independently. Only approved changes enter verification guidance for future briefs and instruction exports. Fast Mode keeps checks with the inline repo.
 - **Structured agent reports** — Record findings in ShipDeck, drop a TOML file into `report-inbox`, or submit them with `shipdeck report --task <id> ...` (`--mission` is also accepted as an alias).
 - **Keyboard-first navigation** — Open the fuzzy Command Palette with `Cmd+K` / `Ctrl+K`.
-- **Storage safety** — Atomic TOML writes, daily backups, dirty-store saves, a task store lock (`.missions.lock`), and report-inbox ingestion.
+- **Storage safety** — Atomic TOML writes, daily backups, dirty-store saves, a task store lock (`.missions.lock`), and report-inbox files kept until their reports are saved.
 
 ## Quickstart
 
@@ -87,7 +89,7 @@ ShipDeck stores state in four versioned TOML files: `settings.toml`, `repos.toml
 
 - **Custom data directory:** `--data-dir <PATH>` / `-d <PATH>`, then `SHIPDECK_DATA_DIR`, then the legacy `SQUADDECK_DATA_DIR`, then the platform default.
 - **Legacy directory migration:** Existing `SquadDeck` / `SquadDeck-dev` data directories are copied non-destructively when the new target has no store files.
-- **Task briefs:** `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<task-slug>.md`
+- **Task briefs:** `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<task-slug>-<short-id>[-pass-N].md`
 - **Daily backups:** `<data_dir>/backups/YYYY-MM-DD/`, retaining the newest 10 dated snapshots.
 - **Concurrency:** Only changed stores are written. Task index updates (`missions.toml`) use `<data_dir>/.missions.lock` and merge external reports before saving.
 - **Old files:** `templates.toml`, `blueprints.toml`, and `stats.toml` are no longer loaded and are removed by `--fresh`.

@@ -485,13 +485,17 @@ impl StorageManager {
     /// into the matching in-memory `missions` slice (deduplicated by `AgentReport.id`).
     /// Returns the number of newly merged reports.
     pub fn merge_external_mission_reports(&self, missions: &mut [Mission]) -> usize {
-        let Ok((Some(disk_wrap), _warn)) =
-            toml_store::load_toml_safe::<VecWrapOwned<Mission>>(&self.missions_index_path())
-        else {
-            return 0;
-        };
+        self.try_merge_external_mission_reports(missions)
+            .unwrap_or_default()
+    }
 
-        let by_id: std::collections::HashMap<_, _> = disk_wrap.items.into_iter()
+    pub(crate) fn try_merge_external_mission_reports(
+        &self,
+        missions: &mut [Mission],
+    ) -> Result<usize, String> {
+        let by_id: std::collections::HashMap<_, _> = self
+            .load_missions()?
+            .into_iter()
             .filter(|m| !m.reports.is_empty())
             .map(|m| (m.id, m.reports))
             .collect();
@@ -507,7 +511,40 @@ impl StorageManager {
                 }
             }
         }
-        merged
+        Ok(merged)
+    }
+
+    /// Compatibility entry point for callers without an existing transaction.
+    /// Commit only incoming reports, preserving other tasks and local edits.
+    pub fn ingest_report_inbox(&self, missions: &mut [Mission]) -> usize {
+        self.with_missions_lock(|| {
+            let mut staged = missions.to_vec();
+            let batch = self.stage_report_inbox(&mut staged);
+            let added = batch.added;
+            if added > 0 {
+                let mut disk = self.load_missions()?;
+                for (old, new) in missions.iter().zip(&staged) {
+                    if old.reports.len() == new.reports.len() {
+                        continue;
+                    }
+                    if let Some(task) = disk.iter_mut().find(|m| m.id == old.id) {
+                        for report in &new.reports[old.reports.len()..] {
+                            if !task.reports.iter().any(|r| r.id == report.id) {
+                                task.reports.push(report.clone());
+                                task.mark_report_received();
+                            }
+                        }
+                    } else {
+                        disk.push(new.clone());
+                    }
+                }
+                self.save_missions(&disk)?;
+                missions.clone_from_slice(&staged);
+            }
+            batch.acknowledge();
+            Ok(added)
+        })
+        .unwrap_or_default()
     }
 
     fn inbox_files(&self) -> impl Iterator<Item = PathBuf> {
@@ -517,13 +554,22 @@ impl StorageManager {
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
-                path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
                     && path.is_file()
             })
     }
 
-    pub(crate) fn has_inbox_files(&self) -> bool {
-        self.inbox_files().next().is_some()
+    pub(crate) fn has_matching_report(&self, missions: &[Mission]) -> bool {
+        // Partial/invalid drops should not force a full task-store reload every poll.
+        self.inbox_files().any(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| crate::report_cli::parse_inbox_report_toml(&raw).ok())
+                .is_some_and(|(query, _)| {
+                    crate::report_cli::find_mission_index(missions, &query).is_ok()
+                })
+        })
     }
 
     /// Attach valid reports to a working copy under the missions lock. Keep

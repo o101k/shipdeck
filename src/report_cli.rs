@@ -6,8 +6,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::model::{
-    AgentReport, FindingSeverity, Mission, ReportFinding, ReportVerdict,
-    VerificationSuggestion,
+    AgentReport, FindingSeverity, Mission, ReportFinding, ReportVerdict, VerificationSuggestion,
 };
 use crate::storage::StorageManager;
 

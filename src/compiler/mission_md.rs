@@ -14,7 +14,7 @@ pub fn render_mission_markdown(
     active_chips: &[&FocusChip],
     report_inbox_dir: &Path,
 ) -> String {
-    let title = nonempty(&mission.title).unwrap_or("Untitled Task");
+    let title = super::brief_title(mission, playbook);
     let mut out = format!("# Task: {title}\n\n");
     let mut context = String::new();
 

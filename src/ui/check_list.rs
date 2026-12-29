@@ -311,7 +311,8 @@ impl CheckList {
                                             result.copy = Some(check.clone());
                                         }
                                         if ui
-                                            .add(
+                                            .add_enabled(
+                                                self.editing.is_none(),
                                                 StyledButton::new(
                                                     tokens,
                                                     "Edit",
@@ -326,6 +327,9 @@ impl CheckList {
                                                 .accessible_label(format!("Edit item {}", idx + 1)),
                                             )
                                             .on_hover_text("Edit")
+                                            .on_disabled_hover_text(
+                                                "Save or cancel the current edit first",
+                                            )
                                             .clicked()
                                         {
                                             start_edit_idx = Some(idx);

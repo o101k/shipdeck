@@ -335,7 +335,10 @@ impl Mission {
     }
 
     pub(crate) fn mark_report_received(&mut self) {
-        if matches!(self.status, MissionStatus::Queued | MissionStatus::Dispatched) {
+        if matches!(
+            self.status,
+            MissionStatus::Queued | MissionStatus::Dispatched
+        ) {
             self.status = MissionStatus::Reviewing;
         }
     }

@@ -58,6 +58,8 @@ fn desktop_loop() {
                 app,
             );
         let frame = median_ms(|| h.step());
-        println!("{count} tasks, median ms: logic {logic:.4}, idle poll {poll:.4}, Plan frame (logic + UI) {frame:.3}");
+        println!(
+            "{count} tasks, median ms: logic {logic:.4}, idle poll {poll:.4}, Plan frame (logic + UI) {frame:.3}"
+        );
     }
 }

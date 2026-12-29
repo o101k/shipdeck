@@ -26,6 +26,22 @@ pub struct CompiledMission {
     pub mission_file_path: PathBuf,
 }
 
+/// Match the task label without putting an entire multiline requirement
+/// or its inline image paths in the heading and one-line handoff.
+fn brief_title(mission: &Mission, playbook: Option<&Playbook>) -> String {
+    if !mission.title.trim().is_empty() {
+        return mission.title.trim().to_owned();
+    }
+    let label = mission.display_label(playbook.map_or(&[], std::slice::from_ref), "Untitled Task");
+    let first = label.lines().next().unwrap_or("Untitled Task");
+    let mut chars = first.chars();
+    let mut title: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        title.push('…');
+    }
+    title
+}
+
 /// Compiles a mission against its optional repo and playbook context.
 pub fn compile_mission(
     mission: &Mission,

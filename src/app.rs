@@ -10,9 +10,8 @@ use crate::clipboard;
 use crate::compiler::{CompiledMission, compile_mission};
 use crate::menu_bar::{FocusMenuBar, FocusMenuBarSnapshot, MenuBarCommand, NoopFocusMenuBar};
 use crate::model::{
-    AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OpenTarget,
-    OutputTab, RepoProfile, ThemeMode, is_mission_group_done_in,
-    is_mission_group_snoozed_at,
+    AgentReport, FocusChip, Mission, MissionMode, MissionStatus, OpenTarget, OutputTab,
+    RepoProfile, ThemeMode, is_mission_group_done_in, is_mission_group_snoozed_at,
 };
 use crate::notify::{DesktopNotifier, Destination, NoopDesktopNotifier, ReportNotice};
 use crate::open_in::WorktreeLaunchContext;
@@ -129,6 +128,7 @@ pub struct ShipDeckApp {
     pub custom_snooze_modal: CustomSnoozeModalState,
     pub feedback: FeedbackEngine,
     last_disk_sync: Instant,
+    retry_save_at: Option<Instant>,
     known_missions_mtime: Option<SystemTime>,
     last_persisted: AppData,
     dirty: bool,
@@ -243,6 +243,7 @@ impl ShipDeckApp {
             custom_snooze_modal: CustomSnoozeModalState::default(),
             feedback,
             last_disk_sync: Instant::now(),
+            retry_save_at: None,
             known_missions_mtime,
             last_persisted,
             dirty: false,
@@ -710,10 +711,6 @@ impl ShipDeckApp {
                                 ActiveApp::Missions => match self.main_view {
                                     MainView::Wizard(step) => {
                                         let (step, w_actions) = self.task_panes(ui, &tokens, step);
-                                        let copy_path_text = compiled_path_text(
-                                            w_actions.copy_file_path,
-                                            self.cached_step3_compiled.as_ref().map(|c| &c.2),
-                                        );
                                         if w_actions.dirty {
                                             self.dirty = true;
                                         }
@@ -758,10 +755,16 @@ impl ShipDeckApp {
                                                 Some(origin),
                                             );
                                         }
-                                        if let Some(path_text) = copy_path_text {
-                                            self.copy_text_safe(&ctx, &path_text);
+                                        if w_actions.copy_file_path
+                                            && let Some(brief) =
+                                                self.write_selected_brief(&ctx, &tokens)
+                                        {
+                                            self.copy_text_safe(
+                                                &ctx,
+                                                &brief.mission_file_path.display().to_string(),
+                                            );
                                             self.feedback.push_toast(
-                                                "Path copied",
+                                                "Brief saved, path copied",
                                                 tokens.accent_sky,
                                             );
                                         }
@@ -1058,6 +1061,7 @@ impl ShipDeckApp {
         if let Some(m) = self.data.missions.iter_mut().find(|m| m.id == mission_id)
             && m.has_unread_reports
         {
+            self.wizard_state.scroll_to_report = m.latest_report().map(|r| (mission_id, r.id));
             m.has_unread_reports = false;
             self.dirty = true;
             return true;
@@ -1412,18 +1416,27 @@ impl ShipDeckApp {
     }
 
     fn require_saved_plan_draft(&mut self, ctx: &egui::Context, tokens: &ThemeTokens) -> bool {
-        let reason = self.wizard_state.pending_plan_reason();
-        let Some(reason) = reason else {
+        let Some(mission) = self
+            .data
+            .missions
+            .iter()
+            .find(|m| Some(m.id) == self.selected_mission_id)
+        else {
+            return false;
+        };
+        let Some(reason) = self
+            .wizard_state
+            .plan_lock_reason(mission, &self.data.playbooks)
+        else {
             return true;
         };
         self.active_app = ActiveApp::Missions;
         self.return_wizard_step = None;
         self.set_wizard_step(WizardStep::Step2Checks);
-        request_form_entry_focus(ctx);
-        self.feedback.push_toast(
-            reason,
-            tokens.accent_amber,
-        );
+        if !self.wizard_state.has_plan_edit() {
+            request_form_entry_focus(ctx);
+        }
+        self.feedback.push_toast(reason, tokens.accent_amber);
         false
     }
 
@@ -1449,9 +1462,8 @@ impl ShipDeckApp {
                 m.last_step = Some(step);
                 self.dirty = true;
             }
-            if step == WizardStep::Step3Copy && m.has_unread_reports {
-                m.has_unread_reports = false;
-                self.dirty = true;
+            if step == WizardStep::Step3Copy {
+                self.clear_unread_reports_for_mission(m_id);
             }
         }
     }
@@ -1602,7 +1614,11 @@ impl ShipDeckApp {
             let prev_id = self.selected_mission_id;
             let same_mission_in_wizard =
                 prev_id == Some(id) && matches!(self.main_view, MainView::Wizard(_));
-            let had_unread = self.clear_unread_reports_for_mission(id);
+            let had_unread = self
+                .data
+                .missions
+                .iter()
+                .any(|m| m.id == id && m.has_unread_reports);
             if !same_mission_in_wizard {
                 self.save_current_mission_step();
             }
@@ -2295,18 +2311,15 @@ impl ShipDeckApp {
         }
     }
 
-    fn action_copy_prompt_and_write(
+    fn write_selected_brief(
         &mut self,
         ctx: &egui::Context,
         tokens: &ThemeTokens,
-        burst_origin: Option<Pos2>,
-    ) -> bool {
+    ) -> Option<CompiledMission> {
         if !self.require_saved_plan_draft(ctx, tokens) {
-            return false;
+            return None;
         }
-        let Some(compiled) = self.compiled_selected() else {
-            return false;
-        };
+        let compiled = self.compiled_selected()?;
         let missions_dir = self.storage.missions_dir(&self.data.settings);
         let file_name = compiled
             .mission_file_path
@@ -2316,41 +2329,60 @@ impl ShipDeckApp {
 
         match write_mission_file(&missions_dir, file_name, &compiled.mission_md) {
             Ok(written) => {
-                let text_to_copy = match self.output_tab {
-                    OutputTab::OneLiner => &compiled.one_liner,
-                    OutputTab::FullPrompt => &compiled.full_prompt,
-                    OutputTab::MissionMarkdown => &compiled.mission_md,
-                };
-                self.copy_text_safe(ctx, text_to_copy);
-                if let Some(m_id) = self.selected_mission_id
-                    && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
-                {
-                    m.last_mission_file = Some(written);
-                    m.last_copied_prompt_hash =
-                        Some(Mission::prompt_fingerprint(&compiled.mission_md));
-                    if self.data.settings.auto_mark_dispatched_on_copy
-                        && m.status == MissionStatus::Queued
-                    {
-                        m.status = MissionStatus::Dispatched;
-                        m.dispatched_at = Some(Timestamp::now());
-                    }
+                let id = self.selected_mission_id?;
+                let mission = self.data.missions.iter_mut().find(|m| m.id == id)?;
+                if mission.last_mission_file.as_ref() != Some(&written) {
+                    mission.last_mission_file = Some(written);
                     self.dirty = true;
                 }
-                let origin = burst_origin.unwrap_or_else(|| ctx.content_rect().center());
-                self.feedback.spawn_burst(
-                    origin,
-                    &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
-                    28,
-                );
-                self.feedback
-                    .push_toast("Prompt copied", tokens.accent_primary);
-                true
+                Some(compiled)
             }
             Err(err) => {
                 self.feedback
                     .push_toast(format!("Write failed: {err}"), tokens.accent_coral);
-                false
+                None
             }
+        }
+    }
+
+    fn action_copy_prompt_and_write(
+        &mut self,
+        ctx: &egui::Context,
+        tokens: &ThemeTokens,
+        burst_origin: Option<Pos2>,
+    ) -> bool {
+        let Some(compiled) = self.write_selected_brief(ctx, tokens) else {
+            return false;
+        };
+        let text_to_copy = match self.output_tab {
+            OutputTab::OneLiner => &compiled.one_liner,
+            OutputTab::FullPrompt => &compiled.full_prompt,
+            OutputTab::MissionMarkdown => &compiled.mission_md,
+        };
+        self.copy_text_safe(ctx, text_to_copy);
+        self.mark_prompt_copied(&compiled);
+        let origin = burst_origin.unwrap_or_else(|| ctx.content_rect().center());
+        self.feedback.spawn_burst(
+            origin,
+            &[tokens.accent_primary, tokens.accent_sky, tokens.accent_mint],
+            28,
+        );
+        self.feedback
+            .push_toast("Prompt copied", tokens.accent_primary);
+        true
+    }
+
+    fn mark_prompt_copied(&mut self, compiled: &CompiledMission) {
+        if let Some(m_id) = self.selected_mission_id
+            && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
+        {
+            m.last_copied_prompt_hash = Some(Mission::prompt_fingerprint(&compiled.mission_md));
+            if self.data.settings.auto_mark_dispatched_on_copy && m.status == MissionStatus::Queued
+            {
+                m.status = MissionStatus::Dispatched;
+                m.dispatched_at = Some(Timestamp::now());
+            }
+            self.dirty = true;
         }
     }
 
@@ -2367,18 +2399,7 @@ impl ShipDeckApp {
             return;
         };
         self.copy_text_safe(ctx, &compiled.full_prompt);
-        if let Some(m_id) = self.selected_mission_id
-            && let Some(m) = self.data.missions.iter_mut().find(|m| m.id == m_id)
-        {
-            m.last_copied_prompt_hash = Some(Mission::prompt_fingerprint(&compiled.mission_md));
-            if self.data.settings.auto_mark_dispatched_on_copy
-                && m.status == MissionStatus::Queued
-            {
-                m.status = MissionStatus::Dispatched;
-                m.dispatched_at = Some(Timestamp::now());
-            }
-            self.dirty = true;
-        }
+        self.mark_prompt_copied(&compiled);
         let origin = burst_origin.unwrap_or_else(|| ctx.content_rect().center());
         self.feedback.spawn_burst(
             origin,
@@ -2397,7 +2418,9 @@ impl ShipDeckApp {
         launch_ctx: WorktreeLaunchContext,
         burst_origin: Option<Pos2>,
     ) {
-        if !self.require_saved_plan_draft(ctx, tokens) {
+        if self.wizard_state.is_opening_worktree() {
+            self.feedback
+                .push_toast("Another launcher is already running.", tokens.accent_amber);
             return;
         }
         if !self.action_copy_prompt_and_write(ctx, tokens, burst_origin) {
@@ -3135,7 +3158,11 @@ impl ShipDeckApp {
                 if self.selected_mission_id != Some(id) {
                     self.save_current_mission_step();
                 }
-                let had_unread = self.clear_unread_reports_for_mission(id);
+                let had_unread = self
+                    .data
+                    .missions
+                    .iter()
+                    .any(|m| m.id == id && m.has_unread_reports);
                 self.active_app = ActiveApp::Missions;
                 self.return_wizard_step = None;
                 self.set_selected_mission(Some(id));
@@ -3438,6 +3465,11 @@ impl ShipDeckApp {
                 )
             });
 
+        if cmd_enter_shift || cmd_enter {
+            ctx.input_mut(|input| {
+                input.consume_key(input.modifiers, egui::Key::Enter);
+            });
+        }
         if cmd_enter_shift {
             self.action_copy_full_prompt(ctx, tokens, None);
         } else if cmd_enter {
@@ -3601,6 +3633,13 @@ impl ShipDeckApp {
     }
 
     fn poll_external_mission_changes(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
+        if let Some(deadline) = self.retry_save_at {
+            // Never reload on top of unsaved edits after a failed write.
+            if Instant::now() >= deadline {
+                self.dirty = true;
+            }
+            return;
+        }
         if self.dirty || self.last_disk_sync.elapsed() < REPORT_POLL_INTERVAL {
             return;
         }
@@ -3615,11 +3654,14 @@ impl ShipDeckApp {
         self.last_disk_sync = Instant::now();
 
         let changed = file_mtime(&self.storage.missions_index_path()) != self.known_missions_mtime;
-        if !changed && !self.storage.has_inbox_files() {
+        if self.retry_save_at.is_some()
+            || (!changed && !self.storage.has_matching_report(&self.data.missions))
+        {
             return;
         }
         if let Err(error) = self.sync_missions(false, tokens, viewing_step3_id) {
-            self.feedback.push_toast(format!("Report sync failed: {error}"), tokens.accent_coral);
+            self.feedback
+                .push_toast(format!("Report sync failed: {error}"), tokens.accent_coral);
             return;
         }
         for other in self.panes.values_mut() {
@@ -3649,7 +3691,6 @@ impl ShipDeckApp {
             self.set_selected_mission(fallback);
         }
         self.prune_task_drafts();
-
     }
 
     /// One transaction for both the idle poll and interactive saves. Don't
@@ -3666,7 +3707,7 @@ impl ShipDeckApp {
         let (missions, mtime) = storage.with_missions_lock(|| {
             let mut missions = if local_changes {
                 let mut working = self.data.missions.clone();
-                storage.merge_external_mission_reports(&mut working);
+                storage.try_merge_external_mission_reports(&mut working)?;
                 working
             } else {
                 storage.load_missions()?
@@ -3678,9 +3719,12 @@ impl ShipDeckApp {
                 let Some(old) = previous.get(&mission.id) else {
                     continue;
                 };
-                if let Some(report) = mission.reports.iter().rev().find(|r| {
-                    !old.reports.iter().any(|prior| prior.id == r.id)
-                }) {
+                if let Some(report) = mission
+                    .reports
+                    .iter()
+                    .rev()
+                    .find(|r| !old.reports.iter().any(|prior| prior.id == r.id))
+                {
                     if viewing != Some(mission.id) && !mission.has_unread_reports {
                         mission.has_unread_reports = true;
                         needs_write = true;
@@ -3698,7 +3742,7 @@ impl ShipDeckApp {
                     ((old.status != m.status || old.mission_done != m.mission_done)
                         && is_mission_group_done_in(&missions, m.group_key())
                         && !is_mission_group_done_in(&self.data.missions, old.group_key()))
-                        .then(|| m.display_label(&self.data.playbooks, "Task"))
+                    .then(|| m.display_label(&self.data.playbooks, "Task"))
                 });
             }
             if needs_write {
@@ -3715,13 +3759,15 @@ impl ShipDeckApp {
         if let Some(first) = notices.first() {
             if let Some(m) = self.data.missions.iter().find(|m| m.id == first.mission) {
                 let title = m.display_label(&self.data.playbooks, "Task");
-                self.feedback.push_toast(format!("Report: {title}"), tokens.accent_sky);
+                self.feedback
+                    .push_toast(format!("Report: {title}"), tokens.accent_sky);
             }
             for notice in notices {
                 notice.send(self.desktop_notifier.as_ref());
             }
         } else if let Some(title) = done_title {
-            self.feedback.push_toast(format!("Done: {title}"), tokens.accent_mint);
+            self.feedback
+                .push_toast(format!("Done: {title}"), tokens.accent_mint);
         }
         Ok(())
     }
@@ -3939,12 +3985,23 @@ impl ShipDeckApp {
     }
 
     fn persist_now(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
+        self.retry_save_at = None;
         let dirty = DirtyStores::diff(&self.data, &self.last_persisted);
         if !dirty.any() {
             self.dirty = false;
             return;
         }
 
+        // Keep the last recovery draft on disk until the committed task is safe.
+        if dirty.missions
+            && let Err(err) = self.sync_missions(true, tokens, viewing_step3_id)
+        {
+            self.feedback
+                .push_toast(format!("Save error: {err}"), tokens.accent_coral);
+            self.retry_save_at = Some(Instant::now() + REPORT_POLL_INTERVAL);
+            self.dirty = false;
+            return;
+        }
         if dirty.settings {
             match self.storage.save_settings(&self.data.settings) {
                 Ok(()) => self.last_persisted.settings = self.data.settings.clone(),
@@ -3970,12 +4027,12 @@ impl ShipDeckApp {
             }
         }
 
-        if dirty.missions
-            && let Err(err) = self.sync_missions(true, tokens, viewing_step3_id)
+        if (dirty.settings && self.data.settings != self.last_persisted.settings)
+            || (dirty.repos && self.data.repos != self.last_persisted.repos)
+            || (dirty.playbooks && self.data.playbooks != self.last_persisted.playbooks)
         {
-            self.feedback.push_toast(format!("Save error: {err}"), tokens.accent_coral);
+            self.retry_save_at = Some(Instant::now() + REPORT_POLL_INTERVAL);
         }
-
         self.dirty = false;
     }
 }
@@ -3993,14 +4050,6 @@ fn resolve_dropped_starting_file(file_path: &Path, working_dir: Option<&Path>) -
         }
     }
     file_path.display().to_string()
-}
-
-/// Mission file path text for the Step 3 "Copy Path" action, when requested and available.
-fn compiled_path_text(copy_requested: bool, compiled: Option<&CompiledMission>) -> Option<String> {
-    if !copy_requested {
-        return None;
-    }
-    compiled.map(|cached| cached.mission_file_path.display().to_string())
 }
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {
@@ -4075,8 +4124,9 @@ impl eframe::App for ShipDeckApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sync_drafts(true);
-        if self.dirty {
-            self.persist_now(&self.current_tokens.clone(), self.viewed_report_task());
+        if self.dirty || self.retry_save_at.is_some() {
+            let tokens = self.current_tokens;
+            self.persist_now(&tokens, self.viewed_report_task());
         }
         self.focus_menu_bar.clear();
     }
@@ -4304,6 +4354,104 @@ mod tests {
     }
 
     #[test]
+    fn closing_flushes_each_pass_draft_and_never_applies_a_stale_row_edit() {
+        let temp = TempDir::new("draft_exit");
+        let storage = StorageManager::with_root(&temp.0);
+        let first = crate::model::Mission {
+            extra_checks: vec!["Saved requirement".into()],
+            ..Default::default()
+        };
+        let first_id = first.id;
+        let second = first.create_next_pass(2, first_id);
+        let second_id = second.id;
+        storage.save_missions(&[first, second]).unwrap();
+        let mut app = ShipDeckApp::new(storage.clone());
+        app.wizard_state.checks.draft = "New unsaved requirement".into();
+        app.open_split(second_id);
+        app.wizard_state.draft_report_summary = "Partially verified".into();
+        app.wizard_state
+            .draft_report_findings
+            .push(crate::model::ReportFinding {
+                title: "Needs attention".into(),
+                ..Default::default()
+            });
+        app.wizard_state.editing_carried_check_idx = Some(0);
+        app.wizard_state.editing_carried_check_buf = "Pending revision".into();
+        eframe::App::on_exit(&mut app, None);
+
+        let mut reopened = ShipDeckApp::new(storage.clone());
+        assert_eq!(reopened.selected_mission_id, Some(second_id));
+        assert!(reopened.wizard_state.add_report_open);
+        assert_eq!(
+            reopened.wizard_state.draft_report_summary,
+            "Partially verified"
+        );
+        assert_eq!(
+            reopened.wizard_state.draft_report_findings[0].title,
+            "Needs attention"
+        );
+        assert_eq!(reopened.wizard_state.editing_carried_check_idx, Some(0));
+        assert!(
+            !reopened
+                .compiled_selected()
+                .unwrap()
+                .mission_md
+                .contains("Pending revision")
+        );
+        reopened.set_selected_mission(Some(first_id));
+        assert_eq!(
+            reopened.wizard_state.checks.draft,
+            "New unsaved requirement"
+        );
+        assert!(!reopened.wizard_state.add_report_open);
+        assert!(reopened.wizard_state.draft_report_summary.is_empty());
+
+        let mut missions = storage.load_missions().unwrap();
+        missions[1].carried_checks[0].text = "Replaced elsewhere".into();
+        storage.save_missions(&missions).unwrap();
+        let recovered = ShipDeckApp::new(storage);
+        assert_eq!(recovered.wizard_state.editing_carried_check_idx, None);
+        assert_eq!(recovered.wizard_state.checks.draft, "Pending revision");
+    }
+
+    #[test]
+    fn failed_task_save_keeps_inbox_and_edits_until_retry() {
+        let temp = TempDir::new("report_retry");
+        let storage = StorageManager::with_root(&temp.0);
+        let task = crate::model::Mission::default();
+        let id = task.id;
+        storage.save_missions(&[task]).unwrap();
+        let mut app = ShipDeckApp::new(storage.clone());
+        let tokens = app.current_tokens;
+        app.data.missions[0].title = "Preserve my edits".into();
+        app.dirty = true;
+        std::fs::create_dir_all(storage.report_inbox_dir()).unwrap();
+        let drop = storage.report_inbox_dir().join("reply.toml");
+        std::fs::write(&drop, format!("task_id = \"{id}\"\nsummary = \"Verified\"")).unwrap();
+        storage
+            .with_missions_lock(|| {
+                app.persist_now(&tokens, None);
+                Ok(())
+            })
+            .unwrap();
+        assert!(app.retry_save_at.is_some());
+        assert!(drop.exists());
+        assert!(app.data.missions[0].reports.is_empty());
+        app.poll_external_mission_changes_now(&tokens);
+        assert_eq!(app.data.missions[0].title, "Preserve my edits");
+        app.retry_save_at = Some(Instant::now());
+        app.poll_external_mission_changes(&tokens, None);
+        assert!(app.dirty);
+        app.persist_now(&tokens, None);
+        assert!(!drop.exists());
+        assert!(app.retry_save_at.is_none());
+        let saved = storage.load_missions().unwrap();
+        assert_eq!(saved[0].title, "Preserve my edits");
+        assert_eq!(saved[0].reports.len(), 1);
+        assert!(saved[0].has_unread_reports);
+    }
+
+    #[test]
     fn both_copy_actions_route_unsaved_requirement_to_plan() {
         let tmp = TempDir::new("copy_draft_guard");
         let mut app = ShipDeckApp::new(StorageManager::with_root(&tmp.0));
@@ -4337,7 +4485,10 @@ mod tests {
             crate::ui::wizard::step2_lock_reason(&mission, &[], "Unsaved requirement"),
             Some("Click Add to save your requirement to continue")
         );
-        assert_eq!(crate::ui::wizard::step2_lock_reason(&mission, &[], ""), None);
+        assert_eq!(
+            crate::ui::wizard::step2_lock_reason(&mission, &[], ""),
+            None
+        );
     }
 
     #[test]

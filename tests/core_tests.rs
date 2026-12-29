@@ -625,13 +625,7 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         ),
     )
     .expect("write report inbox item");
-    storage.with_missions_lock(|| {
-        let batch = storage.stage_report_inbox(&mut missions);
-        assert_eq!(batch.added, 1);
-        storage.save_missions(&missions)?;
-        batch.acknowledge();
-        Ok(())
-    }).unwrap();
+    assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
     assert!(!inbox.exists());
     let suggestion = &missions[0].reports[0].suggested_verifications[0];
     assert_eq!(suggestion.check, "Run integration tests with Redis.");
@@ -673,13 +667,7 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         .join(format!("report-{short_id}.toml"));
     fs::write(&template_path, template_toml).expect("write compiled template toml");
     let mut template_missions = vec![template_mission];
-    storage.with_missions_lock(|| {
-        let batch = storage.stage_report_inbox(&mut template_missions);
-        assert_eq!(batch.added, 1);
-        storage.save_missions(&template_missions)?;
-        batch.acknowledge();
-        Ok(())
-    }).unwrap();
+    assert_eq!(storage.ingest_report_inbox(&mut template_missions), 1);
     assert!(!template_path.exists());
     assert_eq!(template_missions[0].reports.len(), 1);
     assert_eq!(template_missions[0].reports[0].verdict, ReportVerdict::Approve);
@@ -1333,4 +1321,66 @@ fn selective_findings_follow_up_pass_carries_only_chosen_findings() {
     assert!(next_pass.reference_files.iter().any(|f| f == "src/db.rs"));
     assert!(next_pass.reference_files.iter().any(|f| f == "src/util.rs"));
     assert!(!next_pass.reference_files.iter().any(|f| f == "src/api.rs"));
+}
+
+#[test]
+fn brief_identity_tracks_untitled_work_and_distinguishes_matching_titles() {
+    let tmp = TempDir::new("brief_identity");
+    let now = Timestamp::now();
+    let compile = |task: &Mission| compile_mission(task, None, None, &[], &tmp.0, &tmp.0, now);
+    let mut task = Mission {
+        extra_checks: vec![
+            "Keep notes when switching\n![Reference image](</local/private.png>)".into(),
+        ],
+        ..Default::default()
+    };
+    let brief = compile(&task);
+    assert!(brief.one_liner.contains("Keep notes when switching"));
+    assert!(!brief.one_liner.contains("private.png"));
+    assert!(
+        brief
+            .mission_md
+            .starts_with("# Task: Keep notes when switching\n")
+    );
+    task.title = "Shared task title".repeat(12);
+    let mut other = task.clone();
+    other.id = Uuid::new_v4();
+    let first_path = compile(&task).mission_file_path;
+    assert_ne!(first_path, compile(&other).mission_file_path);
+    assert_eq!(first_path, compile(&task).mission_file_path);
+    assert!(first_path.file_name().unwrap().len() <= 80);
+}
+
+#[test]
+fn staging_never_removes_replaced_unmatched_or_partial_reports() {
+    let tmp = TempDir::new("drop_replacement");
+    let storage = StorageManager::with_root(&tmp.0);
+    let mut tasks = [Mission::default()];
+    let inbox = storage.report_inbox_dir();
+    fs::create_dir_all(&inbox).unwrap();
+    let drop = inbox.join("reply.toml");
+    let reply = format!("task_id = \"{}\"\nsummary = \"First\"", tasks[0].id);
+    fs::write(&drop, &reply).unwrap();
+    fs::write(inbox.join("partial.toml"), "summary = \"").unwrap();
+    fs::write(
+        inbox.join("other.toml"),
+        format!("task_id = \"{}\"", Uuid::new_v4()),
+    )
+    .unwrap();
+    storage
+        .with_missions_lock(|| {
+            let batch = storage.stage_report_inbox(&mut tasks);
+            assert_eq!(batch.added, 1);
+            fs::write(&drop, reply.replace("First", "Second")).unwrap();
+            storage.save_missions(&tasks)?;
+            batch.acknowledge();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 3);
+    assert!(fs::read_to_string(&drop).unwrap().contains("Second"));
+    assert_eq!(
+        storage.load_missions().unwrap()[0].reports[0].summary,
+        "First"
+    );
 }

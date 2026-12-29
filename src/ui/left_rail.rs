@@ -108,14 +108,18 @@ impl<'a> SidebarGroup<'a> {
         self.passes.last().expect("SidebarGroup is non-empty")
     }
 
-    fn latest_report(&self) -> Option<(&'a AgentReport, usize)> {
-        let latest = self.latest_pass();
-        if let Some(report) = latest.latest_report() {
-            return Some((report, latest.reports.len()));
-        }
+    fn unread_pass(&self) -> Option<&'a Mission> {
         self.passes
             .iter()
             .rev()
+            .copied()
+            .find(|m| m.has_unread_reports && !m.reports.is_empty())
+    }
+
+    fn latest_report(&self) -> Option<(&'a AgentReport, usize)> {
+        self.unread_pass()
+            .into_iter()
+            .chain(self.passes.iter().rev().copied())
             .find_map(|p| p.latest_report().map(|r| (r, p.reports.len())))
     }
 
@@ -2954,10 +2958,13 @@ fn render_mission_series_card(
             if state.open_snooze_menu_mission_id != Some(latest.id) {
                 state.close_snooze_menu();
             }
-            if is_collapsed {
+            let target = if is_collapsed {
                 state.collapsed_series.remove(&group.group_key);
-            }
-            actions.select_mission = Some(latest.id);
+                group.unread_pass().unwrap_or(latest)
+            } else {
+                latest
+            };
+            actions.select_mission = Some(target.id);
         }
     }
 

@@ -20,7 +20,6 @@ use crate::open_in::{
     parse_args_template, shell_cd_command,
 };
 use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
-use crate::model::mission::{PendingEdit, TaskDraft};
 use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 use crate::worktree::{
@@ -382,6 +381,10 @@ impl WizardState {
             let _ = tx.send(results);
             repaint_ctx.request_repaint();
         });
+    }
+
+    pub(crate) fn is_opening_worktree(&self) -> bool {
+        self.open_in_rx.is_some()
     }
 
     /// Launches the given `OpenTarget` against `launch_ctx` on a background thread.
@@ -953,11 +956,16 @@ impl WizardState {
         };
         TaskDraft {
             requirement: self.checks.draft.clone(),
-            edit: self.checks.editing.and_then(|i| {
-                Some(edit(i, mission.extra_checks.get(i)?, &self.checks.edit_buf))
-            }),
+            edit: self
+                .checks
+                .editing
+                .and_then(|i| Some(edit(i, mission.extra_checks.get(i)?, &self.checks.edit_buf))),
             carried_edit: self.editing_carried_check_idx.and_then(|i| {
-                Some(edit(i, &mission.carried_checks.get(i)?.text, &self.editing_carried_check_buf))
+                Some(edit(
+                    i,
+                    &mission.carried_checks.get(i)?.text,
+                    &self.editing_carried_check_buf,
+                ))
             }),
             report_agent: self.draft_report_agent.clone(),
             report_verdict: self.draft_report_verdict,
@@ -988,9 +996,11 @@ impl WizardState {
             if original != Some(&edit.original) {
                 // Recover as unsaved text if another app changed the row.
                 if !self.checks.draft.is_empty() {
-                    self.checks.draft.push_str("
+                    self.checks.draft.push_str(
+                        "
 
-");
+",
+                    );
                 }
                 self.checks.draft.push_str(&edit.text);
             } else if carried {
@@ -1018,18 +1028,20 @@ impl WizardState {
         self.draft_report_findings = draft.report_findings;
     }
 
-    pub(crate) fn pending_plan_reason(&self) -> Option<&'static str> {
-        if self.checks.editing.is_some() || self.editing_carried_check_idx.is_some() {
-            Some("Save or cancel the requirement edit on Plan first")
-        } else if !self.checks.draft.trim().is_empty() {
-            Some("Click Add to save your requirement to continue")
-        } else {
-            None
-        }
+    pub(crate) fn has_plan_edit(&self) -> bool {
+        self.checks.editing.is_some() || self.editing_carried_check_idx.is_some()
     }
 
-    pub(crate) fn plan_lock_reason(&self, mission: &Mission, playbooks: &[Playbook]) -> Option<&'static str> {
-        self.pending_plan_reason().or_else(|| step2_lock_reason(mission, playbooks, ""))
+    pub(crate) fn plan_lock_reason(
+        &self,
+        mission: &Mission,
+        playbooks: &[Playbook],
+    ) -> Option<&'static str> {
+        if self.has_plan_edit() {
+            Some("Save or cancel the requirement edit on Plan first")
+        } else {
+            step2_lock_reason(mission, playbooks, &self.checks.draft)
+        }
     }
 
     pub fn on_carried_check_removed(&mut self, removed_idx: usize) {
@@ -4631,11 +4643,6 @@ fn render_step3_copy(
             ui.add_space(8.0);
 
             // Secondary subtle row right below
-            let displayed_path = mission
-                .last_mission_file
-                .as_deref()
-                .unwrap_or(&c.mission_file_path);
-
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                 let full_resp = ui
@@ -4651,11 +4658,11 @@ fn render_step3_copy(
 
                 if ui
                     .add(
-                        StyledButton::new(tokens, "Copy File Path", ButtonTone::Secondary)
+                        StyledButton::new(tokens, "Save & Copy Path", ButtonTone::Secondary)
                             .font_size(11.5)
                             .corner_radius(7),
                     )
-                    .on_hover_text(displayed_path.display().to_string())
+                    .on_hover_text(format!("Save the current brief to {}", c.mission_file_path.display()))
                     .clicked()
                 {
                     actions.copy_file_path = true;
@@ -5228,6 +5235,12 @@ fn render_carried_checks_section(
                     actions,
                 ) {
                     Some(CarriedAction::Toggle(checked)) => toggle_idx = Some((idx, checked)),
+                    Some(CarriedAction::Edit) if state.editing_carried_check_idx.is_some() => {
+                        actions.toast = Some((
+                            "Save or cancel the current edit first".to_string(),
+                            tokens.accent_amber,
+                        ));
+                    }
                     Some(CarriedAction::Edit) => start_edit_idx = Some(idx),
                     Some(CarriedAction::Remove(id)) => {
                         actions.request_delete = Some(
@@ -5665,10 +5678,20 @@ fn render_log_report_body(
                     });
 
                     ui.add_space(8.0);
-                    let can_attach = !state.draft_report_summary.trim().is_empty()
-                        || !state.draft_report_findings.is_empty()
-                        || !state.draft_finding_title.trim().is_empty()
-                        || !state.draft_report_finding.trim().is_empty();
+                    let incomplete = state.draft_finding_title.trim().is_empty()
+                        && (!state.draft_finding_location.trim().is_empty()
+                            || !state.draft_finding_details.trim().is_empty());
+                    if incomplete {
+                        ui.colored_label(
+                            tokens.accent_amber,
+                            "Add a finding title or clear its location and details.",
+                        );
+                    }
+                    let can_attach = !incomplete
+                        && (!state.draft_report_summary.trim().is_empty()
+                            || !state.draft_report_findings.is_empty()
+                            || !state.draft_finding_title.trim().is_empty()
+                            || !state.draft_report_finding.trim().is_empty());
                     if ui
                         .add_enabled(
                             can_attach,
@@ -5712,6 +5735,8 @@ fn render_log_report_body(
                                 ..Default::default()
                             });
                             mission.mark_report_received();
+                            state.draft_report_agent.clear();
+                            state.draft_report_verdict = ReportVerdict::default();
                             state.draft_report_summary.clear();
                             state.draft_report_finding.clear();
                             state.draft_finding_severity = FindingSeverity::Major;
