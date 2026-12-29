@@ -614,7 +614,7 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         status: MissionStatus::Reviewing,
         ..Default::default()
     };
-    let mut missions = vec![mission.clone()];
+    let missions = vec![mission.clone()];
     fs::create_dir_all(storage.report_inbox_dir()).expect("create inbox");
     let inbox = storage.report_inbox_dir().join("review.toml");
     fs::write(
@@ -625,7 +625,9 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         ),
     )
     .expect("write report inbox item");
-    assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
+    storage.save_missions(&missions).unwrap();
+    assert_eq!(storage.ingest_report_inbox().unwrap(), 1);
+    let missions = storage.load_missions().unwrap();
     assert!(!inbox.exists());
     let suggestion = &missions[0].reports[0].suggested_verifications[0];
     assert_eq!(suggestion.check, "Run integration tests with Redis.");
@@ -666,8 +668,10 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         .report_inbox_dir()
         .join(format!("report-{short_id}.toml"));
     fs::write(&template_path, template_toml).expect("write compiled template toml");
-    let mut template_missions = vec![template_mission];
-    assert_eq!(storage.ingest_report_inbox(&mut template_missions), 1);
+    let template_missions = vec![template_mission];
+    storage.save_missions(&template_missions).unwrap();
+    assert_eq!(storage.ingest_report_inbox().unwrap(), 1);
+    let template_missions = storage.load_missions().unwrap();
     assert!(!template_path.exists());
     assert_eq!(template_missions[0].reports.len(), 1);
     assert_eq!(template_missions[0].reports[0].verdict, ReportVerdict::Approve);
@@ -1259,6 +1263,7 @@ fn selective_findings_follow_up_pass_carries_only_chosen_findings() {
         verdict: ReportVerdict::RequestChanges,
         summary: "Three findings discovered.".into(),
         suggested_verifications: Vec::new(),
+        submitted_checks_digest: None,
         findings: vec![
             ReportFinding {
                 severity: FindingSeverity::Blocker,

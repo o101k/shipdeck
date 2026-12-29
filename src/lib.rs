@@ -2,6 +2,7 @@ pub mod app;
 pub mod clipboard;
 pub mod compiler;
 pub mod fuzzy;
+pub mod mcp;
 pub mod menu_bar;
 pub mod model;
 pub mod notify;

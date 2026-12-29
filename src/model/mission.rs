@@ -20,6 +20,7 @@ pub(crate) fn requirement_label(text: &str) -> &str {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(schemars::JsonSchema)]
 pub enum MissionMode {
     #[default]
     Normal,
@@ -54,6 +55,7 @@ fn is_first_pass(pass: &u16) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(schemars::JsonSchema)]
 pub enum CarriedDisposition {
     #[default]
     StillStands,
@@ -963,6 +965,10 @@ pub struct AgentReport {
         deserialize_with = "crate::model::mission::read_suggestions"
     )]
     pub suggested_verifications: Vec<VerificationSuggestion>,
+    /// Suggestions may be consumed in review. Preserve retry identity without
+    /// restoring dismissed suggestions or keeping a second copy of their text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_checks_digest: Option<String>,
     pub findings: Vec<ReportFinding>,
 }
 
@@ -975,6 +981,7 @@ impl Default for AgentReport {
             verdict: ReportVerdict::Comment,
             summary: String::new(),
             suggested_verifications: Vec::new(),
+            submitted_checks_digest: None,
             findings: Vec::new(),
         }
     }

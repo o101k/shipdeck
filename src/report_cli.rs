@@ -88,7 +88,11 @@ pub fn parse_inbox_report_toml(raw: &str) -> Result<(String, AgentReport), Strin
     }
 
     let report = AgentReport {
-        id: payload.id.unwrap_or_else(Uuid::new_v4),
+        // A crash between commit and inbox acknowledgement must be replay-safe.
+        id: payload.id.unwrap_or_else(|| {
+            let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,raw.as_bytes());
+            Uuid::from_slice(&hash.as_ref()[..16]).expect("16 byte digest prefix")
+        }),
         created_at: Timestamp::now(),
         agent: if payload.agent.trim().is_empty() {
             "Agent".to_string()
@@ -96,6 +100,7 @@ pub fn parse_inbox_report_toml(raw: &str) -> Result<(String, AgentReport), Strin
             payload.agent.trim().to_string()
         },
         verdict,
+        submitted_checks_digest: None,
         suggested_verifications: payload.suggested_verifications.into_iter().filter(|s| {
             let single_line = |text: &str| !text.trim().is_empty() && !text.contains(['\r', '\n']);
             single_line(&s.check) && s.replaces.as_deref().is_none_or(single_line)
@@ -203,12 +208,30 @@ pub fn attach_report_in_memory(
     report: AgentReport,
 ) -> Result<(Uuid, bool), String> {
     let idx = find_mission_index(missions, mission_query)?;
-    let mission = &mut missions[idx];
-    let mission_id = mission.id;
-
-    if mission.reports.iter().any(|r| r.id == report.id) {
-        return Ok((mission_id, false));
+    let mission_id = missions[idx].id;
+    let mut report = report;
+    if !report.suggested_verifications.is_empty() {
+        let bytes=serde_json::to_vec(&report.suggested_verifications).map_err(|_|"Invalid suggestions")?;
+        let digest=aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256,&bytes);
+        report.submitted_checks_digest = Some(digest.as_ref().iter().map(|b|format!("{b:02x}")).collect());
     }
+    for task in missions.iter() {
+        if let Some(old) = task.reports.iter().find(|r| r.id == report.id) {
+            let mut retry = report;
+            retry.created_at = old.created_at;
+            if old.submitted_checks_digest.is_some() {
+                retry.suggested_verifications.clone_from(&old.suggested_verifications);
+            } else {
+                retry.submitted_checks_digest=None;
+            }
+            if task.id != mission_id || *old != retry {
+                return Err("Report ID already used for another target or payload".into());
+            }
+            return Ok((mission_id, false));
+        }
+    }
+    let mission = &mut missions[idx];
+    mission.has_unread_reports = true;
 
     mission.reports.push(report);
     if matches!(
@@ -333,6 +356,7 @@ pub fn run_report_command(storage: &StorageManager, args: &[String]) -> Result<S
                     agent.trim().to_string()
                 },
                 verdict,
+                submitted_checks_digest: None,
                 suggested_verifications: Vec::new(),
                 summary: summary.trim().to_string(),
                 findings: Vec::new(),

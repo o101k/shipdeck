@@ -17,6 +17,7 @@ pub use playbook::Playbook;
 pub use repo::{RepoCommands, RepoProfile, RepoVar};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(schemars::JsonSchema)]
 pub enum ThemeMode {
     #[default]
     Dark,
@@ -46,6 +47,7 @@ impl fmt::Display for ThemeMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(schemars::JsonSchema)]
 pub enum MissionStatus {
     #[default]
     Queued,

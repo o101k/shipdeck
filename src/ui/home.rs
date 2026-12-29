@@ -20,7 +20,7 @@ impl HomeActions {
     }
 }
 
-pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
+pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens, root: &std::path::Path) -> HomeActions {
     let mut actions = HomeActions::empty();
 
     searchable_scroll_area(
@@ -139,6 +139,7 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
             });
 
             handle_horizontal_group_arrows(ui, &tile_items);
+            crate::mcp::render_setup(ui, root);
         },
     );
 
