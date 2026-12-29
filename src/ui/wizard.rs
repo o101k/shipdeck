@@ -9,6 +9,7 @@ use egui::{
 use uuid::Uuid;
 
 use crate::compiler::CompiledMission;
+use crate::model::mission::{PendingEdit, TaskDraft};
 use crate::model::{
     AgentReport, AppSettings, CarriedCheck, CarriedDisposition, CarriedNote, FindingSeverity,
     FocusChip, Mission, MissionStatus, OpenTarget, OpenTargetKind, OutputTab, Playbook,
