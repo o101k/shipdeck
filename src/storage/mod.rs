@@ -11,6 +11,8 @@ use uuid::Uuid;
 use crate::model::{AppSettings, Mission, Playbook, RepoProfile};
 use crate::presets;
 
+mod reconcile;
+pub(crate) mod transaction;
 pub mod mission_writer;
 pub mod reference_images;
 pub mod toml_store;
@@ -397,6 +399,7 @@ impl StorageManager {
             )
         })?;
 
+        let _lock = toml_store::acquire_file_lock(&self.missions_lock_path(), MISSIONS_LOCK_TIMEOUT)?;
         let existing_any = self.store_paths().iter().any(|p| p.exists());
 
         if !existing_any {
@@ -485,57 +488,21 @@ impl StorageManager {
         merged
     }
 
-    /// Scans `<data_dir>/report-inbox/*.toml`, parses valid agent report drop-files, attaches
-    /// them to matching missions in `missions`, and removes successfully ingested files.
-    /// Returns the number of newly ingested reports.
-    pub fn ingest_report_inbox(&self, missions: &mut [Mission]) -> usize {
-        let inbox = self.report_inbox_dir();
-        let Ok(entries) = fs::read_dir(&inbox) else {
-            return 0;
-        };
-
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-            })
-            .collect();
-        files.sort();
-
-        let mut ingested = 0;
-        for path in files {
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok((mission_query, report)) = crate::report_cli::parse_inbox_report_toml(&raw)
-            else {
-                continue;
-            };
-            if let Ok((_, added)) =
-                crate::report_cli::attach_report_in_memory(missions, &mission_query, report)
-            {
-                let _ = fs::remove_file(&path);
-                if added {
-                    ingested += 1;
-                }
-            }
-        }
-        ingested
+    /// Commit valid inbox files for the current persisted tasks.
+    pub fn ingest_report_inbox(&self) -> Result<usize,String> {
+        self.with_missions_lock(|| {
+            let mut missions = self.load_missions()?;
+            let batch = self.stage_inbox(&mut missions);
+            let count = batch.added;
+            if count > 0 {self.save_missions(&missions)?;}
+            batch.acknowledge();
+            Ok(count)
+        })
     }
 
     /// Re-reads only `missions.toml` to pick up external disk changes.
     pub fn load_missions(&self) -> Result<Vec<Mission>, String> {
-        let mut warnings = Vec::new();
-        let missions = load_vec_part(&self.missions_index_path(), &mut warnings)?
-            .unwrap_or_default();
-        if let Some(w) = warnings.into_iter().next() {
-            return Err(w);
-        }
-        Ok(missions)
+        Ok(toml_store::read_strict::<VecWrapOwned<Mission>>(&self.missions_index_path())?.items)
     }
 
     /// Atomically writes only `settings.toml`.

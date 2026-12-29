@@ -34,6 +34,47 @@ Use the sidebar to switch between **Repos** and **Playbooks**. Repository export
 - **Keyboard-first navigation** — Open the fuzzy Command Palette with `Cmd+K` / `Ctrl+K`.
 - **Storage safety** — Atomic TOML writes, daily backups, dirty-store saves, a task store lock (`.missions.lock`), and report-inbox ingestion.
 
+## Connect an agent via MCP
+
+Install ShipDeck once on the computer where your agent runs. Open **Apps → Connect an agent via MCP**. Choose **Read only**, **Read and submit reports**, or **Edit and submit reports**. Copy the command for your client or merge the JSON into its existing private configuration. The app fills in its executable and current data directory, including paths with spaces. Restart the client and ask for **ShipDeck overview**. The desktop window can stay closed.
+
+Only connect a trusted client. It can read the entire selected ShipDeck workspace, including reports and images across repositories. Its model provider may receive this content. The copy buttons do not install anything or grant access themselves. Codex’s add command registers a user-wide server. Use a private workspace config for narrower scope. Never commit generated paths or transfer them to a different computer.
+
+For a release binary on your PATH, these are alternative one-time commands for editing. Remove `--write` for read-only access or substitute `--reports` for report submission without editing.
+
+```sh
+# Codex, user scope
+codex mcp add shipdeck -- shipdeck mcp --write
+codex mcp get shipdeck
+
+# Claude Code, local to this project
+claude mcp add --scope local --transport stdio shipdeck -- shipdeck mcp --write
+claude mcp get shipdeck
+```
+
+For Grok Build / Cursor use `.cursor/mcp.json`. For Antigravity use `.agents/mcp_config.json`. Merge the `shipdeck` entry from Apps into `mcpServers` in a trusted workspace. See the official guides for [Codex](https://developers.openai.com/codex/mcp/), [Claude Code](https://code.claude.com/docs/en/mcp), [Grok Build / Cursor](https://docs.grok.com/build/agents-window/mcp) and [Antigravity](https://antigravity.google/docs/mcp/).
+
+Try asking your agent to do any of the following.
+
+- “Use ShipDeck to find my active checkout tasks, read the most recent pass and summarize outstanding findings.”
+- “Create a task for the API repo with a regression test requirement. Show me the generated brief before dispatch.”
+- “Add the failure case to the requirements, submit the verification report to this exact pass and start a follow-up for its major finding.”
+
+A client calls `task_list`, then `task_get` with the exact `task_id`. For an edit, pass the last `revision` as `expected_revision`, for example `task_update` with `{"task_id":"<UUID>","expected_revision":"<revision>","fields":{"notes":"Verify restart"}}`. Refresh and reconsider after a conflict. To report, generate one UUID, preserve the payload across retries and call `report_submit` directly.
+
+```json
+{
+  "task_id": "e80f785b-92cd-4db2-a191-d8c0c8929121",
+  "pass_number": 2,
+  "report_id": "a43e054a-6d9c-4bb9-9370-78492d0a6eb8",
+  "agent": "Codex",
+  "verdict": "complete",
+  "summary": "The restart regression test now passes."
+}
+```
+
+Replace the example IDs and pass number. ShipDeck uses local stdio and requires no token or background server. See the [43-tool coverage matrix, safety limits and protocol guide](docs/mcp.md).
+
 ## Quickstart
 
 ### Run directly
@@ -89,7 +130,7 @@ ShipDeck stores state in four versioned TOML files: `settings.toml`, `repos.toml
 - **Legacy directory migration:** Existing `SquadDeck` / `SquadDeck-dev` data directories are copied non-destructively when the new target has no store files.
 - **Task briefs:** `<data_dir>/missions/YYYY-MM-DD-<repo-slug>-<task-slug>.md`
 - **Daily backups:** `<data_dir>/backups/YYYY-MM-DD/`, retaining the newest 10 dated snapshots.
-- **Concurrency:** Only changed stores are written. Task index updates (`missions.toml`) use `<data_dir>/.missions.lock` and merge external reports before saving.
+- **Concurrency:** Only changed stores are written. The desktop, MCP and report CLI coordinate through `.missions.lock` with a persistent OS lock guard. Unrelated edits merge by record and field. Conflicting GUI edits can be saved separately for recovery.
 - **Old files:** `templates.toml`, `blueprints.toml`, and `stats.toml` are no longer loaded and are removed by `--fresh`.
 
 ## Releases

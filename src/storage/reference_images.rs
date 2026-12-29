@@ -129,8 +129,16 @@ fn decode_png_file(path: &Path) -> Result<egui::ColorImage, String> {
     if !meta.is_file() || meta.len() == 0 || meta.len() > (MAX_PIXELS as u64 * 5) {
         return Err("Image is empty, not a regular file, or too large (up to 16 megapixels).".into());
     }
-    let mut reader =
-        image::ImageReader::open(path).map_err(|_| "Image file could not be opened.".to_string())?;
+    let reader = image::ImageReader::open(path).map_err(|_| "Image file could not be opened.".to_string())?;
+    decode_png(reader)
+}
+
+pub(crate) fn save_png(root: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    save(root, &decode_png(reader)?)
+}
+
+fn decode_png<R: std::io::BufRead + std::io::Seek>(mut reader: image::ImageReader<R>) -> Result<egui::ColorImage, String> {
     reader.set_format(ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION as u32);

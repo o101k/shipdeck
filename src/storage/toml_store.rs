@@ -20,6 +20,7 @@ const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub struct FileLockGuard {
     path: PathBuf,
+    _coordination: fs::File,
 }
 
 impl Drop for FileLockGuard {
@@ -37,6 +38,24 @@ pub fn acquire_file_lock(lock_path: &Path, timeout: Duration) -> Result<FileLock
         .map_err(|e| format!("Failed to create lock directory {}: {e}", parent.display()))?;
 
     let deadline = Instant::now() + timeout;
+    // Serialize stale-file recovery too. A long-running live writer must never
+    // lose ownership just because the legacy lockfile grew older than 30s.
+    // Keep a stable inode. The OS drops this lock on close or process death.
+    let coordination = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path.with_extension("guard"))
+        .map_err(|e| format!("Cannot open storage guard: {e}"))?;
+    loop {
+        match coordination.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(LOCK_RETRY_INTERVAL)
+            }
+            Err(e) => return Err(format!("Cannot lock storage: {e}")),
+        }
+    }
     loop {
         match OpenOptions::new()
             .write(true)
@@ -52,6 +71,7 @@ pub fn acquire_file_lock(lock_path: &Path, timeout: Duration) -> Result<FileLock
                 );
                 return Ok(FileLockGuard {
                     path: lock_path.to_path_buf(),
+                    _coordination: coordination,
                 });
             }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
@@ -135,10 +155,14 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp_path = parent.join(tmp_name);
 
     let write_res = (|| -> Result<(), String> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(&tmp_path)
             .map_err(|e| format!("Failed to open temp file {}: {e}", tmp_path.display()))?;
         file.write_all(bytes)
@@ -179,10 +203,7 @@ pub fn load_toml_safe<T: DeserializeOwned>(
         Ok(content) => content,
         Err(err) => {
             let backup_note = backup_corrupt_file(path);
-            let msg = format!(
-                "Could not read {}: {err}. {backup_note}",
-                path.display()
-            );
+            let msg = format!("Could not read {}: {err}. {backup_note}", path.display());
             return Ok((None, Some(msg)));
         }
     };
@@ -222,9 +243,9 @@ fn backup_corrupt_file(path: &Path) -> String {
                 "Copied corrupt file to {} (rename failed: {rename_err})",
                 backup_path.display()
             ),
-            Err(copy_err) => format!(
-                "Failed to back up corrupt file ({rename_err}; copy failed: {copy_err})"
-            ),
+            Err(copy_err) => {
+                format!("Failed to back up corrupt file ({rename_err}; copy failed: {copy_err})")
+            }
         },
     }
 }
@@ -239,4 +260,21 @@ fn build_backup_path(path: &Path, timestamp: &str) -> PathBuf {
         Some(parent) => parent.join(backup_name),
         None => PathBuf::from(backup_name),
     }
+}
+
+/// Unlike interactive startup recovery, a background reader must never move,
+/// repair, or overwrite a store that it cannot completely interpret.
+pub(super) fn read_strict<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    let invalid = || "Unreadable, unsupported or unsafe ShipDeck store".to_string();
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        Ok(meta) if meta.is_file() => (),
+        _ => return Err(invalid()),
+    }
+    let raw = fs::read_to_string(path).map_err(|_| invalid())?;
+    let env: TomlEnvelope<T> = toml::from_str(&raw).map_err(|_| invalid())?;
+    if env.schema_version > CURRENT_SCHEMA_VERSION {
+        return Err(invalid());
+    }
+    Ok(env.data)
 }

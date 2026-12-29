@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use jiff::{Timestamp, ZonedDateTime};
 use egui::{CentralPanel, Color32, Frame, Margin, Pos2};
@@ -127,7 +127,7 @@ pub struct ShipDeckApp {
     pub custom_snooze_modal: CustomSnoozeModalState,
     pub feedback: FeedbackEngine,
     last_disk_sync: Instant,
-    known_missions_mtime: Option<SystemTime>,
+    save_conflict: bool,
     last_persisted: AppData,
     dirty: bool,
     last_theme_applied: Option<ThemeMode>,
@@ -227,7 +227,6 @@ impl ShipDeckApp {
         let playbooks_state =
             SimplePlaybooksState::with_selected(data.playbooks.first().map(|t| t.id));
 
-        let known_missions_mtime = file_mtime(&storage.missions_index_path());
 
         let mut left_rail_state = LeftRailState::default();
         if let Some(sel_id) = selected_mission_id
@@ -269,7 +268,7 @@ impl ShipDeckApp {
             custom_snooze_modal: CustomSnoozeModalState::default(),
             feedback,
             last_disk_sync: Instant::now(),
-            known_missions_mtime,
+            save_conflict: false,
             last_persisted,
             dirty: false,
             last_theme_applied: None,
@@ -714,7 +713,7 @@ impl ShipDeckApp {
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                             match self.active_app {
                                 ActiveApp::Home => {
-                                    let h_actions = render_home(ui, &tokens);
+                                    let h_actions = render_home(ui, &tokens, self.storage.root_dir());
                                     if h_actions.open_missions {
                                         self.active_app = ActiveApp::Missions;
                                         if self.is_on_step3()
@@ -1010,6 +1009,24 @@ impl ShipDeckApp {
             anchor_focus_to_central_panel(&ctx);
         }
 
+        if self.save_conflict {
+            egui::Modal::new(egui::Id::unique("concurrent-edit")).show(&ctx, |ui| {
+                ui.set_max_width(410.0);
+                ui.heading("Another editor changed the same data");
+                ui.label("Saving paused. Keep a separate local copy of your edits and reload the latest ShipDeck data. The copy stays private in your data directory.");
+                if ui.button("Save recovery copy and reload").clicked() {
+                    match self.storage.save_recovery_copy(&self.data) {
+                        Ok(name) => {
+                            self.data.clone_from(&self.last_persisted);
+                            self.save_conflict = false;
+                            self.reload_external_missions(&tokens, self.viewed_report_task());
+                            self.feedback.push_toast(format!("Saved {name}"), tokens.accent_amber);
+                        }
+                        Err(e) => self.feedback.push_toast(e,tokens.accent_coral),
+                    }
+                }
+            });
+        }
         self.feedback.tick_and_render(&ctx, &tokens);
 
         self.invalidate_step3_compiled_cache(&ctx);
@@ -3672,100 +3689,34 @@ impl ShipDeckApp {
     fn reload_external_missions(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
         self.last_disk_sync = Instant::now();
 
-        let before_report_ids: HashMap<Uuid, HashSet<Uuid>> = self
-            .data
-            .missions
-            .iter()
-            .map(|m| (m.id, m.reports.iter().map(|r| r.id).collect()))
-            .collect();
-
-        let ingested_inbox = self.storage.ingest_report_inbox(&mut self.data.missions);
-        if ingested_inbox > 0 {
-            let mut notifications: Vec<ReportNotice> = Vec::new();
-            for m in &mut self.data.missions {
-                let prev = before_report_ids.get(&m.id);
-                let latest_new = m
-                    .reports
-                    .iter()
-                    .rev()
-                    .find(|r| prev.is_none_or(|ids| !ids.contains(&r.id)));
-                if let Some(new_report) = latest_new {
-                    if viewing_step3_id != Some(m.id) {
-                        m.has_unread_reports = true;
-                    }
-                    notifications.push(ReportNotice::new(
-                        m,
-                        m.display_label(&self.data.playbooks, "Task"),
-                        new_report,
-                    ));
-                }
+        if self.save_conflict { return; }
+        let merged = match self.storage.sync_gui(&self.last_persisted, &self.data, viewing_step3_id) {
+            Ok(merged) => merged,
+            Err(err) => {
+                self.save_conflict = err == "Concurrent edit to the same data";
+                self.feedback.push_toast(format!("Save error: {err}"), tokens.accent_coral);
+                return;
             }
-            for notice in notifications {
-                notice.send(self.desktop_notifier.as_ref());
-            }
-            self.dirty = true;
-            self.feedback.push_toast(
-                format!("Ingested {ingested_inbox} inbox report(s)"),
-                tokens.accent_sky,
-            );
-            return;
-        }
-
-        let m_mtime = file_mtime(&self.storage.missions_index_path());
-        if m_mtime == self.known_missions_mtime {
-            return;
-        }
-        self.known_missions_mtime = m_mtime;
-
-        let Ok(mut new_missions) = self.storage.load_missions() else {
-            return;
         };
-
-        let mut new_report_title: Option<String> = None;
-        let mut newly_done_title: Option<String> = None;
-        let mut gained_reports: Vec<ReportNotice> = Vec::new();
-        for nm in &new_missions {
-            if let Some(old) = self.data.missions.iter().find(|m| m.id == nm.id) {
-                let label = || nm.display_label(&self.data.playbooks, "Task");
-                let prev = before_report_ids.get(&nm.id);
-                let latest_new = nm
-                    .reports
-                    .iter()
-                    .rev()
-                    .find(|r| prev.is_none_or(|ids| !ids.contains(&r.id)));
-                if let Some(new_report) = latest_new {
-                    let title = label();
-                    if new_report_title.is_none() {
-                        new_report_title = Some(title.clone());
-                    }
-                    gained_reports.push(ReportNotice::new(nm, title, new_report));
-                }
-                if is_mission_group_done_in(&new_missions, nm.group_key())
-                    && !is_mission_group_done_in(&self.data.missions, old.group_key())
-                    && newly_done_title.is_none()
-                {
-                    newly_done_title = Some(label());
-                }
+        self.dirty = false;
+        self.last_persisted.clone_from(&merged);
+        if merged == self.data { return; }
+        let mut new_report_title = None;
+        let mut newly_done_title = None;
+        for m in &merged.missions {
+            let old = self.data.missions.iter().find(|old| old.id == m.id);
+            for report in m.reports.iter().filter(|r| old.is_none_or(|o| !o.reports.iter().any(|prev| prev.id == r.id))) {
+                let label = m.display_label(&merged.playbooks, "Task");
+                new_report_title.get_or_insert_with(||label.clone());
+                ReportNotice::new(m, label, report).send(self.desktop_notifier.as_ref());
+            }
+            if newly_done_title.is_none() && old.is_some_and(|previous| previous.status != m.status)
+                && is_mission_group_done_in(&merged.missions, m.group_key())
+                && !is_mission_group_done_in(&self.data.missions, m.group_key()) {
+                newly_done_title = Some(m.display_label(&merged.playbooks, "Task"));
             }
         }
-
-        self.last_persisted.missions = new_missions.clone();
-        let mut unread_changed = false;
-        for notice in gained_reports {
-            let mission_id = notice.mission;
-            if viewing_step3_id != Some(mission_id)
-                && let Some(m) = new_missions.iter_mut().find(|m| m.id == mission_id)
-                && !m.has_unread_reports
-            {
-                m.has_unread_reports = true;
-                unread_changed = true;
-            }
-            notice.send(self.desktop_notifier.as_ref());
-        }
-        self.data.missions = new_missions;
-        if unread_changed {
-            self.dirty = true;
-        }
+        self.data = merged;
         for other in self.panes.values_mut() {
             other.preview = None;
         }
@@ -4016,100 +3967,7 @@ impl ShipDeckApp {
     }
 
     fn persist_now(&mut self, tokens: &ThemeTokens, viewing_step3_id: Option<Uuid>) {
-        let dirty = DirtyStores::diff(&self.data, &self.last_persisted);
-        if !dirty.any() {
-            self.dirty = false;
-            return;
-        }
-
-        if dirty.settings {
-            match self.storage.save_settings(&self.data.settings) {
-                Ok(()) => self.last_persisted.settings = self.data.settings.clone(),
-                Err(err) => self
-                    .feedback
-                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
-            }
-        }
-        if dirty.repos {
-            match self.storage.save_repos(&self.data.repos) {
-                Ok(()) => self.last_persisted.repos = self.data.repos.clone(),
-                Err(err) => self
-                    .feedback
-                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
-            }
-        }
-        if dirty.playbooks {
-            match self.storage.save_playbooks(&self.data.playbooks) {
-                Ok(()) => self.last_persisted.playbooks = self.data.playbooks.clone(),
-                Err(err) => self
-                    .feedback
-                    .push_toast(format!("Save error: {err}"), tokens.accent_coral),
-            }
-        }
-
-        if dirty.missions {
-            let before_report_ids: HashMap<Uuid, HashSet<Uuid>> = self
-                .data
-                .missions
-                .iter()
-                .map(|m| (m.id, m.reports.iter().map(|r| r.id).collect()))
-                .collect();
-            let storage = &self.storage;
-            let playbooks = &self.data.playbooks;
-            let missions = &mut self.data.missions;
-            let save_res = storage.with_missions_lock(|| {
-                let merged_reports = storage.merge_external_mission_reports(missions)
-                    + storage.ingest_report_inbox(missions);
-                let mut notifications: Vec<ReportNotice> = Vec::new();
-                if merged_reports > 0 {
-                    for m in missions.iter_mut() {
-                        let prev = before_report_ids.get(&m.id);
-                        let latest_new = m
-                            .reports
-                            .iter()
-                            .rev()
-                            .find(|r| prev.is_none_or(|ids| !ids.contains(&r.id)));
-                        if let Some(new_report) = latest_new {
-                            if viewing_step3_id != Some(m.id) {
-                                m.has_unread_reports = true;
-                            }
-                            notifications.push(ReportNotice::new(
-                                m,
-                                m.display_label(playbooks, "Task"),
-                                new_report,
-                            ));
-                        }
-                    }
-                }
-                storage.save_missions(missions)?;
-                Ok((merged_reports, notifications))
-            });
-
-            match save_res {
-                Ok((merged_reports, notifications)) => {
-                    self.last_persisted.missions = self.data.missions.clone();
-                    self.known_missions_mtime =
-                        file_mtime(&self.storage.missions_index_path());
-                    // Saving may have merged external reports into the missions.
-                    self.cached_step3_compiled = None;
-                    for notice in notifications {
-                        notice.send(self.desktop_notifier.as_ref());
-                    }
-                    if merged_reports > 0 {
-                        self.feedback.push_toast(
-                            format!("Merged {merged_reports} report(s)"),
-                            tokens.accent_sky,
-                        );
-                    }
-                }
-                Err(err) => {
-                    self.feedback
-                        .push_toast(format!("Save error: {err}"), tokens.accent_coral);
-                }
-            }
-        }
-
-        self.dirty = false;
+        self.reload_external_missions(tokens, viewing_step3_id);
     }
 }
 
@@ -4134,10 +3992,6 @@ fn compiled_path_text(copy_requested: bool, compiled: Option<&CompiledMission>) 
         return None;
     }
     compiled.map(|cached| cached.mission_file_path.display().to_string())
-}
-
-fn file_mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 fn resolve_step_for_mission_with_playbooks(
@@ -4207,6 +4061,9 @@ impl eframe::App for ShipDeckApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.save_conflict {
+            let _ = self.storage.save_recovery_copy(&self.data);
+        }
         self.focus_menu_bar.clear();
     }
 }
@@ -4214,7 +4071,7 @@ impl eframe::App for ShipDeckApp {
 /// Moves every mission in `source_group_key` before or immediately after the
 /// first contiguous run of `target_group_key` so sidebar group order updates
 /// deterministically without scattering passes of either series.
-fn reorder_mission_group_in_vec(
+pub(crate) fn reorder_mission_group_in_vec(
     missions: &mut Vec<Mission>,
     source_group_key: Uuid,
     target_group_key: Uuid,

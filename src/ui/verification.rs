@@ -405,6 +405,22 @@ fn edit_row(
     .inner
 }
 
+/// Apply a reviewed suggestion under the same duplicate and exact-match rules as the editor.
+pub(crate) fn approve(notes: &mut String, suggestion: &VerificationSuggestion, text: &str) -> Result<(), &'static str> {
+    let lines = rows(notes);
+    let target = if let Some(old) = &suggestion.replaces {
+        let mut matches = lines.iter().enumerate().filter(|(_, line)| content(line)==content(old));
+        let Some((i,_)) = matches.next() else { return Err("Check no longer exists"); };
+        if matches.next().is_some() {return Err("Ambiguous check");}
+        Some(i)
+    } else {None};
+    if text.contains(['\r','\n']) || !valid_check(&lines,text,None) {
+        return Err("Empty, multiline or duplicate verification");
+    }
+    apply(notes,target,text);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

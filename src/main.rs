@@ -30,6 +30,13 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(first) = args.first().map(String::as_str) {
         match first {
+            "mcp" => {
+                if let Err(message) = shipdeck::mcp::run(&args[1..]) {
+                    eprintln!("{message}");
+                    process::exit(1);
+                }
+                return Ok(());
+            }
             "--export-icon" => {
                 let out_path = args
                     .get(1)
@@ -181,6 +188,7 @@ fn print_gui_usage() {
         "Usage: shipdeck [options] [subcommand]\n\
          \n\
          Subcommands:\n\
+         \x20 mcp [options]           Local agent server (shipdeck mcp --help)\n\
          \x20 report [options]        Attach an agent report to a mission (`shipdeck report --help`)\n\
          \n\
          Options:\n\

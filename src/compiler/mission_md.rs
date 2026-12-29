@@ -273,7 +273,14 @@ pub fn render_mission_markdown(
         let report_path = report_inbox_dir.join(format!("report-{short_id}.toml"));
         out.push_str("## Reporting Back to ShipDeck\n\n");
         out.push_str(&format!(
-            "Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"{verification_hint}\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
+            "Prefer the registered ShipDeck MCP server. Use `task_get` with task_id `{}` to verify pass {}. Call `report_submit` with that task_id, pass_number {}, a new UUID report_id, agent, verdict, summary and any findings or suggested_verifications. Reuse the same ID and payload on retry. After success, stop. Never submit twice, search for ShipDeck files or change client permissions. If denied or the outcome is uncertain, return your report in chat.\n\n",
+            mission.id, mission.effective_pass_number(), mission.effective_pass_number()
+        ));
+        if report_inbox_dir.as_os_str().is_empty() {
+            return out;
+        }
+        out.push_str(&format!(
+            "Only if MCP is unavailable and you have local write permission, use this fallback. Write a TOML report to:\n\n`{}`\n\nCreate the directory if needed.\n\n```toml\ntask_id = \"{}\"\nagent = \"Agent\"\nverdict = \"complete\" # complete | needs_follow_up | note | blocked (also accepts approve | request_changes | comment)\nsummary = \"Outcome, verification results, and gaps.\"{verification_hint}\n\n# Optional: repeat [[findings]] for each issue, risk, or follow-up item (omit if none)\n[[findings]]\nseverity = \"major\" # blocker | major | minor | nit | info\ntitle = \"Short title\"\nfile = \"path/to/file.rs\"\nline = 42\ndetails = \"Confirmed details, evidence, or next steps.\"\n```\n\nIf the path is unavailable, return the summary and findings in your response.\n",
             report_path.display(),
             mission.id,
         ));
