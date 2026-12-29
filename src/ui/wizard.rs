@@ -20,6 +20,7 @@ use crate::open_in::{
     parse_args_template, shell_cd_command,
 };
 use crate::repo_inspect::{GitWorkspaceInfo, inspect_git_workspace, paths_match};
+use crate::model::mission::{PendingEdit, TaskDraft};
 use crate::report_cli::parse_finding_spec;
 use crate::storage::AppData;
 use crate::worktree::{
@@ -944,10 +945,91 @@ impl WizardState {
         }
     }
 
-    pub fn reset_step2_editors(&mut self) {
-        self.checks.cancel_edit();
+    pub(crate) fn task_draft(&self, mission: &Mission) -> TaskDraft {
+        let edit = |index: usize, original: &str, text: &str| PendingEdit {
+            index,
+            original: original.to_owned(),
+            text: text.to_owned(),
+        };
+        TaskDraft {
+            requirement: self.checks.draft.clone(),
+            edit: self.checks.editing.and_then(|i| {
+                Some(edit(i, mission.extra_checks.get(i)?, &self.checks.edit_buf))
+            }),
+            carried_edit: self.editing_carried_check_idx.and_then(|i| {
+                Some(edit(i, &mission.carried_checks.get(i)?.text, &self.editing_carried_check_buf))
+            }),
+            report_agent: self.draft_report_agent.clone(),
+            report_verdict: self.draft_report_verdict,
+            report_summary: self.draft_report_summary.clone(),
+            report_finding: self.draft_report_finding.clone(),
+            finding_severity: self.draft_finding_severity,
+            finding_title: self.draft_finding_title.clone(),
+            finding_location: self.draft_finding_location.clone(),
+            finding_details: self.draft_finding_details.clone(),
+            report_findings: self.draft_report_findings.clone(),
+        }
+    }
+
+    pub(crate) fn restore_task_draft(&mut self, mission: Option<&Mission>, draft: TaskDraft) {
+        self.checks = Default::default();
+        self.checks.draft = draft.requirement;
         self.editing_carried_check_idx = None;
         self.editing_carried_check_buf.clear();
+        for (pending, carried) in [(draft.edit, false), (draft.carried_edit, true)] {
+            let Some(edit) = pending else { continue };
+            let original = mission.and_then(|m| {
+                if carried {
+                    m.carried_checks.get(edit.index).map(|check| &check.text)
+                } else {
+                    m.extra_checks.get(edit.index)
+                }
+            });
+            if original != Some(&edit.original) {
+                // Recover as unsaved text if another app changed the row.
+                if !self.checks.draft.is_empty() {
+                    self.checks.draft.push_str("
+
+");
+                }
+                self.checks.draft.push_str(&edit.text);
+            } else if carried {
+                self.editing_carried_check_idx = Some(edit.index);
+                self.editing_carried_check_buf = edit.text;
+            } else {
+                self.checks.editing = Some(edit.index);
+                self.checks.edit_buf = edit.text;
+            }
+        }
+        self.add_report_open = !draft.report_summary.is_empty()
+            || !draft.report_finding.is_empty()
+            || !draft.finding_title.is_empty()
+            || !draft.finding_details.is_empty()
+            || !draft.finding_location.is_empty()
+            || !draft.report_findings.is_empty();
+        self.draft_report_agent = draft.report_agent;
+        self.draft_report_verdict = draft.report_verdict;
+        self.draft_report_summary = draft.report_summary;
+        self.draft_report_finding = draft.report_finding;
+        self.draft_finding_severity = draft.finding_severity;
+        self.draft_finding_title = draft.finding_title;
+        self.draft_finding_location = draft.finding_location;
+        self.draft_finding_details = draft.finding_details;
+        self.draft_report_findings = draft.report_findings;
+    }
+
+    pub(crate) fn pending_plan_reason(&self) -> Option<&'static str> {
+        if self.checks.editing.is_some() || self.editing_carried_check_idx.is_some() {
+            Some("Save or cancel the requirement edit on Plan first")
+        } else if !self.checks.draft.trim().is_empty() {
+            Some("Click Add to save your requirement to continue")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn plan_lock_reason(&self, mission: &Mission, playbooks: &[Playbook]) -> Option<&'static str> {
+        self.pending_plan_reason().or_else(|| step2_lock_reason(mission, playbooks, ""))
     }
 
     pub fn on_carried_check_removed(&mut self, removed_idx: usize) {
@@ -1166,11 +1248,7 @@ pub fn render_wizard(
         &data.playbooks,
         cached_git_info,
     );
-    let step3_lock_reason = step2_lock_reason(
-        &data.missions[m_idx],
-        &data.playbooks,
-        &state.checks.draft,
-    );
+    let step3_lock_reason = state.plan_lock_reason(&data.missions[m_idx], &data.playbooks);
 
     state.open_in_menu_opened_this_frame = false;
 
@@ -1217,7 +1295,6 @@ pub fn render_wizard(
     let mission_changed = prev_mission.is_some() && prev_mission != Some(mission_id);
     if mission_changed {
         state.step_slide_dir = 0.0;
-        state.reset_step2_editors();
     } else if let Some(prev) = prev_step
         && prev != step
     {
@@ -2347,7 +2424,6 @@ fn apply_repo_card_selection(
         } else if repo_changed && repo.default_playbook_id.is_none() {
             mission.fresh_review = false;
         }
-        state.reset_step2_editors();
     }
 
     if let Some(saved_local) = &repo.local_path
@@ -4001,7 +4077,7 @@ fn render_step2_checks(
         }
 
         ui.add_space(12.0);
-        let lock_reason = step2_lock_reason(mission, playbooks, &state.checks.draft);
+        let lock_reason = state.plan_lock_reason(mission, playbooks);
         let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
@@ -4076,7 +4152,7 @@ fn render_step2_fast_checks(
         render_carried_notes_section(ui, tokens, mission, actions);
         render_starting_files_section(ui, tokens, mission, actions);
         ui.add_space(12.0);
-        let lock_reason = step2_lock_reason(mission, playbooks, &state.checks.draft);
+        let lock_reason = state.plan_lock_reason(mission, playbooks);
         let can_continue = lock_reason.is_none();
         ui.horizontal(|ui| {
             if ui
@@ -5635,12 +5711,7 @@ fn render_log_report_body(
                                 findings,
                                 ..Default::default()
                             });
-                            if matches!(
-                                mission.status,
-                                MissionStatus::Queued | MissionStatus::Dispatched
-                            ) {
-                                mission.status = MissionStatus::Reviewing;
-                            }
+                            mission.mark_report_received();
                             state.draft_report_summary.clear();
                             state.draft_report_finding.clear();
                             state.draft_finding_severity = FindingSeverity::Major;

@@ -625,7 +625,13 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         ),
     )
     .expect("write report inbox item");
-    assert_eq!(storage.ingest_report_inbox(&mut missions), 1);
+    storage.with_missions_lock(|| {
+        let batch = storage.stage_report_inbox(&mut missions);
+        assert_eq!(batch.added, 1);
+        storage.save_missions(&missions)?;
+        batch.acknowledge();
+        Ok(())
+    }).unwrap();
     assert!(!inbox.exists());
     let suggestion = &missions[0].reports[0].suggested_verifications[0];
     assert_eq!(suggestion.check, "Run integration tests with Redis.");
@@ -667,7 +673,13 @@ fn report_inbox_ingestion_and_follow_up_fix_pass_keep_report_details() {
         .join(format!("report-{short_id}.toml"));
     fs::write(&template_path, template_toml).expect("write compiled template toml");
     let mut template_missions = vec![template_mission];
-    assert_eq!(storage.ingest_report_inbox(&mut template_missions), 1);
+    storage.with_missions_lock(|| {
+        let batch = storage.stage_report_inbox(&mut template_missions);
+        assert_eq!(batch.added, 1);
+        storage.save_missions(&template_missions)?;
+        batch.acknowledge();
+        Ok(())
+    }).unwrap();
     assert!(!template_path.exists());
     assert_eq!(template_missions[0].reports.len(), 1);
     assert_eq!(template_missions[0].reports[0].verdict, ReportVerdict::Approve);

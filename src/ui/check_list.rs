@@ -13,7 +13,7 @@ use egui::{CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke, Ui};
 pub struct CheckList {
     pub draft: String,
     pub editing: Option<usize>,
-    edit_buf: String,
+    pub(super) edit_buf: String,
     generation: u64,
     last_added: Option<usize>,
 }

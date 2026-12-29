@@ -248,6 +248,7 @@ pub enum SidebarMenuScope {
 
 #[derive(Default)]
 pub struct LeftRailState {
+    card_heights: HashMap<Uuid, f32>,
     pub renaming_mission_id: Option<Uuid>,
     pub rename_buf: String,
     rename_just_started: bool,
@@ -1153,6 +1154,10 @@ pub fn render_left_rail<'a>(
                                 ));
                             }
 
+                            if state.card_heights.len() > all_groups.len() {
+                                let live: HashSet<_> = all_groups.iter().map(|g| g.group_key).collect();
+                                state.card_heights.retain(|id, _| live.contains(id));
+                            }
                             let mut card_idx = 0usize;
                             for (show_snoozed_header, section_groups, list_salt) in sections {
                                 if show_snoozed_header {
@@ -1174,6 +1179,39 @@ pub fn render_left_rail<'a>(
                                 for (list_idx, &group) in section_groups.iter().enumerate() {
                                 let is_first_card = card_idx == 0;
                                 card_idx += 1;
+                                // Cards wrap and expand, so fixed-height show_rows would jump.
+                                // Reserve measured space and a real sort slot offscreen. Find's
+                                // discovery pass expands the clip, visiting every card as usual.
+                                if section_groups.len() > 24 && !is_first_card {
+                                    let height = state.card_heights.get(&group.group_key).copied()
+                                        .unwrap_or_else(|| {
+                                            let rows = if state.collapsed_series.contains(&group.group_key) {
+                                                0
+                                            } else {
+                                                group.passes.len().saturating_sub(1)
+                                            };
+                                            66.0 + rows as f32 * 48.0
+                                        });
+                                    let rect = egui::Rect::from_min_size(
+                                        ui.next_widget_position(),
+                                        egui::vec2(ui.available_width(), height),
+                                    );
+                                    if !ui.clip_rect().expand(100.0).intersects(rect)
+                                        && !sortable.is_dragging_item(list_idx)
+                                        && !group.passes.iter().any(|m| {
+                                            [displayed_mission_id, state.renaming_mission_id,
+                                             state.open_menu_mission_id, state.open_snooze_menu_mission_id]
+                                                .contains(&Some(m.id))
+                                        })
+                                    {
+                                        sortable.register_item(ui, list_idx, rect, None);
+                                        ui.advance_cursor_after_rect(rect);
+                                        ui.add_space(6.0);
+                                        continue;
+                                    }
+                                }
+                                // A scope and a placeholder both consume one parent auto ID.
+                                let card = ui.push_id(group.group_key, |ui| {
                                 if group.passes.len() > 1 {
                                     render_mission_series_card(
                                         ui,
@@ -1190,8 +1228,7 @@ pub fn render_left_rail<'a>(
                                         &mut active_menu_anchor,
                                         &mut active_snooze_anchor,
                                     );
-                                    ui.add_space(6.0);
-                                    continue;
+                                    return;
                                 }
                                 let mission = group.passes[0];
                                 // Show the PR as selected in the sidebar only when it is actively
@@ -1388,8 +1425,7 @@ pub fn render_left_rail<'a>(
                                         state.cancel_rename();
                                     }
 
-                                    ui.add_space(6.0);
-                                    continue;
+                                    return;
                                 }
 
                                 let mut menu_slot_rect = None;
@@ -1900,6 +1936,8 @@ pub fn render_left_rail<'a>(
                                         restore_id,
                                     ));
                                 }
+                                });
+                                state.card_heights.insert(group.group_key, card.response.rect.height());
                                 ui.add_space(6.0);
                                 }
                                 if let Some(ev) = sortable.finish(ui, tokens) {
