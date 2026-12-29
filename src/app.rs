@@ -43,6 +43,7 @@ use crate::ui::motion::{
 use crate::ui::new_pr_modal::{NewPrModalOutcome, NewPrModalState, render_new_pr_modal};
 use crate::ui::particles::FeedbackEngine;
 use crate::ui::ports_config::{PortsConfigState, render_ports_config_with_workspaces};
+use crate::ui::reports::{ReportsState, render_reports};
 use crate::ui::simple_repos::{
     FOCUS_SLOT_REPO_NAME, SimpleReposState, make_blank_repo, render_simple_repos,
 };
@@ -63,6 +64,7 @@ use crate::ui::widgets::{
 use crate::ui::wizard::{
     WizardActions, WizardState, WizardStep, mission_has_step2_plan, render_wizard, step2_lock_reason,
 };
+use crate::ui::worktrees::{WorktreesState, render_worktrees};
 use crate::updater::{UpdateMonitor, spawn_update_and_restart};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,6 +72,8 @@ pub enum ActiveApp {
     #[default]
     Home,
     Missions,
+    Reports,
+    Worktrees,
     PortsConfig,
 }
 
@@ -120,6 +124,8 @@ pub struct ShipDeckApp {
     pub repos_state: SimpleReposState,
     pub playbooks_state: SimplePlaybooksState,
     pub ports_state: PortsConfigState,
+    reports_state: ReportsState,
+    worktrees_state: WorktreesState,
     pub command_palette: CommandPaletteState,
     pub find_in_page: FindInPageState,
     pub confirm_modal: ConfirmDeleteState,
@@ -262,6 +268,8 @@ impl ShipDeckApp {
             repos_state,
             playbooks_state,
             ports_state: PortsConfigState::default(),
+            reports_state: ReportsState::default(),
+            worktrees_state: WorktreesState::default(),
             command_palette: CommandPaletteState::default(),
             find_in_page: FindInPageState::default(),
             confirm_modal: ConfirmDeleteState::default(),
@@ -323,6 +331,11 @@ impl ShipDeckApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.open_destination(ctx, destination);
+    }
+
+    // In-app links share the same split, draft and scroll behavior as native alerts.
+    fn open_destination(&mut self, ctx: &egui::Context, destination: Destination) {
         let (id, report) = match destination {
             Destination::App => return,
             Destination::Task(id) => (id, None),
@@ -464,7 +477,7 @@ impl ShipDeckApp {
     }
 
     /// Releases the compiled prompt strings as soon as the user leaves Step 3 (other steps,
-    /// Repos, Playbooks, Apps, PortsConfig), so they are never retained while out of view.
+    /// Repos, Playbooks, other apps), so they are never retained while out of view.
     /// Also drops them when something mutated app data this frame and requests one repaint so
     /// an in-view Step 3 edit refreshes immediately on the next pass.
     fn invalidate_step3_compiled_cache(&mut self, ctx: &egui::Context) {
@@ -665,6 +678,8 @@ impl ShipDeckApp {
         let view_group_key = match self.active_app {
             ActiveApp::Home => 100u64,
             ActiveApp::PortsConfig => 200u64,
+            ActiveApp::Reports => 300,
+            ActiveApp::Worktrees => 400,
             ActiveApp::Missions => match self.main_view {
                 MainView::Wizard(_) => 0u64,
                 MainView::Repos => 1u64,
@@ -680,6 +695,8 @@ impl ShipDeckApp {
 
         let max_col_width = match self.active_app {
             ActiveApp::Home => 820.0,
+            ActiveApp::Reports => 1100.0,
+            ActiveApp::Worktrees => 900.0,
             ActiveApp::Missions
                 if self.layout.is_some() && matches!(self.main_view, MainView::Wizard(_)) =>
             {
@@ -714,19 +731,33 @@ impl ShipDeckApp {
                         with_slide_fade(ui, view_transition_t, egui::vec2(0.0, 12.0), |ui| {
                             match self.active_app {
                                 ActiveApp::Home => {
-                                    let h_actions = render_home(ui, &tokens);
-                                    if h_actions.open_missions {
-                                        self.active_app = ActiveApp::Missions;
-                                        if self.is_on_step3()
-                                            && let Some(m_id) = self.selected_mission_id
-                                        {
-                                            self.clear_unread_reports_for_mission(m_id);
-                                        }
+                                    if let Some(app) = render_home(ui, &tokens) {
+                                        self.switch_app(app);
                                         request_form_entry_focus(&ctx);
                                     }
-                                    if h_actions.open_ports_config {
-                                        self.active_app = ActiveApp::PortsConfig;
-                                        request_form_entry_focus(&ctx);
+                                }
+                                ActiveApp::Reports => {
+                                    self.reports_state.sync_source(self.known_missions_mtime);
+                                    if let Some((task, report)) = render_reports(
+                                        ui,
+                                        &tokens,
+                                        &mut self.reports_state,
+                                        &self.data,
+                                    ) {
+                                        self.open_destination(
+                                            &ctx,
+                                            Destination::Report(task, report),
+                                        );
+                                    }
+                                }
+                                ActiveApp::Worktrees => {
+                                    if let Some(task) = render_worktrees(
+                                        ui,
+                                        &tokens,
+                                        &mut self.worktrees_state,
+                                        &self.data,
+                                    ) {
+                                        self.open_destination(&ctx, Destination::Task(task));
                                     }
                                 }
                                 ActiveApp::PortsConfig => {
@@ -1054,6 +1085,8 @@ impl ShipDeckApp {
             ActiveApp::Home => 0u64,
             ActiveApp::Missions => 1,
             ActiveApp::PortsConfig => 2,
+            ActiveApp::Reports => 3 ^ self.reports_state.find_revision().rotate_left(8),
+            ActiveApp::Worktrees => 4 ^ self.worktrees_state.find_revision().rotate_left(8),
         };
         let mission = self
             .selected_mission_id
@@ -1543,6 +1576,22 @@ impl ShipDeckApp {
         }
     }
 
+    fn switch_app(&mut self, app: ActiveApp) {
+        if self.active_app != app {
+            match app {
+                ActiveApp::Reports => self.reports_state.invalidate(),
+                ActiveApp::Worktrees => self.worktrees_state.on_open(),
+                _ => {}
+            }
+        }
+        self.active_app = app;
+        if self.is_on_step3()
+            && let Some(m_id) = self.selected_mission_id
+        {
+            self.clear_unread_reports_for_mission(m_id);
+        }
+    }
+
     fn apply_top_bar_actions(
         &mut self,
         ctx: &egui::Context,
@@ -1550,12 +1599,7 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
     ) {
         if let Some(target_app) = actions.switch_app {
-            self.active_app = target_app;
-            if self.is_on_step3()
-                && let Some(m_id) = self.selected_mission_id
-            {
-                self.clear_unread_reports_for_mission(m_id);
-            }
+            self.switch_app(target_app);
         }
         if actions.toggle_theme {
             self.data.settings.theme = self.data.settings.theme.toggle();
@@ -3034,23 +3078,8 @@ impl ShipDeckApp {
         let mut focus_handled = false;
 
         match action {
-            PaletteAction::GoToHome => {
-                self.active_app = ActiveApp::Home;
-                request_form_entry_focus(ctx);
-                focus_handled = true;
-            }
-            PaletteAction::GoToMissions => {
-                self.active_app = ActiveApp::Missions;
-                if self.is_on_step3()
-                    && let Some(m_id) = self.selected_mission_id
-                {
-                    self.clear_unread_reports_for_mission(m_id);
-                }
-                request_form_entry_focus(ctx);
-                focus_handled = true;
-            }
-            PaletteAction::GoToPortsConfig => {
-                self.active_app = ActiveApp::PortsConfig;
+            PaletteAction::GoToApp(app) => {
+                self.switch_app(app);
                 request_form_entry_focus(ctx);
                 focus_handled = true;
             }
@@ -3387,8 +3416,7 @@ impl ShipDeckApp {
         }
 
         // Cmd+F / Ctrl+F opens (or re-focuses) the Find-in-Page bar. Handled
-        // before the Missions-only guard below so it works across ALL views
-        // (Home, PortsConfig, and every Missions view).
+        // before the Missions-only guard below so it works across all apps.
         if ctx.input_mut(|i| {
             !i.modifiers.shift
                 && !i.modifiers.alt

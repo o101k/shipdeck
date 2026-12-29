@@ -4,12 +4,14 @@ use egui::{
 };
 use uuid::Uuid;
 
+use crate::app::ActiveApp;
 use crate::fuzzy::fuzzy_match;
 use crate::model::{Mission, MissionStatus, is_mission_group_done};
 use crate::open_in::is_open_target_available;
 use crate::storage::AppData;
 use crate::updater::UpdateCandidate;
 
+use super::home::APP_LINKS;
 use super::motion::{
     DURATION_MEDIUM, DURATION_MICRO, anim_bool, anim_rect, entrance_progress,
     paint_left_accent_bar, reset_anim_rect,
@@ -22,9 +24,7 @@ use super::widgets::{
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
-    GoToHome,
-    GoToMissions,
-    GoToPortsConfig,
+    GoToApp(ActiveApp),
     FindInPage,
     NewPrReview,
     StartNextPass,
@@ -537,7 +537,15 @@ fn filter_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<(PaletteEntry,
         })
         .collect();
     if !query.trim().is_empty() {
-        matched.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+        // Prefer shorter navigation titles on a tie so "repo" still opens Repos.
+        // Keep equally ranked task results in their original order.
+        matched.sort_by_key(|(entry, _, score)| {
+            let navigation_len = match entry.category {
+                "APP" | "VIEW" => entry.title.len(),
+                _ => usize::MAX,
+            };
+            (std::cmp::Reverse(*score), navigation_len)
+        });
     }
     if let Some(port) = parse_dynamic_kill_port_query(query) {
         let title = format!("Kill port :{port}");
@@ -617,25 +625,13 @@ fn build_entries(
             action: PaletteAction::ApplyUpdate,
         });
     }
+    out.extend(APP_LINKS.map(|(app, title, subtitle)| PaletteEntry {
+        category: "APP",
+        title: title.into(),
+        subtitle: subtitle.into(),
+        action: PaletteAction::GoToApp(app),
+    }));
     out.extend([
-        PaletteEntry {
-            category: "APP",
-            title: "Apps".to_string(),
-            subtitle: "Home".to_string(),
-            action: PaletteAction::GoToHome,
-        },
-        PaletteEntry {
-            category: "APP",
-            title: "Tasks".to_string(),
-            subtitle: "Tasks".to_string(),
-            action: PaletteAction::GoToMissions,
-        },
-        PaletteEntry {
-            category: "APP",
-            title: "PortsConfig".to_string(),
-            subtitle: "Ports".to_string(),
-            action: PaletteAction::GoToPortsConfig,
-        },
         PaletteEntry {
             category: "ACTION",
             title: "Find in Page".to_string(),

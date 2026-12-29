@@ -202,6 +202,180 @@ fn multi_app_home_launcher_navigation_and_ports_config_flow() {
 }
 
 #[test]
+fn workbench_apps_mix_launcher_keyboard_palette_and_find() {
+    let temp = TempDir::new();
+    let mut h = new_harness(&temp, MainView::Wizard(WizardStep::Step2Checks));
+    h.set_size(egui::vec2(1024.0, 680.0));
+    h.run();
+    h.get_by_label("Apps").click();
+    h.run();
+    h.get_by_label("Open Tasks").focus();
+    h.run();
+    h.key_press(egui::Key::ArrowRight);
+    h.run();
+    assert!(h.get_by_label("Open Reports").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().active_app, ActiveApp::Reports);
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run();
+    h.event(egui::Event::Text("Reports".into()));
+    h.run();
+    assert!(h.state().find_in_page.match_count() > 0);
+    h.get_by_label("Switch to Worktrees").click();
+    h.run();
+    assert_eq!(h.state().active_app, ActiveApp::Worktrees);
+    assert_eq!(h.state().find_in_page.match_count(), 0);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.get_by_label("Apps").click();
+    h.run();
+    h.get_by_label("Open Worktrees").click();
+    h.run();
+    assert_eq!(h.state().active_app, ActiveApp::Worktrees);
+
+    for (query, app) in [
+        ("Reports", ActiveApp::Reports),
+        ("Worktrees", ActiveApp::Worktrees),
+        ("Tasks", ActiveApp::Missions),
+        ("repo", ActiveApp::Missions),
+    ] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.run();
+        h.event(egui::Event::Text(query.into()));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().active_app, app);
+    }
+    assert_eq!(h.state().main_view, MainView::Repos);
+}
+
+#[test]
+fn workbench_apps_open_the_right_split_without_losing_drafts_or_marking_previews_read() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    let first = data.missions[0].id;
+    data.settings.selected_mission_id = Some(first);
+    data.missions[0].status = MissionStatus::Dispatched;
+    data.missions[0].has_unread_reports = true;
+    data.missions[0].reports.push(AgentReport {
+        agent: "Codex".into(),
+        summary: "Review evidence".into(),
+        ..Default::default()
+    });
+    let second = Mission {
+        title: "Beta".into(),
+        last_step: Some(WizardStep::Step2Checks),
+        attached_repo_path: Some(temp.0.join("missing-checkout")),
+        ..Default::default()
+    };
+    let second_id = second.id;
+    data.missions.push(second);
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    h.get_by_label("Task actions: Beta").click();
+    h.run();
+    h.get_by_label("Open in split").click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(second_id));
+    h.state_mut().wizard_state.checks.draft = "Pending requirement".into();
+    h.state_mut().wizard_state.draft_report_summary = "Manual notes".into();
+
+    h.get_by_label("Switch to Reports").click();
+    h.run();
+    assert!(h.state().data.missions[0].has_unread_reports);
+    assert_eq!(h.state().selected_mission_id, Some(second_id));
+    h.get_by_label("Open in Tasks").click();
+    h.run();
+    assert_eq!(h.state().active_app, ActiveApp::Missions);
+    assert_eq!(h.state().selected_mission_id, Some(first));
+    assert_eq!(h.state().main_view, MainView::Wizard(WizardStep::Step3Copy));
+    assert!(!h.state().data.missions[0].has_unread_reports);
+    assert!(h.query_by_label("Review evidence").is_some());
+
+    h.get_by_label("Switch to Worktrees").click();
+    // The snapshot is taken by a worker even for a missing folder.
+    let link = "Open Beta · Pass 1";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while h.query_by_label(link).is_none() && std::time::Instant::now() < deadline {
+        h.step();
+        std::thread::yield_now();
+    }
+    h.run();
+    h.get_by_label(link).click();
+    h.run();
+    assert_eq!(h.state().active_app, ActiveApp::Missions);
+    assert_eq!(h.state().selected_mission_id, Some(second_id));
+    assert_eq!(
+        h.state().main_view,
+        MainView::Wizard(WizardStep::Step2Checks)
+    );
+    assert_eq!(h.state().wizard_state.checks.draft, "Pending requirement");
+    assert_eq!(h.state().wizard_state.draft_report_summary, "Manual notes");
+    assert!(h.query_by_label("Review evidence").is_some());
+}
+
+#[test]
+fn workbench_apps_fit_both_updates_and_running_focus_timer_at_minimum_width() {
+    use shipdeck::model::ThemeMode;
+    use shipdeck::ui::theme::{ThemeTokens, install_fonts};
+    use shipdeck::ui::top_bar::{ReleaseButton, render_top_bar};
+    use shipdeck::updater::{UpdateCandidate, UpdateReason, UpdateStrategy};
+
+    let update = UpdateCandidate {
+        new_version: "0.4.2".into(),
+        new_git_sha: "abc1234".into(),
+        current_version: "0.4.2".into(),
+        current_git_sha: "0000000".into(),
+        reason: UpdateReason::NewCommit,
+        strategy: UpdateStrategy::RelaunchAppBundle {
+            bundle_path: "ShipDeck.app".into(),
+        },
+    };
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1024.0, 680.0))
+        .with_context_setup(install_fonts)
+        .with_accessibility_check(true)
+        .build_ui(|ui| {
+            render_top_bar(
+                ui,
+                &ThemeTokens::for_mode(ThemeMode::Light),
+                ActiveApp::Reports,
+                ThemeMode::Light,
+                900,
+                true,
+                true,
+                15,
+                Some(&update),
+                ReleaseButton::View("v0.4.3"),
+            );
+        });
+    h.run_steps(4);
+    let mut last = 0.0;
+    for label in [
+        "Apps",
+        "Switch to Tasks",
+        "Switch to Reports",
+        "Switch to Worktrees",
+        "Switch to PortsConfig",
+        "View ShipDeck v0.4.3 on GitHub",
+        "Restart to update ShipDeck",
+        "Pause 15:00",
+        "15m",
+        "Reset",
+        "Light",
+    ] {
+        let rect = h.get_by_label(label).rect();
+        assert!(
+            rect.left() >= last && rect.right() <= 1024.0,
+            "{label}: {rect:?}"
+        );
+        last = rect.right();
+    }
+}
+
+#[test]
 fn rich_text_editor_wysiwyg_toolbar_works_across_wizard_repos_and_playbooks() {
     let temp = TempDir::new();
     let mut harness = new_harness(&temp, MainView::Playbooks);

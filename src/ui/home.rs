@@ -1,27 +1,49 @@
 use egui::{CornerRadius, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 
+use crate::app::ActiveApp;
+
 use super::find_in_page::{FindAxis, searchable_scroll_area};
 use super::theme::{ThemeTokens, color_with_alpha, semibold_family};
 use super::widgets::{
     InteractiveCardStyle, claim_form_entry_focus, handle_horizontal_group_arrows, interactive_card,
 };
 
-pub struct HomeActions {
-    pub open_missions: bool,
-    pub open_ports_config: bool,
-}
+// Keep the launcher, app switcher and command palette in the same reading order.
+pub(super) const APP_LINKS: [(ActiveApp, &str, &str); 5] = [
+    (ActiveApp::Home, "Apps", "Home"),
+    (
+        ActiveApp::Missions,
+        "Tasks",
+        "Task briefs, playbooks and passes",
+    ),
+    (
+        ActiveApp::Reports,
+        "Reports",
+        "Review agent findings by pass",
+    ),
+    (
+        ActiveApp::Worktrees,
+        "Worktrees",
+        "Check branches and local changes",
+    ),
+    (
+        ActiveApp::PortsConfig,
+        "PortsConfig",
+        "Find and stop TCP listeners",
+    ),
+];
 
-impl HomeActions {
-    fn empty() -> Self {
-        Self {
-            open_missions: false,
-            open_ports_config: false,
-        }
+pub(super) fn app_accent(app: ActiveApp, tokens: &ThemeTokens) -> egui::Color32 {
+    match app {
+        ActiveApp::Home | ActiveApp::Missions => tokens.accent_primary,
+        ActiveApp::Reports => tokens.accent_mint,
+        ActiveApp::Worktrees => tokens.accent_amber,
+        ActiveApp::PortsConfig => tokens.accent_sky,
     }
 }
 
-pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
-    let mut actions = HomeActions::empty();
+pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> Option<ActiveApp> {
+    let mut target = None;
 
     searchable_scroll_area(
         ScrollArea::vertical()
@@ -43,116 +65,98 @@ pub fn render_home(ui: &mut Ui, tokens: &ThemeTokens) -> HomeActions {
 
             ui.add_space(14.0);
 
-            // 2-column grid of app tiles
-            let mut tile_items: Vec<(egui::Id, bool)> = Vec::with_capacity(2);
-            ui.columns(2, |cols| {
-                // Tile 1: Missions
-                {
-                    let ui = &mut cols[0];
-                    let resp = interactive_card(
-                        ui,
-                        tokens,
-                        InteractiveCardStyle::new(tokens.accent_primary)
-                            .corner_radius(12)
-                            .inner_margin(Margin::same(16))
-                            .idle_fill(tokens.bg_surface),
-                        "Open Tasks",
-                        |ui| {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
-                            paint_missions_tile_icon(ui, icon_rect, tokens);
-
-                            ui.add_space(12.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new("Tasks")
-                                        .size(16.0)
-                                        .family(semibold_family())
-                                        .color(tokens.text_primary),
-                                )
-                                .selectable(false),
-                            );
-                            ui.add_space(3.0);
-
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new("Task briefs, playbooks & multi-pass tracking.")
-                                        .size(12.5)
-                                        .color(tokens.text_secondary),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
-                        },
-                    );
-                    claim_form_entry_focus(ui, &resp);
-                    tile_items.push((resp.id, resp.enabled()));
-                    if resp.clicked() {
-                        actions.open_missions = true;
+            let mut tile_items = Vec::with_capacity(APP_LINKS.len() - 1);
+            for row in APP_LINKS[1..].chunks(2) {
+                ui.columns(2, |cols| {
+                    for (ui, &(app, title, description)) in cols.iter_mut().zip(row) {
+                        let resp = interactive_card(
+                            ui,
+                            tokens,
+                            InteractiveCardStyle::new(app_accent(app, tokens))
+                                .corner_radius(12)
+                                .inner_margin(Margin::same(16))
+                                .idle_fill(tokens.bg_surface),
+                            &format!("Open {title}"),
+                            |ui| {
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                                paint_tile_icon(ui, icon_rect, tokens, app);
+                                ui.add_space(12.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title)
+                                            .size(16.0)
+                                            .family(semibold_family())
+                                            .color(tokens.text_primary),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add_space(3.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(description)
+                                            .size(12.5)
+                                            .color(tokens.text_secondary),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            },
+                        );
+                        if tile_items.is_empty() {
+                            claim_form_entry_focus(ui, &resp);
+                        }
+                        tile_items.push((resp.id, resp.enabled()));
+                        if resp.clicked() {
+                            target = Some(app);
+                        }
                     }
-                }
-
-                // Tile 2: PortsConfig
-                {
-                    let ui = &mut cols[1];
-                    let resp = interactive_card(
-                        ui,
-                        tokens,
-                        InteractiveCardStyle::new(tokens.accent_sky)
-                            .corner_radius(12)
-                            .inner_margin(Margin::same(16))
-                            .idle_fill(tokens.bg_surface),
-                        "Open PortsConfig",
-                        |ui| {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
-                            paint_ports_tile_icon(ui, icon_rect, tokens);
-
-                            ui.add_space(12.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new("PortsConfig")
-                                        .size(16.0)
-                                        .family(semibold_family())
-                                        .color(tokens.text_primary),
-                                )
-                                .selectable(false),
-                            );
-                            ui.add_space(3.0);
-
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new("Kill process by TCP port.")
-                                        .size(12.5)
-                                        .color(tokens.text_secondary),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
-                        },
-                    );
-                    tile_items.push((resp.id, resp.enabled()));
-                    if resp.clicked() {
-                        actions.open_ports_config = true;
-                    }
-                }
-            });
-
+                });
+            }
             handle_horizontal_group_arrows(ui, &tile_items);
         },
     );
 
-    actions
+    target
+}
+
+fn paint_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens, app: ActiveApp) {
+    let painter = ui.painter();
+    let radius = CornerRadius::same(10);
+    let accent = app_accent(app, tokens);
+    let fill = color_with_alpha(accent, if tokens.is_dark { 36 } else { 24 });
+    let stroke = Stroke::new(1.0, color_with_alpha(accent, 110));
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+
+    let c = rect.center();
+    let stroke = Stroke::new(1.8, accent);
+    match app {
+        ActiveApp::Missions => paint_missions_tile_icon(ui, rect, tokens),
+        ActiveApp::PortsConfig => paint_ports_tile_icon(ui, rect, tokens),
+        ActiveApp::Reports => {
+            let page = Rect::from_center_size(c, egui::vec2(16.0, 20.0));
+            painter.rect_stroke(page, 2, stroke, StrokeKind::Inside);
+            for y in [-4.0, 0.0, 4.0] {
+                painter.line_segment([c + egui::vec2(-4.0, y), c + egui::vec2(4.0, y)], stroke);
+            }
+        }
+        ActiveApp::Worktrees => {
+            let top = c + egui::vec2(-6.0, -8.0);
+            let bottom = c + egui::vec2(-6.0, 8.0);
+            let branch = c + egui::vec2(7.0, -6.0);
+            painter.line_segment([top, bottom], stroke);
+            painter.line_segment([bottom, branch], stroke);
+            for point in [top, bottom, branch] {
+                painter.circle_filled(point, 3.2, accent);
+            }
+        }
+        ActiveApp::Home => {}
+    }
 }
 
 fn paint_missions_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {
     let painter = ui.painter();
-    let radius = CornerRadius::same(10);
-    let fill = color_with_alpha(tokens.accent_primary, if tokens.is_dark { 36 } else { 24 });
-    let stroke = Stroke::new(1.0, color_with_alpha(tokens.accent_primary, 110));
-    painter.rect_filled(rect, radius, fill);
-    painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
-
     let inner = rect.shrink(9.0);
     let bar = Rect::from_min_max(inner.min, Pos2::new(inner.right(), inner.top() + 3.5));
     painter.rect_filled(bar, CornerRadius::same(2), tokens.accent_sky);
@@ -183,12 +187,7 @@ fn paint_missions_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {
 
 fn paint_ports_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {
     let painter = ui.painter();
-    let radius = CornerRadius::same(10);
     let accent = tokens.accent_sky;
-    let fill = color_with_alpha(accent, if tokens.is_dark { 34 } else { 22 });
-    let stroke = Stroke::new(1.0, color_with_alpha(accent, 110));
-    painter.rect_filled(rect, radius, fill);
-    painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 
     // Clean geometric socket / port plug mark
     let c = rect.center();
@@ -197,11 +196,17 @@ fn paint_ports_tile_icon(ui: &Ui, rect: Rect, tokens: &ThemeTokens) {
     // Two prongs / terminals inside the port socket
     let pin_stroke = Stroke::new(2.0, accent);
     painter.line_segment(
-        [Pos2::new(c.x - 3.2, c.y - 3.2), Pos2::new(c.x - 3.2, c.y + 1.2)],
+        [
+            Pos2::new(c.x - 3.2, c.y - 3.2),
+            Pos2::new(c.x - 3.2, c.y + 1.2),
+        ],
         pin_stroke,
     );
     painter.line_segment(
-        [Pos2::new(c.x + 3.2, c.y - 3.2), Pos2::new(c.x + 3.2, c.y + 1.2)],
+        [
+            Pos2::new(c.x + 3.2, c.y - 3.2),
+            Pos2::new(c.x + 3.2, c.y + 1.2),
+        ],
         pin_stroke,
     );
     painter.circle_filled(Pos2::new(c.x, c.y + 4.4), 1.6, tokens.accent_coral);

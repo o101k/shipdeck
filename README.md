@@ -5,6 +5,8 @@
 ## Built-in Apps
 
 - **Tasks** — A guided three-step workbench for repository context, requirements, focus areas, reusable playbooks, prompt preview, and multi-pass tracking.
+- **Reports** — Search across passes by repo, task, PR, branch, agent, finding or suggested check. Preview with ↑ and ↓ or copy a report without clearing unread status. **Unread passes** includes all reports from passes with unread activity. Press Enter or choose **Open in Tasks** to review the exact report and continue the task.
+- **Worktrees** — See local checkouts for saved repos and active tasks. Search by path, branch, PR, task or status, copy the folder path, or jump to the latest active pass. A background snapshot runs on entry and **Refresh**. It checks up to 128 paths with a 15-second Git budget and uses Git 2.36+ for worktree listing. It skips edits inside submodules. Checkout, launch and cleanup stay in Tasks.
 - **PortsConfig** — Inspect and terminate local processes listening on TCP ports.
 
 ## Task Workflow
