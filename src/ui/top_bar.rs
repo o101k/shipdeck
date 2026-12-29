@@ -8,6 +8,7 @@ use crate::model::ThemeMode;
 pub use crate::release_install::Progress as UpdateProgress;
 use crate::updater::UpdateCandidate;
 
+use super::home::{APP_LINKS, app_accent};
 use super::motion::{
     DURATION_FAST, DURATION_MEDIUM, DURATION_MICRO, DURATION_SLOW, anim_bool, anim_color, anim_f32,
     anim_rect, click_pulse, motion_enabled, paint_elevated_glow,
@@ -158,7 +159,14 @@ pub fn render_top_bar(
         )
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                // Brand mark + Title + subtle subtitle
+                // A local rebuild and a GitHub release can be shown simultaneously.
+                // At minimum width keep all controls and use only the brand mark.
+                let compact = ui.available_width() < 1100.0
+                    && available_update.is_some()
+                    && !matches!(
+                        release_button,
+                        ReleaseButton::Hidden | ReleaseButton::Progress(_)
+                    );
                 let (mark_rect, mark_resp) =
                     ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
                 let brand_hovered = mark_resp.hovered();
@@ -182,13 +190,15 @@ pub fn render_top_bar(
                     brand_hover_t,
                     brand_hovered && !prev_brand_hovered,
                 );
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("ShipDeck")
-                        .size(15.5)
-                        .family(semibold_family())
-                        .color(tokens.text_primary),
-                );
+                if !compact {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("ShipDeck")
+                            .size(15.5)
+                            .family(semibold_family())
+                            .color(tokens.text_primary),
+                    );
+                }
                 ui.add_space(8.0);
 
                 // Subtle vertical hairline divider between brand and app switcher
@@ -199,7 +209,7 @@ pub fn render_top_bar(
                 );
                 ui.add_space(8.0);
 
-                // Gliding segmented App Switcher (Apps | Missions | PortsConfig)
+                // Gliding segmented app switcher
                 Frame::new()
                     .fill(tokens.bg_surface)
                     .stroke(Stroke::new(1.0, tokens.border_subtle))
@@ -212,23 +222,15 @@ pub fn render_top_bar(
                             let pill_stroke_slot = ui.painter().add(Shape::Noop);
                             let mut active_rect = None;
                             let mut active_accent = tokens.accent_primary;
-                            let mut nav_items = Vec::with_capacity(3);
+                            let mut nav_items = Vec::with_capacity(APP_LINKS.len());
 
-                            for (label, acc_label, target_app, accent) in [
-                                ("Apps", "Apps", ActiveApp::Home, tokens.accent_primary),
-                                (
-                                    "Tasks",
-                                    "Switch to Tasks",
-                                    ActiveApp::Missions,
-                                    tokens.accent_primary,
-                                ),
-                                (
-                                    "PortsConfig",
-                                    "Switch to PortsConfig",
-                                    ActiveApp::PortsConfig,
-                                    tokens.accent_sky,
-                                ),
-                            ] {
+                            for (target_app, label, _) in APP_LINKS {
+                                let accent = app_accent(target_app, tokens);
+                                let acc_label = if target_app == ActiveApp::Home {
+                                    label.to_owned()
+                                } else {
+                                    format!("Switch to {label}")
+                                };
                                 let is_active = active_app == target_app;
                                 let resp = ui.add(
                                     StyledButton::new(tokens, label, ButtonTone::Ghost)
@@ -238,7 +240,7 @@ pub fn render_top_bar(
                                         .selected_accent(accent)
                                         .managed_selected_bg(true)
                                         .corner_radius(11)
-                                        .padding(egui::vec2(10.0, 4.0))
+                                        .padding(egui::vec2(if compact { 6.0 } else { 10.0 }, 4.0))
                                         .accessible_label(acc_label),
                                 );
                                 if is_active {
