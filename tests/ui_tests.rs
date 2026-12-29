@@ -3021,6 +3021,10 @@ fn copy_full_prompt_marks_dispatched_records_hash_and_flags_edits() {
         Some(Mission::prompt_fingerprint(&compiled_before.mission_md))
     );
     assert!(!mission.is_edited_since_last_copy(&compiled_before.mission_md));
+    assert_eq!(
+        fs::read_to_string(&compiled_before.mission_file_path).unwrap(),
+        compiled_before.mission_md
+    );
 
     // Mutating the task invalidates the fingerprint and displays the edited badge on Step 3.
     h.state_mut().data.missions[0]
@@ -3356,6 +3360,27 @@ fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
     drop(plain);
 
     data.settings.last_open_target_id = Some("First editor".into());
+    // A quick chord can be pressed and released between two paints. Only the
+    // key event carries the modifiers by the time ShipDeck processes it.
+    let mut quick = harness_with_data(&temp, data.clone(), MainView::Wizard(WizardStep::Step3Copy));
+    quick.run();
+    for pressed in [true, false] {
+        quick.event(egui::Event::Key {
+            key: egui::Key::O,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            },
+        });
+    }
+    quick.run_steps(3);
+    assert!(quick.state().data.missions[0].last_copied_prompt_hash.is_some());
+    drop(quick);
+
     let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
     h.run();
     assert!(h.query_by_label_contains("Copy & Open in").is_none());
@@ -3624,8 +3649,8 @@ fn workflow_edit_survives_task_switch_and_restart_without_stale_copy() {
     h.run();
     h.get_by_label("Edit item 1").click();
     h.run();
-    h.get_by_label("Edit Item 1").click();
-    h.run();
+    // Typing should work as soon as Edit opens the inline editor.
+    assert!(h.get_by_label("Edit Item 1").is_focused());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run();
     h.event(egui::Event::Text("Keep notes on restart".into()));

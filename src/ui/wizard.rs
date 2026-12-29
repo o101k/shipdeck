@@ -997,11 +997,7 @@ impl WizardState {
             if original != Some(&edit.original) {
                 // Recover as unsaved text if another app changed the row.
                 if !self.checks.draft.is_empty() {
-                    self.checks.draft.push_str(
-                        "
-
-",
-                    );
+                    self.checks.draft.push_str("\n\n");
                 }
                 self.checks.draft.push_str(&edit.text);
             } else if carried {
@@ -3945,6 +3941,18 @@ fn compact_path_display(path: &Path) -> String {
     format!("...{tail}")
 }
 
+fn plan_hint(mission: &Mission, playbooks: &[Playbook], state: &WizardState) -> &'static str {
+    if state.has_plan_edit() {
+        "Save or cancel the edit before opening Prompt."
+    } else if mission_has_step2_plan(mission, playbooks) {
+        "Review your requirements before sharing the brief."
+    } else if mission.is_fast_mode() {
+        "Add at least one requirement to unlock Prompt."
+    } else {
+        "Add at least one requirement, focus area, or playbook to unlock Prompt."
+    }
+}
+
 fn render_step2_checks(
     ui: &mut Ui,
     tokens: &ThemeTokens,
@@ -3971,7 +3979,7 @@ fn render_step2_checks(
         );
         ui.add_space(3.0);
         ui.label(
-            RichText::new("Add at least one requirement, focus area, or playbook to unlock Prompt.")
+            RichText::new(plan_hint(mission, playbooks, state))
                 .size(12.0)
                 .color(tokens.text_muted),
         );
@@ -4155,7 +4163,7 @@ fn render_step2_fast_checks(
         });
         ui.add_space(3.0);
         ui.label(
-            RichText::new("Add at least one requirement to unlock Prompt.")
+            RichText::new(plan_hint(mission, playbooks, state))
                 .size(12.0)
                 .color(tokens.text_muted),
         );

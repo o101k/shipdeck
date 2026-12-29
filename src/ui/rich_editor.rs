@@ -2066,6 +2066,12 @@ struct BlockRenderOpts<'a> {
     paint_unfocused_all_selection: bool,
 }
 
+/// Transfer focus once when an inline editor replaces its Edit button.
+pub(super) fn focus_first_block(ui: &Ui, id_salt: impl AsIdSalt) {
+    let id = block_edit_id(ui.make_persistent_id(id_salt), 0);
+    ui.memory_mut(|memory| memory.request_focus(id));
+}
+
 fn block_edit_id(base_id: Id, idx: usize) -> Id {
     base_id.with(("wysiwyg_block", idx))
 }

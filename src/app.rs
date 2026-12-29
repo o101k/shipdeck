@@ -2392,10 +2392,8 @@ impl ShipDeckApp {
         tokens: &ThemeTokens,
         burst_origin: Option<Pos2>,
     ) {
-        if !self.require_saved_plan_draft(ctx, tokens) {
-            return;
-        }
-        let Some(compiled) = self.compiled_selected() else {
+        // The standalone prompt also advertises the local reference file.
+        let Some(compiled) = self.write_selected_brief(ctx, tokens) else {
             return;
         };
         self.copy_text_safe(ctx, &compiled.full_prompt);
@@ -3450,31 +3448,43 @@ impl ShipDeckApp {
             return;
         }
 
-        let (cmd_enter_shift, cmd_enter, cmd_o_shift, cmd_d, cmd_n, cmd_1, cmd_2, cmd_3) =
-            ctx.input(|i| {
-                let cmd = i.modifiers.command;
-                (
-                    cmd && i.modifiers.shift && i.key_pressed(egui::Key::Enter),
-                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Enter),
-                    cmd && i.modifiers.shift && i.key_pressed(egui::Key::O),
-                    cmd && i.key_pressed(egui::Key::D),
-                    cmd && i.key_pressed(egui::Key::N),
-                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num1),
-                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num2),
-                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Num3),
-                )
+        // Modifiers may already be released by the end of a busy frame.
+        // Match the press itself, and never let the editor submit that Enter.
+        use egui::Key::{D, Enter, N, Num1, Num2, Num3, O};
+        let shortcut = ctx.input_mut(|input| {
+            let mut shortcut = None;
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat,
+                    ..
+                } = event
+                    && modifiers.command
+                    && !modifiers.alt
+                    && matches!(
+                        (*key, modifiers.shift),
+                        (Enter, _) | (O, true) | (D | N | Num1 | Num2 | Num3, false)
+                    )
+                {
+                    if !repeat {
+                        shortcut.get_or_insert((*key, modifiers.shift));
+                    }
+                    return false;
+                }
+                true
             });
-
-        if cmd_enter_shift || cmd_enter {
-            ctx.input_mut(|input| {
-                input.consume_key(input.modifiers, egui::Key::Enter);
-            });
-        }
-        if cmd_enter_shift {
+            shortcut
+        });
+        let Some((key, shift)) = shortcut else {
+            return;
+        };
+        if key == Enter && shift {
             self.action_copy_full_prompt(ctx, tokens, None);
-        } else if cmd_enter {
+        } else if key == Enter {
             self.action_copy_prompt_and_write(ctx, tokens, None);
-        } else if cmd_o_shift {
+        } else if key == O {
             let launch_ctx = self.selected_mission_id.and_then(|m_id| {
                 let mission = self.data.missions.iter().find(|m| m.id == m_id)?;
                 WorktreeLaunchContext::from_mission(
@@ -3503,19 +3513,19 @@ impl ShipDeckApp {
                     );
                 }
             }
-        } else if cmd_d {
+        } else if key == D {
             self.action_toggle_done(ctx, tokens, Some(ctx.content_rect().center()));
-        } else if cmd_n {
+        } else if key == N {
             self.left_rail_state.close_all_menus();
             self.open_new_pr_modal(ctx, None);
         } else if let Some(m_id) = self.selected_mission_id {
-            if cmd_1 {
+            if key == Num1 {
                 self.set_wizard_step(WizardStep::Step1Repo);
                 request_form_entry_focus(ctx);
-            } else if cmd_2 {
+            } else if key == Num2 {
                 self.set_wizard_step(WizardStep::Step2Checks);
                 request_form_entry_focus(ctx);
-            } else if cmd_3 {
+            } else if key == Num3 {
                 let already_on_step3 = self.main_view == MainView::Wizard(WizardStep::Step3Copy);
                 let lock_reason = self
                     .data
@@ -3752,6 +3762,25 @@ impl ShipDeckApp {
             Ok((missions, file_mtime(&storage.missions_index_path())))
         })?;
 
+        if !local_changes {
+            // An external writer can also replace the row under a live edit.
+            // Recover its text using the same original-row check as a restart.
+            let reconcile = |id, state: &mut WizardState| {
+                if state.has_plan_edit()
+                    && let Some(old) = self.data.missions.iter().find(|m| m.id == id)
+                    && let Some(new) = missions.iter().find(|m| m.id == id)
+                    && (old.extra_checks != new.extra_checks || old.carried_checks != new.carried_checks)
+                {
+                    state.restore_task_draft(Some(new), state.task_draft(old));
+                }
+            };
+            if let Some(id) = self.selected_mission_id {
+                reconcile(id, &mut self.wizard_state);
+            }
+            for (&id, pane) in &mut self.panes {
+                reconcile(id, &mut pane.state);
+            }
+        }
         self.known_missions_mtime = mtime;
         self.last_persisted.missions = missions.clone();
         self.data.missions = missions;
@@ -4406,9 +4435,15 @@ mod tests {
         assert!(!reopened.wizard_state.add_report_open);
         assert!(reopened.wizard_state.draft_report_summary.is_empty());
 
+        let mut live = ShipDeckApp::new(storage.clone());
         let mut missions = storage.load_missions().unwrap();
         missions[1].carried_checks[0].text = "Replaced elsewhere".into();
         storage.save_missions(&missions).unwrap();
+        let tokens = live.current_tokens;
+        live.sync_missions(false, &tokens, None).unwrap();
+        assert_eq!(live.wizard_state.editing_carried_check_idx, None);
+        assert_eq!(live.wizard_state.checks.draft, "Pending revision");
+
         let recovered = ShipDeckApp::new(storage);
         assert_eq!(recovered.wizard_state.editing_carried_check_idx, None);
         assert_eq!(recovered.wizard_state.checks.draft, "Pending revision");

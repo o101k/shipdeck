@@ -4837,6 +4837,8 @@ mod tests {
 
         assert!(groups[2].has_reports());
         assert!(groups[2].has_unread_reports());
+        assert_eq!(groups[2].unread_pass().unwrap().id, missions[2].id);
+        assert_eq!(groups[2].latest_pass().id, missions[3].id);
 
         let reported_only: Vec<&SidebarGroup<'_>> = groups
             .iter()
