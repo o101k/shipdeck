@@ -13,7 +13,8 @@ use egui::{CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke, Ui};
 pub struct CheckList {
     pub draft: String,
     pub editing: Option<usize>,
-    edit_buf: String,
+    pub(super) edit_buf: String,
+    focus_edit: bool,
     generation: u64,
     last_added: Option<usize>,
 }
@@ -197,6 +198,9 @@ impl CheckList {
                             });
                             ui.add_space(5.0);
                             let edit_acc_label = format!("Edit Item {}", idx + 1);
+                            if std::mem::take(&mut self.focus_edit) {
+                                super::rich_editor::focus_first_block(ui, ("edit_check", scope));
+                            }
                             let edit_resp = rich_text_editor(
                                 ui,
                                 tokens,
@@ -311,7 +315,8 @@ impl CheckList {
                                             result.copy = Some(check.clone());
                                         }
                                         if ui
-                                            .add(
+                                            .add_enabled(
+                                                self.editing.is_none(),
                                                 StyledButton::new(
                                                     tokens,
                                                     "Edit",
@@ -326,6 +331,9 @@ impl CheckList {
                                                 .accessible_label(format!("Edit item {}", idx + 1)),
                                             )
                                             .on_hover_text("Edit")
+                                            .on_disabled_hover_text(
+                                                "Save or cancel the current edit first",
+                                            )
                                             .clicked()
                                         {
                                             start_edit_idx = Some(idx);
@@ -378,6 +386,8 @@ impl CheckList {
         {
             self.editing = Some(idx);
             self.edit_buf = items[idx].clone();
+            self.focus_edit = true;
+            ui.ctx().request_repaint();
         }
         if let Some(ev) = reorder_event {
             result.change = Some(Change::Reorder(ev));

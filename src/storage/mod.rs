@@ -208,6 +208,26 @@ pub struct StorageManager {
     root_dir: PathBuf,
 }
 
+/// Keep the original drop files until the corresponding task save succeeds.
+#[derive(Default)]
+#[must_use]
+pub struct InboxBatch {
+    pub added: usize,
+    files: Vec<(PathBuf, String)>,
+}
+
+impl InboxBatch {
+    /// Call under the same missions lock, after saving. A producer may have
+    /// replaced its drop file with the next report in the meantime.
+    pub fn acknowledge(self) {
+        for (path, original) in self.files {
+            if fs::read_to_string(&path).is_ok_and(|current| current == original) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
 impl StorageManager {
     /// Creates a `StorageManager` using `SHIPDECK_DATA_DIR` (or legacy `SQUADDECK_DATA_DIR`) if
     /// set, otherwise platform-standard directories via `directories::ProjectDirs` (`ShipDeck-dev`
@@ -465,48 +485,100 @@ impl StorageManager {
     /// into the matching in-memory `missions` slice (deduplicated by `AgentReport.id`).
     /// Returns the number of newly merged reports.
     pub fn merge_external_mission_reports(&self, missions: &mut [Mission]) -> usize {
-        let Ok((Some(disk_wrap), _warn)) =
-            toml_store::load_toml_safe::<VecWrapOwned<Mission>>(&self.missions_index_path())
-        else {
-            return 0;
-        };
+        self.try_merge_external_mission_reports(missions)
+            .unwrap_or_default()
+    }
 
+    pub(crate) fn try_merge_external_mission_reports(
+        &self,
+        missions: &mut [Mission],
+    ) -> Result<usize, String> {
+        let by_id: std::collections::HashMap<_, _> = self
+            .load_missions()?
+            .into_iter()
+            .filter(|m| !m.reports.is_empty())
+            .map(|m| (m.id, m.reports))
+            .collect();
         let mut merged = 0;
         for mem_mission in missions.iter_mut() {
-            if let Some(disk_mission) = disk_wrap.items.iter().find(|m| m.id == mem_mission.id) {
-                for disk_report in &disk_mission.reports {
+            if let Some(reports) = by_id.get(&mem_mission.id) {
+                for disk_report in reports {
                     if !mem_mission.reports.iter().any(|r| r.id == disk_report.id) {
                         mem_mission.reports.push(disk_report.clone());
+                        mem_mission.mark_report_received();
                         merged += 1;
                     }
                 }
             }
         }
-        merged
+        Ok(merged)
     }
 
-    /// Scans `<data_dir>/report-inbox/*.toml`, parses valid agent report drop-files, attaches
-    /// them to matching missions in `missions`, and removes successfully ingested files.
-    /// Returns the number of newly ingested reports.
+    /// Compatibility entry point for callers without an existing transaction.
+    /// Commit only incoming reports, preserving other tasks and local edits.
     pub fn ingest_report_inbox(&self, missions: &mut [Mission]) -> usize {
-        let inbox = self.report_inbox_dir();
-        let Ok(entries) = fs::read_dir(&inbox) else {
-            return 0;
-        };
+        self.with_missions_lock(|| {
+            let mut staged = missions.to_vec();
+            let batch = self.stage_report_inbox(&mut staged);
+            let added = batch.added;
+            if added > 0 {
+                let mut disk = self.load_missions()?;
+                for (old, new) in missions.iter().zip(&staged) {
+                    if old.reports.len() == new.reports.len() {
+                        continue;
+                    }
+                    if let Some(task) = disk.iter_mut().find(|m| m.id == old.id) {
+                        for report in &new.reports[old.reports.len()..] {
+                            if !task.reports.iter().any(|r| r.id == report.id) {
+                                task.reports.push(report.clone());
+                                task.mark_report_received();
+                            }
+                        }
+                    } else {
+                        disk.push(new.clone());
+                    }
+                }
+                self.save_missions(&disk)?;
+                missions.clone_from_slice(&staged);
+            }
+            batch.acknowledge();
+            Ok(added)
+        })
+        .unwrap_or_default()
+    }
 
-        let mut files: Vec<PathBuf> = entries
+    fn inbox_files(&self) -> impl Iterator<Item = PathBuf> {
+        fs::read_dir(self.report_inbox_dir())
+            .into_iter()
+            .flatten()
             .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+                    && path.is_file()
             })
-            .collect();
+    }
+
+    pub(crate) fn has_matching_report(&self, missions: &[Mission]) -> bool {
+        // Partial/invalid drops should not force a full task-store reload every poll.
+        self.inbox_files().any(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| crate::report_cli::parse_inbox_report_toml(&raw).ok())
+                .is_some_and(|(query, _)| {
+                    crate::report_cli::find_mission_index(missions, &query).is_ok()
+                })
+        })
+    }
+
+    /// Attach valid reports to a working copy under the missions lock. Keep
+    /// invalid and unrelated files in place. Discard the copy if saving fails.
+    pub fn stage_report_inbox(&self, missions: &mut [Mission]) -> InboxBatch {
+        let mut files: Vec<_> = self.inbox_files().collect();
         files.sort();
 
-        let mut ingested = 0;
+        let mut batch = InboxBatch::default();
         for path in files {
             let Ok(raw) = fs::read_to_string(&path) else {
                 continue;
@@ -518,13 +590,11 @@ impl StorageManager {
             if let Ok((_, added)) =
                 crate::report_cli::attach_report_in_memory(missions, &mission_query, report)
             {
-                let _ = fs::remove_file(&path);
-                if added {
-                    ingested += 1;
-                }
+                batch.files.push((path, raw));
+                batch.added += usize::from(added);
             }
         }
-        ingested
+        batch
     }
 
     /// Re-reads only `missions.toml` to pick up external disk changes.

@@ -146,7 +146,7 @@ fn step3_prompt_has_no_autonomy_or_dispatch_controls() {
     assert!(harness.query_by_label("Full").is_some());
     assert!(harness.query_by_label(".md File").is_some());
     assert!(harness.query_by_label("Copy Full Prompt").is_some());
-    assert!(harness.query_by_label("Copy File Path").is_some());
+    assert!(harness.query_by_label("Save & Copy Path").is_some());
     assert!(harness.state().compiled_selected().is_some());
 }
 
@@ -3021,6 +3021,10 @@ fn copy_full_prompt_marks_dispatched_records_hash_and_flags_edits() {
         Some(Mission::prompt_fingerprint(&compiled_before.mission_md))
     );
     assert!(!mission.is_edited_since_last_copy(&compiled_before.mission_md));
+    assert_eq!(
+        fs::read_to_string(&compiled_before.mission_file_path).unwrap(),
+        compiled_before.mission_md
+    );
 
     // Mutating the task invalidates the fingerprint and displays the edited badge on Step 3.
     h.state_mut().data.missions[0]
@@ -3356,6 +3360,27 @@ fn open_in_menu_copies_prompt_for_the_chosen_launcher_only() {
     drop(plain);
 
     data.settings.last_open_target_id = Some("First editor".into());
+    // A quick chord can be pressed and released between two paints. Only the
+    // key event carries the modifiers by the time ShipDeck processes it.
+    let mut quick = harness_with_data(&temp, data.clone(), MainView::Wizard(WizardStep::Step3Copy));
+    quick.run();
+    for pressed in [true, false] {
+        quick.event(egui::Event::Key {
+            key: egui::Key::O,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if pressed {
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            },
+        });
+    }
+    quick.run_steps(3);
+    assert!(quick.state().data.missions[0].last_copied_prompt_hash.is_some());
+    drop(quick);
+
     let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
     h.run();
     assert!(h.query_by_label_contains("Copy & Open in").is_none());
@@ -3608,4 +3633,137 @@ fn cli_report_click_restores_exact_report_in_existing_split() {
     h.run();
     assert_eq!(h.state().selected_mission_id, Some(second));
     assert_eq!(h.state().wizard_state.checks.draft, "Keep me");
+}
+
+#[test]
+fn workflow_edit_survives_task_switch_and_restart_without_stale_copy() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].last_step = Some(WizardStep::Step2Checks);
+    data.missions[0].extra_checks = vec!["Keep notes".into(), "Keep links".into()];
+    let mut other = data.missions[0].clone();
+    other.id = Uuid::new_v4();
+    other.title = "Beta".into();
+    data.missions.push(other);
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    h.get_by_label("Edit item 1").click();
+    h.run();
+    // Typing should work as soon as Edit opens the inline editor.
+    assert!(h.get_by_label("Edit Item 1").is_focused());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    h.event(egui::Event::Text("Keep notes on restart".into()));
+    h.run();
+    assert!(h.get_by_label("Edit item 2").accesskit_node().is_disabled());
+    assert!(
+        h.get_by_label("Next: Prompt")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run();
+    assert!(h.state().data.missions[0].last_mission_file.is_none());
+    h.get_by_label("Task: Beta (Example Repo, Active)").click();
+    h.run();
+    assert!(h.state().wizard_state.checks.editing.is_none());
+    drop(h);
+
+    let mut app = ShipDeckApp::new(StorageManager::with_root(&temp.0));
+    app.active_app = ActiveApp::Missions;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1360.0, 860.0))
+        .with_accessibility_check(true)
+        .build_ui_state(|ui, app| app.render_in_ui(ui), app);
+    h.run();
+    h.get_by_label("Task: Test mission (Example Repo, Active)")
+        .click();
+    h.run();
+    assert_eq!(h.state().wizard_state.checks.editing, Some(0));
+    assert!(
+        !h.state()
+            .compiled_selected()
+            .unwrap()
+            .mission_md
+            .contains("on restart")
+    );
+    h.get_by_label("Save item edit").click();
+    h.run();
+    assert_eq!(
+        h.state().data.missions[0].extra_checks[0],
+        "Keep notes on restart"
+    );
+    assert_eq!(h.state().data.missions[1].extra_checks[0], "Keep notes");
+    h.get_by_label("Next: Prompt").click();
+    h.run();
+    h.get_by_label("Save & Copy Path").click();
+    h.run();
+    let task = &h.state().data.missions[0];
+    let text = fs::read_to_string(task.last_mission_file.as_ref().unwrap()).unwrap();
+    assert!(text.contains("Keep notes on restart"));
+    assert_eq!(task.status, MissionStatus::Queued);
+    assert!(task.last_copied_prompt_hash.is_none());
+    assert!(
+        ShipDeckApp::new(StorageManager::with_root(&temp.0))
+            .data
+            .settings
+            .task_drafts
+            .is_empty()
+    );
+}
+
+#[test]
+fn workflow_long_sidebar_find_and_select_keeps_real_task_ids() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    for i in 1..60 {
+        data.missions.push(Mission {
+            title: format!("Tall wrapped sidebar card for project number {i}"),
+            ..Default::default()
+        });
+    }
+    let target = data.missions.last().unwrap();
+    let id = target.id;
+    let title = target.title.clone();
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step2Checks));
+    h.run();
+    assert!(h.query_by_label(title.as_str()).is_none());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run();
+    h.event(egui::Event::Text("number 59".into()));
+    h.run_steps(20);
+    assert_eq!(h.state().find_in_page.match_count(), 1);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    let card = h.get_by_label(title.as_str());
+    assert!(card.rect().top() < 800.0);
+    card.click();
+    h.run();
+    assert_eq!(h.state().selected_mission_id, Some(id));
+}
+
+#[test]
+fn workflow_partial_finding_is_kept_until_it_has_a_title() {
+    let temp = TempDir::new();
+    let mut data = fixture();
+    data.missions[0].extra_checks = vec!["Check report".into()];
+    let mut h = harness_with_data(&temp, data, MainView::Wizard(WizardStep::Step3Copy));
+    h.run();
+    h.get_by_label("+ Log Report").click();
+    h.run();
+    h.state_mut().wizard_state.draft_report_summary = "Reviewed".into();
+    h.state_mut().wizard_state.draft_finding_details = "Do not lose this".into();
+    h.run();
+    assert!(
+        h.get_by_label("Attach Report")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.state_mut().wizard_state.draft_finding_title = "Missing validation".into();
+    h.run();
+    assert!(
+        !h.get_by_label("Attach Report")
+            .accesskit_node()
+            .is_disabled()
+    );
 }

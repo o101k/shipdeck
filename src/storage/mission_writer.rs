@@ -30,7 +30,7 @@ pub fn sanitize_slug_segment(input: &str) -> String {
 }
 
 /// Generates a deterministic filename of the form:
-/// `YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>.md`
+/// `YYYY-MM-DD-<repo-slug>-<pr-or-title-slug>-<short-id>[-pass-N].md`
 /// with sanitized ASCII lowercase + hyphens and bounded length.
 pub fn mission_filename(
     mission: &Mission,
@@ -59,39 +59,33 @@ pub fn mission_filename(
         }
     };
 
-    let (pr_or_title_raw, append_short_id) =
-        if !mission.pr_ref.trim().is_empty() && !mission.title.trim().is_empty() {
-            let pr_clean = sanitize_slug_segment(&mission.pr_ref);
-            let title_clean = sanitize_slug_segment(&mission.title);
-            let raw = if title_clean.contains(&pr_clean) {
-                mission.title.clone()
-            } else {
-                format!("pr-{}-{}", mission.pr_ref, mission.title)
-            };
-            (raw, false)
-        } else if !mission.pr_ref.trim().is_empty() {
-            (format!("pr-{}", mission.pr_ref), false)
-        } else if !mission.title.trim().is_empty() {
-            (mission.title.clone(), false)
-        } else if !mission.branch.trim().is_empty() {
-            (mission.branch.clone(), false)
-        } else if let Some(first_check) = mission
-            .extra_checks
-            .iter()
-            .find(|c| !c.trim().is_empty())
-        {
-            (requirement_label(first_check).to_string(), true)
-        } else if let Some(first_carried) = mission
-            .carried_checks
-            .iter()
-            .find(|c| !c.text.trim().is_empty())
-        {
-            (requirement_label(&first_carried.text).to_string(), true)
-        } else if !mission.active_chip_ids.is_empty() {
-            (mission.active_chip_ids.join("-"), true)
+    let pr_or_title_raw = if !mission.pr_ref.trim().is_empty() && !mission.title.trim().is_empty() {
+        let pr_clean = sanitize_slug_segment(&mission.pr_ref);
+        let title_clean = sanitize_slug_segment(&mission.title);
+        if title_clean.contains(&pr_clean) {
+            mission.title.clone()
         } else {
-            ("mission".to_string(), true)
-        };
+            format!("pr-{}-{}", mission.pr_ref, mission.title)
+        }
+    } else if !mission.pr_ref.trim().is_empty() {
+        format!("pr-{}", mission.pr_ref)
+    } else if !mission.title.trim().is_empty() {
+        mission.title.clone()
+    } else if !mission.branch.trim().is_empty() {
+        mission.branch.clone()
+    } else if let Some(first_check) = mission.extra_checks.iter().find(|c| !c.trim().is_empty()) {
+        requirement_label(first_check).to_string()
+    } else if let Some(first_carried) = mission
+        .carried_checks
+        .iter()
+        .find(|c| !c.text.trim().is_empty())
+    {
+        requirement_label(&first_carried.text).to_string()
+    } else if !mission.active_chip_ids.is_empty() {
+        mission.active_chip_ids.join("-")
+    } else {
+        "mission".to_string()
+    };
 
     let target_part = {
         let s = sanitize_slug_segment(&pr_or_title_raw);
@@ -108,40 +102,17 @@ pub fn mission_filename(
         String::new()
     };
 
-    let prefix = format!("{date_part}-{repo_part}-");
-    let max_body = MAX_SLUG_LEN.saturating_sub(prefix.len() + pass_suffix.len() + 3); // 3 for ".md"
-    let bounded_target = if append_short_id {
-        let short_id = &mission.id.to_string()[..8];
-        let suffix_len = short_id.len() + 1; // "-<8 hex chars>"
-        let max_stem = max_body.saturating_sub(suffix_len).max(8);
-        let mut stem = target_part;
-        if stem.len() > max_stem {
-            stem.truncate(max_stem);
-            while stem.ends_with('-') {
-                stem.pop();
-            }
-        }
-        if stem.is_empty() {
-            format!("mission-{short_id}")
-        } else {
-            format!("{stem}-{short_id}")
-        }
-    } else {
-        let mut stem = target_part;
-        if stem.len() > max_body {
-            stem.truncate(max_body.max(8));
-            while stem.ends_with('-') {
-                stem.pop();
-            }
-        }
-        if stem.is_empty() {
-            "mission".to_string()
-        } else {
-            stem
-        }
-    };
-
-    format!("{prefix}{bounded_target}{pass_suffix}.md")
+    // Different tasks often share a branch or title. Give every brief the
+    // same short ID used by report-back, even after truncating long slugs.
+    let suffix = format!("-{}{pass_suffix}.md", &mission.id.to_string()[..8]);
+    let available = MAX_SLUG_LEN - date_part.len() - suffix.len() - 2;
+    let repo = &repo_part[..repo_part.len().min(available - 8)];
+    let target = &target_part[..target_part.len().min(available - repo.len())];
+    format!(
+        "{date_part}-{}-{}{suffix}",
+        repo.trim_end_matches('-'),
+        target.trim_end_matches('-')
+    )
 }
 
 /// Atomically writes compiled mission markdown into `<missions_dir>/<slug>.md`.

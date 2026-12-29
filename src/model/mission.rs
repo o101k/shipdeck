@@ -334,6 +334,15 @@ impl Mission {
         self.series_id.unwrap_or(self.id)
     }
 
+    pub(crate) fn mark_report_received(&mut self) {
+        if matches!(
+            self.status,
+            MissionStatus::Queued | MissionStatus::Dispatched
+        ) {
+            self.status = MissionStatus::Reviewing;
+        }
+    }
+
     pub fn latest_report(&self) -> Option<&AgentReport> {
         self.reports.iter().max_by_key(|r| r.created_at)
     }
@@ -1135,6 +1144,52 @@ pub fn default_selected_finding_indices(report: &AgentReport) -> Vec<usize> {
     }
 }
 
+/// Preserve the source text so an old draft can never update a different row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingEdit {
+    pub index: usize,
+    pub original: String,
+    pub text: String,
+}
+
+/// Unsubmitted work is local UI state. Keep it out of task compilation,
+/// duplication, pass carryover and report CLI writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskDraft {
+    pub edit: Option<PendingEdit>,
+    pub carried_edit: Option<PendingEdit>,
+    pub requirement: String,
+    pub report_agent: String,
+    pub report_verdict: ReportVerdict,
+    pub report_summary: String,
+    pub report_finding: String,
+    pub finding_severity: FindingSeverity,
+    pub finding_title: String,
+    pub finding_location: String,
+    pub finding_details: String,
+    pub report_findings: Vec<ReportFinding>,
+}
+
+impl Default for TaskDraft {
+    fn default() -> Self {
+        Self {
+            edit: None,
+            carried_edit: None,
+            requirement: String::new(),
+            report_agent: String::new(),
+            report_verdict: ReportVerdict::default(),
+            report_summary: String::new(),
+            report_finding: String::new(),
+            finding_severity: FindingSeverity::Major,
+            finding_title: String::new(),
+            finding_location: String::new(),
+            finding_details: String::new(),
+            report_findings: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -1145,6 +1200,8 @@ pub struct AppSettings {
     pub hide_done_in_queue: bool,
     pub missions_dir_override: Option<PathBuf>,
     pub selected_mission_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub task_drafts: std::collections::HashMap<Uuid, TaskDraft>,
     #[serde(default = "default_open_targets")]
     pub open_targets: Vec<OpenTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1173,6 +1230,7 @@ impl Default for AppSettings {
             hide_done_in_queue: false,
             missions_dir_override: None,
             selected_mission_id: None,
+            task_drafts: Default::default(),
             open_targets: default_open_targets(),
             last_open_target_id: None,
         }

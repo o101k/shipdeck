@@ -6,8 +6,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::model::{
-    AgentReport, FindingSeverity, Mission, MissionStatus, ReportFinding, ReportVerdict,
-    VerificationSuggestion,
+    AgentReport, FindingSeverity, Mission, ReportFinding, ReportVerdict, VerificationSuggestion,
 };
 use crate::storage::StorageManager;
 
@@ -211,12 +210,7 @@ pub fn attach_report_in_memory(
     }
 
     mission.reports.push(report);
-    if matches!(
-        mission.status,
-        MissionStatus::Queued | MissionStatus::Dispatched
-    ) {
-        mission.status = MissionStatus::Reviewing;
-    }
+    mission.mark_report_received();
     Ok((mission_id, true))
 }
 

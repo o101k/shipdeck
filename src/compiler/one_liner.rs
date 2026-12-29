@@ -77,7 +77,7 @@ pub fn render_one_liner(
     let raw = format!(
         "Read `{}` for “{}”{repo_label}. Follow the brief and report what you verified.{tag_clause}",
         mission_file_path.display(),
-        nonempty(&mission.title).unwrap_or("Untitled Task"),
+        super::brief_title(mission, playbook),
     );
     substitute_vars(&raw, mission, repo)
 }
