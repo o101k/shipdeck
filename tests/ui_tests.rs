@@ -1047,17 +1047,18 @@ fn find_in_page_never_matches_top_bar_text_and_works_across_views() {
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
     harness.run();
-    // "ShipDeck" only exists in the TopBar brand — it must never match.
+    // Apps now shows the shipdeck server name and the local data path.
     harness.event(egui::Event::Text("ShipDeck".to_owned()));
     harness.run();
-    assert_eq!(harness.state().find_in_page.match_count(), 0);
-    assert!(harness.query_by_label("0 / 0").is_some());
+    assert!(harness.state().find_in_page.match_count() >= 1);
 
-    // Switching views rescans the new page with the persistent query.
+    // On PortsConfig only the top bar brand remains. It must never match.
     harness.get_by_label("Switch to PortsConfig").click();
     harness.run();
     assert_eq!(harness.state().active_app, ActiveApp::PortsConfig);
     assert_eq!(harness.state().find_in_page.match_count(), 0);
+
+    assert!(harness.query_by_label("0 / 0").is_some());
 
     // The PortsConfig page is fully searchable.
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
@@ -3608,4 +3609,46 @@ fn cli_report_click_restores_exact_report_in_existing_split() {
     h.run();
     assert_eq!(h.state().selected_mission_id, Some(second));
     assert_eq!(h.state().wizard_state.checks.draft, "Keep me");
+}
+
+#[test]
+fn apps_connects_project_agents_and_checks_without_changing_access() {
+    let temp = TempDir::new();
+    let project = TempDir::new();
+    let mut h = new_harness(&temp, MainView::Repos);
+    h.run();
+    h.get_by_label("Apps").click();
+    h.run();
+    h.get_by_label("Connect an agent via MCP");
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run();
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text(project.0.to_str().unwrap());
+    h.run();
+    for (label, file) in [
+        ("Codex", ".codex/config.toml"),
+        ("Antigravity", ".agents/mcp_config.json"),
+        ("Grok Build / Cursor", ".cursor/mcp.json"),
+    ] {
+        h.get_by_label(label).click();
+        h.run();
+        h.get_by_label("Check config").click();
+        h.run();
+        let path = project.0.join(file);
+        assert!(!path.exists());
+        h.get_by_label("Connect").click();
+        h.run();
+        h.get_by_label_contains("Configured · command and access match");
+        let original = fs::read_to_string(&path).unwrap();
+        assert!(!original.contains("--write") && !original.contains("--reports"));
+        h.get_by_label("Edit and submit reports").click();
+        h.run();
+        h.get_by_label("Connect").click();
+        h.run();
+        h.get_by_label_contains("A different shipdeck entry exists");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        // Switching clients must reset the requested edit access to read only.
+    }
+    h.get_by_label("Claude Code").click();
+    h.run();
+    h.get_by_label_contains("Team policies apply");
 }

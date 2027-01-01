@@ -8,7 +8,7 @@ The same native executable serves one local workspace per process over stdin and
 shipdeck mcp [--data-dir PATH] [--reports | --write [--allow-delete]] [--local]
 ```
 
-Use **Apps → Connect an agent via MCP** to generate commands and JSON. On Windows use PowerShell for the commands. Start with read access, then review individual tool requests in your client. Remove the server from that client and restart it to revoke registration. If you move the app or switch workspaces, copy a fresh setup. Debug and release builds have separate storage. Manual registration follows `--data-dir`, `SHIPDECK_DATA_DIR`, `SQUADDECK_DATA_DIR`, then the build’s platform default. Open the desktop once first for legacy migration. Keep one version of ShipDeck across GUI, CLI and MCP.
+Start with read access and review individual tool requests in your client. Debug and release builds have separate storage. Manual registration follows `--data-dir`, `SHIPDECK_DATA_DIR`, `SQUADDECK_DATA_DIR`, then the build’s platform default. Open the desktop once first for legacy migration. Keep one version of ShipDeck across GUI, CLI and MCP.
 
 | Startup option | What the client can discover and call |
 | --- | --- |
@@ -24,6 +24,23 @@ Flags are startup choices. No tool can change them. Confirmation parameters expr
 Use an MCP client that supports stdio. Send `initialize`, then `notifications/initialized`, then `tools/list`. Version `2025-11-25` and earlier `2025-06-18`, `2025-03-26` and `2024-11-05` handshakes are supported. Messages use one JSON-RPC object per line with an 8 MiB input limit. Tool arguments are schema-checked using the Rust types that generate discovery. Unknown fields fail. Each success returns structured `{revision,data}` with a text equivalent or PNG image content. Check `isError` before using a result. Tool names below omit any namespace added by the host client.
 
 Read `shipdeck://overview`, `shipdeck://tasks` (first page), `shipdeck://repos` and `shipdeck://playbooks` via `resources/read`. Discover `shipdeck://tasks/{task_id}` and `shipdeck://briefs/{task_id}` through `resources/templates/list`. The first resolves to JSON, the second to Markdown. Resource reads never mark a report read.
+
+## Connecting a local agent
+
+In **Apps → Connect an agent via MCP**, choose your client and access. Discovery checks local executable paths and desktop installations without running clients. Orca and T3 Code guides appear independently when their apps or private launchers are detected. A bare Linux `orca` or generic `t3` command alone is insufficient. Custom install locations may go undetected. Use **Choose project…** or enter the full trusted project path, then **Connect**. Keep the selected config private and out of commits. Close other config editors first.
+
+| Client | What Connect does and how to verify |
+| --- | --- |
+| [Codex](https://developers.openai.com/codex/mcp/) | Adds `[mcp_servers.shipdeck]` to `.codex/config.toml`. Codex loads it only in a trusted project. Run `codex mcp get shipdeck` there. The optional copied CLI command instead registers for your whole user account. Check for an existing name before running it. |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | Runs `claude mcp add --scope local --transport stdio shipdeck -- …` in the Git root. Claude manages the private entry. For a worktree, non-Git folder or unavailable CLI, run the manual command from your intended project. Check `claude mcp get shipdeck` or `/mcp`. If managed settings block local servers, ask your Team administrator. |
+| [Antigravity](https://antigravity.google/docs/mcp/) | Adds a local command in `.agents/mcp_config.json`. Open the workspace and check MCP Servers. |
+| [Grok Build / Cursor](https://docs.grok.com/build/agents-window/mcp) | Adds a stdio server to `.cursor/mcp.json`. Check Customize → MCP in the Agents Window. The Grok terminal also reads this file for compatibility. Other tools reading this file can see it too. |
+| [Orca](https://orca.dev/docs/agents/mcp-servers) | **Copy for Orca**, then paste into Settings → MCP servers (or Skills & MCP) → local host → Add a server → Custom server. Review and Add. Check its status, Agents and Workspaces. Avoid Move to Orca if you want to preserve existing registrations. |
+| [T3 Code](https://t3.codes/docs/tools) | Under Settings → Tools, select the local environment and All projects. Use Found in your agents → Add only after comparing the saved command, arguments and access to the displayed values, or Add server with name `shipdeck`, the executable and each argument shown. This shares across supported agents and projects on that host. Check the server log. |
+
+**Check config** reads the selected project file only. It verifies the launch settings, without starting any configured executable. Setup refuses a conflicting entry, invalid syntax, linked config or file over 4 MiB. For unsupported syntax such as JSON with comments, review the manual example and merge only the new entry. Use PowerShell on Windows for copied commands.
+
+Restart the client and request **ShipDeck overview**. Verify the permissions there, especially if other scopes or managed settings apply. To revoke access, change permissions or switch data folders, remove only the `shipdeck` entry in the chosen scope (for Claude, `claude mcp remove shipdeck --scope local` from the same project). Restart the client to stop existing servers. Connect again if needed.
 
 ## Coverage on master
 
