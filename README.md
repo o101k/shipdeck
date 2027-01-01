@@ -36,23 +36,13 @@ Use the sidebar to switch between **Repos** and **Playbooks**. Repository export
 
 ## Connect an agent via MCP
 
-Install ShipDeck once on the computer where your agent runs. Open **Apps → Connect an agent via MCP**. Choose **Read only**, **Read and submit reports**, or **Edit and submit reports**. Copy the command for your client or merge the JSON into its existing private configuration. The app fills in its executable and current data directory, including paths with spaces. Restart the client and ask for **ShipDeck overview**. The desktop window can stay closed.
+Open **Apps → Connect an agent via MCP** on the computer that runs your agent. Select a client and access level (read only by default). Choose a trusted project folder and click **Connect**. Restart the agent there and ask for **ShipDeck overview** to verify access. The desktop window can stay closed.
 
-Only connect a trusted client. It can read the entire selected ShipDeck workspace, including reports and images across repositories. Its model provider may receive this content. The copy buttons do not install anything or grant access themselves. Codex’s add command registers a user-wide server. Use a private workspace config for narrower scope. Never commit generated paths or transfer them to a different computer.
+- **Codex, Antigravity and Grok Build / Cursor** get a project config entry. **Check config** compares the saved command, data folder and access. Keep these machine-specific paths out of Git.
+- **Claude Code** uses the local CLI in a Git root, private to you. Check `/mcp` for Team restrictions. **Manual setup** includes a command for other layouts.
+- **Orca and T3 Code** use their own import screens. Check which agents and projects will share access.
 
-For a release binary on your PATH, these are alternative one-time commands for editing. Remove `--write` for read-only access or substitute `--reports` for report submission without editing.
-
-```sh
-# Codex, user scope
-codex mcp add shipdeck -- shipdeck mcp --write
-codex mcp get shipdeck
-
-# Claude Code, local to this project
-claude mcp add --scope local --transport stdio shipdeck -- shipdeck mcp --write
-claude mcp get shipdeck
-```
-
-For Grok Build / Cursor use `.cursor/mcp.json`. For Antigravity use `.agents/mcp_config.json`. Merge the `shipdeck` entry from Apps into `mcpServers` in a trusted workspace. See the official guides for [Codex](https://developers.openai.com/codex/mcp/), [Claude Code](https://code.claude.com/docs/en/mcp), [Grok Build / Cursor](https://docs.grok.com/build/agents-window/mcp) and [Antigravity](https://antigravity.google/docs/mcp/).
+Every connected agent can read **all repositories in the selected ShipDeck data folder**, including images and reports. Its model provider may receive this content. See [setup, verification and removal](docs/mcp.md#connecting-a-local-agent) before enabling edits.
 
 Try asking your agent to do any of the following.
 
