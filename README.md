@@ -40,7 +40,7 @@ Open **Apps → Connect an agent via MCP** on the computer that runs your agent.
 
 - **Codex, Antigravity and Grok Build / Cursor** get a project config entry. **Check config** compares the saved command, data folder and access. Keep these machine-specific paths out of Git.
 - **Claude Code** uses the local CLI in a Git root, private to you. Check `/mcp` for Team restrictions. **Manual setup** includes a command for other layouts.
-- **Orca and T3 Code** use their own import screens. Check which agents and projects will share access.
+- **Orca and T3 Code** appear only when detected locally and use their own import screens. Check which agents and projects will share access.
 
 Every connected agent can read **all repositories in the selected ShipDeck data folder**, including images and reports. Its model provider may receive this content. See [setup, verification and removal](docs/mcp.md#connecting-a-local-agent) before enabling edits.
 

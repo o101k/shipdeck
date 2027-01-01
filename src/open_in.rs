@@ -284,12 +284,82 @@ pub fn build_custom_command_spec(
     Ok((expanded_program, expanded_args))
 }
 
+// MCP onboarding only needs evidence of the apps. Never execute a probe or
+// infer installation from a saved profile or an ambiguous "t3" command.
+pub(crate) fn mcp_guide_apps() -> (bool, bool) {
+    let mut orca = orca::launcher().is_some();
+    let mut t3 = packaged_t3_command().is_some();
+    #[cfg(target_os = "linux")]
+    {
+        t3 |= resolve_cli_binary("t3code-desktop")
+            .is_some_and(|p| p.is_absolute() && is_executable(&p));
+        for root in ["/opt", "/usr/lib"] {
+            let (o, t) = electron_apps(Path::new(root));
+            orca |= o;
+            t3 |= t;
+        }
+    }
+    #[cfg(windows)]
+    for root in directories::BaseDirs::new()
+        .map(|d| d.data_local_dir().join("Programs"))
+        .into_iter()
+        .chain(std::env::var_os("ProgramFiles").map(PathBuf::from))
+    {
+        let (o, t) = electron_apps(&root);
+        orca |= o;
+        t3 |= t;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::{NSBundle, NSString};
+        // Launch Services knows about renamed and per-user app bundles, even
+        // when no CLI has been linked or the bundled CLI has moved.
+        let installed = |id: &str| {
+            let id = NSString::from_str(id);
+            NSWorkspace::sharedWorkspace()
+                .URLForApplicationWithBundleIdentifier(&id)
+                .and_then(|url| NSBundle::bundleWithURL(&url))
+                .and_then(|bundle| bundle.executableURL())
+                .and_then(|url| url.to_file_path())
+                .is_some_and(|path| is_executable(&path))
+        };
+        orca |= installed("com.stablyai.orca");
+        t3 |= installed("com.t3tools.t3code");
+    }
+    (orca, t3)
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+fn electron_apps(root: &Path) -> (bool, bool) {
+    let installed = |folders: &[&str], names: &[&str]| {
+        folders.iter().any(|folder| {
+            let app = root.join(folder);
+            app.join("resources/app.asar").is_file()
+                && names.iter().any(|name| {
+                    is_executable(&app.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+                })
+        })
+    };
+    (
+        installed(&["Orca", "orca-ide", "orca"], &["Orca", "orca-ide", "orca"]),
+        installed(
+            &["T3 Code", "t3code", "t3-code"],
+            &["T3 Code", "t3code", "t3-code", "t3code-desktop"],
+        ),
+    )
+}
+
 // Keep the menu and both launch actions on the same resolution path.
 fn t3_command() -> Option<Command> {
     if let Some(bin) = resolve_cli_binary("t3").filter(|path| is_executable(path)) {
         return Some(Command::new(bin));
     }
 
+    packaged_t3_command()
+}
+
+fn packaged_t3_command() -> Option<Command> {
     // Packaged T3 writes its own launcher even without an optional link on PATH.
     #[cfg(unix)]
     if let Some(home) = std::env::var("T3CODE_HOME")
@@ -895,6 +965,34 @@ pub fn resolve_cli_binary(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::model::{Mission, Playbook, RepoProfile};
+
+    #[test]
+    fn guide_detection_requires_an_installed_app_not_an_unrelated_command() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert_eq!(electron_apps(root), (false, false));
+        let executable = |name: &str| {
+            let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            fs::write(&path, "fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        };
+        executable("orca");
+        executable("t3");
+        fs::create_dir_all(root.join("Orca/resources")).unwrap();
+        fs::create_dir_all(root.join("T3 Code/resources")).unwrap();
+        executable("Orca/Orca");
+        fs::write(root.join("T3 Code/resources/app.asar"), "fixture").unwrap();
+        assert_eq!(electron_apps(root), (false, false));
+        fs::write(root.join("Orca/resources/app.asar"), "fixture").unwrap();
+        assert_eq!(electron_apps(root), (true, false));
+        executable("T3 Code/T3 Code");
+        assert_eq!(electron_apps(root), (true, true));
+    }
 
     fn sample_context() -> WorktreeLaunchContext {
         WorktreeLaunchContext {

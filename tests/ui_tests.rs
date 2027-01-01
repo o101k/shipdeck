@@ -3648,9 +3648,7 @@ fn apps_connects_project_agents_and_checks_without_changing_access() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         // Switching clients must reset the requested edit access to read only.
     }
-    for agent in ["Claude Code", "Orca", "T3 Code"] {
-        h.get_by_label(agent).click();
-        h.run();
-    }
-    h.get_by_label_contains("Found in your agents");
+    h.get_by_label("Claude Code").click();
+    h.run();
+    h.get_by_label_contains("Team policies apply");
 }

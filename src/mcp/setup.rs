@@ -165,6 +165,8 @@ struct Setup {
     permission: Permission,
     folder: String,
     claude: Option<PathBuf>,
+    orca: bool,
+    t3: bool,
     detected: Vec<&'static str>,
     status: Option<&'static str>,
     pending: Option<Arc<Mutex<Option<&'static str>>>>,
@@ -182,13 +184,15 @@ impl Setup {
             ("agy", "Antigravity"),
             ("cursor", "Cursor"),
             ("grok", "Grok Build"),
-            ("orca", "Orca"),
         ] {
             if find_cli(name).is_some() {
                 detected.push(label);
             }
         }
+        let (orca, t3) = crate::open_in::mcp_guide_apps();
         Self {
+            orca,
+            t3,
             claude,
             detected,
             ..Default::default()
@@ -246,10 +250,14 @@ impl Setup {
                 (Agent::Claude, "Claude Code"),
                 (Agent::Antigravity, "Antigravity"),
                 (Agent::Cursor, "Grok Build / Cursor"),
-                (Agent::Orca, "Orca"),
-                (Agent::T3, "T3 Code"),
             ] {
                 ui.selectable_value(&mut self.agent, agent, label);
+            }
+            if self.orca {
+                ui.selectable_value(&mut self.agent, Agent::Orca, "Orca");
+            }
+            if self.t3 {
+                ui.selectable_value(&mut self.agent, Agent::T3, "T3 Code");
             }
         });
         if before.0 != self.agent {
@@ -282,20 +290,36 @@ impl Setup {
         }
         match agent {
             Agent::Orca => {
-                ui.label("Orca → MCP servers → local host → Add a server → Custom server. Paste, review, then Add. By default other agents and workspaces can use it too.");
+                ui.strong("Add to Orca");
+                ui.label(
+                    "1. Open Settings → MCP servers (or Skills & MCP) and select this computer.",
+                );
+                ui.label("2. Choose Add a server → Custom server. Paste the copied setup, review it and select Add.");
+                ui.label("3. Open shipdeck and review Agents and Workspaces. Orca shares new servers with all by default.");
                 if ui.button("Copy for Orca").clicked() {
                     ui.ctx().copy_text(launch.manual(agent));
                 }
                 return;
             }
             Agent::T3 => {
-                ui.label("Settings → Tools → local environment → All projects → Found in your agents → Add. This shares with all supported agents there. If missing, use Add server, name it shipdeck and copy the command, then each argument in order.");
-                for value in std::iter::once(&launch.command).chain(&launch.args) {
+                ui.strong("Add to T3 Code");
+                ui.label("1. Open Settings → Tools. Select this computer and All projects. All supported agents there will share access.");
+                ui.label("2. Under Found in your agents, choose Add only if the existing shipdeck command and access match.");
+                ui.label("3. Otherwise choose Add server, name it shipdeck and copy these values in order.");
+                for (index, value) in std::iter::once(&launch.command)
+                    .chain(&launch.args)
+                    .enumerate()
+                {
                     ui.horizontal_wrapped(|ui| {
-                        ui.monospace(value);
-                        if ui.button("Copy").clicked() {
+                        let label = if index == 0 {
+                            "command".to_owned()
+                        } else {
+                            format!("argument {index}")
+                        };
+                        if ui.button(format!("Copy {label}")).clicked() {
                             ui.ctx().copy_text(value.clone());
                         }
+                        ui.monospace(value);
                     });
                 }
                 return;
@@ -383,6 +407,36 @@ pub(crate) fn render_setup(ui: &mut egui::Ui, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guided_setup_is_only_shown_for_detected_apps() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        for (orca, t3) in [(false, false), (true, false), (false, true), (true, true)] {
+            let state = Setup {
+                orca,
+                t3,
+                ..Setup::default()
+            };
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(960., 640.))
+                .with_context_setup(crate::ui::theme::install_fonts)
+                .build_ui_state(|ui, state| state.show(ui, "/app", "/workspace"), state);
+            h.run();
+            assert_eq!(h.query_by_label("Orca").is_some(), orca);
+            assert_eq!(h.query_by_label("T3 Code").is_some(), t3);
+            if orca {
+                h.get_by_label("Orca").click();
+                h.run();
+                h.get_by_label("Copy for Orca");
+            }
+            if t3 {
+                h.get_by_label("T3 Code").click();
+                h.run();
+                h.get_by_label_contains("Found in your agents");
+                h.get_by_label("Copy command");
+            }
+        }
+    }
 
     #[test]
     fn manual_registration_quotes_paths_and_limits_permissions() {

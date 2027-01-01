@@ -27,7 +27,7 @@ Read `shipdeck://overview`, `shipdeck://tasks` (first page), `shipdeck://repos` 
 
 ## Connecting a local agent
 
-In **Apps → Connect an agent via MCP**, choose your client and access. CLI discovery checks executable names only. GUI installs may work even if no CLI appears. Use **Choose project…** or enter the full trusted project path, then **Connect**. Keep the selected config private and out of commits. Close other config editors first.
+In **Apps → Connect an agent via MCP**, choose your client and access. Discovery checks local executable paths and desktop installations without running clients. Orca and T3 Code guides appear independently when their apps or private launchers are detected. A bare Linux `orca` or generic `t3` command alone is insufficient. Custom install locations may go undetected. Use **Choose project…** or enter the full trusted project path, then **Connect**. Keep the selected config private and out of commits. Close other config editors first.
 
 | Client | What Connect does and how to verify |
 | --- | --- |
@@ -35,8 +35,8 @@ In **Apps → Connect an agent via MCP**, choose your client and access. CLI dis
 | [Claude Code](https://code.claude.com/docs/en/mcp) | Runs `claude mcp add --scope local --transport stdio shipdeck -- …` in the Git root. Claude manages the private entry. For a worktree, non-Git folder or unavailable CLI, run the manual command from your intended project. Check `claude mcp get shipdeck` or `/mcp`. If managed settings block local servers, ask your Team administrator. |
 | [Antigravity](https://antigravity.google/docs/mcp/) | Adds a local command in `.agents/mcp_config.json`. Open the workspace and check MCP Servers. |
 | [Grok Build / Cursor](https://docs.grok.com/build/agents-window/mcp) | Adds a stdio server to `.cursor/mcp.json`. Check Customize → MCP in the Agents Window. The Grok terminal also reads this file for compatibility. Other tools reading this file can see it too. |
-| [Orca](https://orca.dev/docs/agents/mcp-servers) | **Copy for Orca**, then paste into MCP servers → local host → Add a server → Custom server. Review and Add. Check its status, Agents and Workspaces. Avoid Move to Orca if you want to preserve existing registrations. |
-| [T3 Code](https://t3.codes/docs/tools) | Under Settings → Tools, select the local environment and All projects. Use Found in your agents → Add for an existing matching registration, or Add server with name `shipdeck`, the executable and each argument shown. This shares across supported agents and projects on that host. Check the server log. |
+| [Orca](https://orca.dev/docs/agents/mcp-servers) | **Copy for Orca**, then paste into Settings → MCP servers (or Skills & MCP) → local host → Add a server → Custom server. Review and Add. Check its status, Agents and Workspaces. Avoid Move to Orca if you want to preserve existing registrations. |
+| [T3 Code](https://t3.codes/docs/tools) | Under Settings → Tools, select the local environment and All projects. Use Found in your agents → Add only after comparing the saved command, arguments and access to the displayed values, or Add server with name `shipdeck`, the executable and each argument shown. This shares across supported agents and projects on that host. Check the server log. |
 
 **Check config** reads the selected project file only. It verifies the launch settings, without starting any configured executable. Setup refuses a conflicting entry, invalid syntax, linked config or file over 4 MiB. For unsupported syntax such as JSON with comments, review the manual example and merge only the new entry. Use PowerShell on Windows for copied commands.
 
